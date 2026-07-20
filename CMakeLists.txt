@@ -17,7 +17,10 @@ FetchContent_MakeAvailable(json ixwebsocket googletest)
 
 include(cmake/BuildLibsignal.cmake)
 
-# qrcodegen (single-file) — vendored under third_party/qrcodegen in Task 9
+# qrcodegen (single-file, Nayuki, MIT) — vendored under third_party/qrcodegen
+add_library(qrcodegen third_party/qrcodegen/qrcodegen.cpp)
+target_include_directories(qrcodegen PUBLIC third_party/qrcodegen)
+
 enable_testing()
 
 add_library(wa_common src/common.cpp src/crypto/cipher.cpp src/crypto/curve.cpp)
@@ -47,6 +50,11 @@ add_library(wa_auth src/auth/creds_init.cpp src/auth/creds_store.cpp)
 target_include_directories(wa_auth PUBLIC src)
 target_link_libraries(wa_auth PUBLIC wa_common nlohmann_json::nlohmann_json)
 
+# Auth registration/login/QR/pairing
+add_library(wa_validate src/auth/validate_connection.cpp)
+target_include_directories(wa_validate PUBLIC src)
+target_link_libraries(wa_validate PUBLIC wa_auth wa_binary wa_proto qrcodegen)
+
 # smoke test target (expanded in later tasks)
 add_executable(test_curve tests/test_curve.cpp)
 target_link_libraries(test_curve PRIVATE wa_common GTest::gtest_main)
@@ -75,3 +83,7 @@ add_test(NAME noise COMMAND test_noise)
 add_executable(test_creds tests/test_creds.cpp)
 target_link_libraries(test_creds PRIVATE wa_auth GTest::gtest_main)
 add_test(NAME creds COMMAND test_creds)
+
+add_executable(test_validate_connection tests/test_validate_connection.cpp)
+target_link_libraries(test_validate_connection PRIVATE wa_validate GTest::gtest_main)
+add_test(NAME validate COMMAND test_validate_connection)
