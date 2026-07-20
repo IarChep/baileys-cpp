@@ -194,8 +194,13 @@ void WASocket::handlePairDevice(const BinaryNode& node) {
   qrAdvB64_ = creds_.advSecretKey;  // already base64
   qrPlatform_ = auth::getCompanionPlatformId(cfg_.browser);
 
+  // WhatsApp sends pair-device once (all refs in one stanza; rotation is client-side).
+  // A second one would make qrTimer_.join() under mtx_ deadlock, so ignore duplicates.
+  // ponytail: if WA ever legitimately re-sends pair-device, replace this with a
+  // generation-counter + join-outside-lock restart.
+  if (qrTimer_.joinable()) return;
+
   // Rotate refs on a timer thread: first QR lives 60s, subsequent 20s.
-  if (qrTimer_.joinable()) qrTimer_.join();
   qrTimer_ = std::thread([this]() {
     std::unique_lock<std::mutex> lk(mtx_);
     auto wait = 60s;
