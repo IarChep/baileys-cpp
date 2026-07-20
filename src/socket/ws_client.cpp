@@ -22,6 +22,7 @@ WsClient::WsClient(std::string url) : ws_(std::make_unique<ix::WebSocket>()) {
         break;
       case ix::WebSocketMessageType::Error:
         // Treat errors like a close so Task 11 can react uniformly.
+        // 1006 = RFC 6455 "abnormal closure" — no wire close frame received.
         if (onClose) onClose(1006, msg->errorInfo.reason);
         break;
       default:
