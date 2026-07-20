@@ -1,0 +1,5 @@
+Baileys/
+.remember/
+build/
+*.o
+*.a
