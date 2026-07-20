@@ -25,7 +25,8 @@ target_include_directories(wa_common PUBLIC src)
 target_link_libraries(wa_common PUBLIC OpenSSL::Crypto libsignal::ffi)
 
 # WABinary data layer: BinaryNode, token dictionaries, JID helpers
-add_library(wa_binary src/binary/constants.cpp src/binary/jid.cpp)
+add_library(wa_binary src/binary/constants.cpp src/binary/jid.cpp
+  src/binary/encode.cpp src/binary/decode.cpp)
 target_include_directories(wa_binary PUBLIC src)
 target_link_libraries(wa_binary PUBLIC wa_common)
 
@@ -52,3 +53,7 @@ add_test(NAME cipher COMMAND test_cipher)
 add_executable(test_jid tests/test_jid.cpp)
 target_link_libraries(test_jid PRIVATE wa_binary GTest::gtest_main)
 add_test(NAME jid COMMAND test_jid)
+
+add_executable(test_binary tests/test_binary.cpp)
+target_link_libraries(test_binary PRIVATE wa_binary GTest::gtest_main)
+add_test(NAME binary COMMAND test_binary)

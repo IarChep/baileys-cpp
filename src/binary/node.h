@@ -9,6 +9,8 @@
 
 namespace wa::binary {
 
+using wa::Bytes;
+
 struct BinaryNode;
 using NodeContent = std::variant<std::monostate, std::string, wa::Bytes, std::vector<BinaryNode>>;
 
