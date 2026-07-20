@@ -24,6 +24,11 @@ add_library(wa_common src/common.cpp src/crypto/cipher.cpp src/crypto/curve.cpp)
 target_include_directories(wa_common PUBLIC src)
 target_link_libraries(wa_common PUBLIC OpenSSL::Crypto libsignal::ffi)
 
+# WABinary data layer: BinaryNode, token dictionaries, JID helpers
+add_library(wa_binary src/binary/constants.cpp src/binary/jid.cpp)
+target_include_directories(wa_binary PUBLIC src)
+target_link_libraries(wa_binary PUBLIC wa_common)
+
 # WhatsApp protobuf schema -> generated at build time (not committed)
 add_library(wa_proto STATIC)
 protobuf_generate(TARGET wa_proto PROTOS proto/WAProto.proto
@@ -43,3 +48,7 @@ add_test(NAME proto COMMAND test_proto)
 add_executable(test_cipher tests/test_cipher.cpp)
 target_link_libraries(test_cipher PRIVATE wa_common GTest::gtest_main)
 add_test(NAME cipher COMMAND test_cipher)
+
+add_executable(test_jid tests/test_jid.cpp)
+target_link_libraries(test_jid PRIVATE wa_binary GTest::gtest_main)
+add_test(NAME jid COMMAND test_jid)
