@@ -37,6 +37,11 @@ protobuf_generate(TARGET wa_proto PROTOS proto/WAProto.proto
 target_link_libraries(wa_proto PUBLIC protobuf::libprotobuf absl::log_internal_check_op)
 target_include_directories(wa_proto PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
 
+# Noise XX handshake + encrypted transport framing
+add_library(wa_noise src/noise/noise_handler.cpp)
+target_include_directories(wa_noise PUBLIC src)
+target_link_libraries(wa_noise PUBLIC wa_common wa_proto)
+
 # smoke test target (expanded in later tasks)
 add_executable(test_curve tests/test_curve.cpp)
 target_link_libraries(test_curve PRIVATE wa_common GTest::gtest_main)
@@ -57,3 +62,7 @@ add_test(NAME jid COMMAND test_jid)
 add_executable(test_binary tests/test_binary.cpp)
 target_link_libraries(test_binary PRIVATE wa_binary GTest::gtest_main)
 add_test(NAME binary COMMAND test_binary)
+
+add_executable(test_noise tests/test_noise.cpp)
+target_link_libraries(test_noise PRIVATE wa_noise GTest::gtest_main)
+add_test(NAME noise COMMAND test_noise)

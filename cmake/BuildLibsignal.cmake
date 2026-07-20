@@ -5,17 +5,34 @@
 #   third_party/libsignal/swift/Sources/SignalFfi/signal_ffi.h
 # (confirmed via `find third_party/libsignal -name signal_ffi.h`).
 set(LIBSIGNAL_DIR ${CMAKE_SOURCE_DIR}/third_party/libsignal)
-set(LIBSIGNAL_LIB ${LIBSIGNAL_DIR}/target/release/libsignal_ffi.a)
+set(LIBSIGNAL_RAW ${LIBSIGNAL_DIR}/target/release/libsignal_ffi.a)
+# Localized archive: libsignal statically embeds BoringSSL, whose EVP_*/SHA*/AES*
+# symbols collide with the OpenSSL that wa_common uses. In any binary that links
+# BOTH curve (libsignal) and cipher (OpenSSL), the linker can satisfy an
+# OpenSSL-intended ref (e.g. EVP_sha256) from BoringSSL, feeding a BoringSSL MD
+# struct into OpenSSL's EVP_MD_get_size -> 0-size digest buffer -> SIGSEGV.
+# Fix: merge libsignal into one relocatable object and localize its BoringSSL
+# crypto symbols so they only satisfy libsignal-internal refs, leaving the
+# crypto namespace to OpenSSL. signal_* FFI symbols stay global.
+set(LIBSIGNAL_LIB ${CMAKE_BINARY_DIR}/libsignal_ffi_local.a)
 
 # libsignal-ffi -> boring/BoringSSL uses bindgen, which needs libclang. v0.97.4 pins
 # bindgen 0.72, which works with modern libclang, so we build with the SYSTEM libclang
 # (22 here) and no LIBCLANG_PATH override is needed.
 add_custom_command(
-  OUTPUT ${LIBSIGNAL_LIB}
+  OUTPUT ${LIBSIGNAL_RAW}
   COMMAND cargo build --release -p libsignal-ffi
   WORKING_DIRECTORY ${LIBSIGNAL_DIR}
   COMMENT "Building libsignal-ffi (cargo, release, system libclang) -- first build takes 10-20 min"
   VERBATIM)
+
+add_custom_command(
+  OUTPUT ${LIBSIGNAL_LIB}
+  COMMAND bash ${CMAKE_SOURCE_DIR}/cmake/localize_libsignal.sh ${LIBSIGNAL_RAW} ${LIBSIGNAL_LIB}
+  DEPENDS ${LIBSIGNAL_RAW} ${CMAKE_SOURCE_DIR}/cmake/localize_libsignal.sh
+  COMMENT "Localizing libsignal BoringSSL symbols to avoid OpenSSL collision"
+  VERBATIM)
+
 add_custom_target(build_libsignal DEPENDS ${LIBSIGNAL_LIB})
 
 add_library(libsignal::ffi STATIC IMPORTED GLOBAL)
