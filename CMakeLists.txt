@@ -6,6 +6,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 include(FetchContent)
 find_package(OpenSSL REQUIRED)
 find_package(Protobuf REQUIRED)
+find_package(absl REQUIRED)  # protobuf 35 needs abseil symbols at link time
 
 FetchContent_Declare(json URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)
 FetchContent_Declare(ixwebsocket GIT_REPOSITORY https://github.com/machinezone/IXWebSocket GIT_TAG v11.4.5)
@@ -21,7 +22,18 @@ enable_testing()
 add_library(wa_common src/common.cpp)
 target_include_directories(wa_common PUBLIC src)
 
+# WhatsApp protobuf schema -> generated at build time (not committed)
+add_library(wa_proto STATIC)
+protobuf_generate(TARGET wa_proto PROTOS proto/WAProto.proto
+  IMPORT_DIRS proto LANGUAGE cpp)
+target_link_libraries(wa_proto PUBLIC protobuf::libprotobuf absl::log_internal_check_op)
+target_include_directories(wa_proto PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
+
 # smoke test target (expanded in later tasks)
 add_executable(test_curve tests/test_curve.cpp)
 target_link_libraries(test_curve PRIVATE wa_common libsignal::ffi OpenSSL::Crypto GTest::gtest_main)
 add_test(NAME curve COMMAND test_curve)
+
+add_executable(test_proto tests/test_proto.cpp)
+target_link_libraries(test_proto PRIVATE wa_proto GTest::gtest_main)
+add_test(NAME proto COMMAND test_proto)
