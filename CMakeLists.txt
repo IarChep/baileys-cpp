@@ -19,8 +19,9 @@ include(cmake/BuildLibsignal.cmake)
 # qrcodegen (single-file) — vendored under third_party/qrcodegen in Task 9
 enable_testing()
 
-add_library(wa_common src/common.cpp)
+add_library(wa_common src/common.cpp src/crypto/cipher.cpp)
 target_include_directories(wa_common PUBLIC src)
+target_link_libraries(wa_common PUBLIC OpenSSL::Crypto)
 
 # WhatsApp protobuf schema -> generated at build time (not committed)
 add_library(wa_proto STATIC)
@@ -37,3 +38,7 @@ add_test(NAME curve COMMAND test_curve)
 add_executable(test_proto tests/test_proto.cpp)
 target_link_libraries(test_proto PRIVATE wa_proto GTest::gtest_main)
 add_test(NAME proto COMMAND test_proto)
+
+add_executable(test_cipher tests/test_cipher.cpp)
+target_link_libraries(test_cipher PRIVATE wa_common OpenSSL::Crypto GTest::gtest_main)
+add_test(NAME cipher COMMAND test_cipher)
