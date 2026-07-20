@@ -55,6 +55,11 @@ add_library(wa_validate src/auth/validate_connection.cpp)
 target_include_directories(wa_validate PUBLIC src)
 target_link_libraries(wa_validate PUBLIC wa_auth wa_binary wa_proto qrcodegen)
 
+# Binary WebSocket client: thin IXWebSocket wrapper
+add_library(wa_socket src/socket/ws_client.cpp)
+target_include_directories(wa_socket PUBLIC src)
+target_link_libraries(wa_socket PUBLIC wa_common ixwebsocket)
+
 # smoke test target (expanded in later tasks)
 add_executable(test_curve tests/test_curve.cpp)
 target_link_libraries(test_curve PRIVATE wa_common GTest::gtest_main)
