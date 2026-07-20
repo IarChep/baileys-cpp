@@ -3,3 +3,4 @@ Baileys/
 build/
 *.o
 *.a
+.superpowers/
