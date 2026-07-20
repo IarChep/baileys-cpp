@@ -11,9 +11,14 @@ set(LIBSIGNAL_RAW ${LIBSIGNAL_DIR}/target/release/libsignal_ffi.a)
 # BOTH curve (libsignal) and cipher (OpenSSL), the linker can satisfy an
 # OpenSSL-intended ref (e.g. EVP_sha256) from BoringSSL, feeding a BoringSSL MD
 # struct into OpenSSL's EVP_MD_get_size -> 0-size digest buffer -> SIGSEGV.
-# Fix: merge libsignal into one relocatable object and localize its BoringSSL
-# crypto symbols so they only satisfy libsignal-internal refs, leaving the
-# crypto namespace to OpenSSL. signal_* FFI symbols stay global.
+# Fix: merge libsignal into one relocatable object and localize EVERY defined
+# global except a keep-global allow-list (^signal_ FFI entry points, ^__
+# compiler-rt/unwind builtins). This is complete-by-construction: no crypto
+# symbol can leak because everything that isn't explicitly kept is localized.
+# ponytail: residual ceiling -- a collision can only occur if BoringSSL ever
+# exports a signal_- or __-prefixed *crypto* symbol (near-impossible), OR a
+# libsignal bump adds new non-signal_ FFI entry points -> add them to the
+# keep-global grep in cmake/localize_libsignal.sh.
 set(LIBSIGNAL_LIB ${CMAKE_BINARY_DIR}/libsignal_ffi_local.a)
 
 # libsignal-ffi -> boring/BoringSSL uses bindgen, which needs libclang. v0.97.4 pins
