@@ -5,3 +5,4 @@ build/
 *.a
 .superpowers/
 compile_commands.json
+creds.json

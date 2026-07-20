@@ -43,6 +43,24 @@ Bytes hmacSha256(const Bytes& key, const Bytes& data) {
 }
 
 Bytes hkdf(const Bytes& ikm, size_t length, const Bytes& salt, const Bytes& info) {
+  // RFC 5869 permits a zero-length IKM (Baileys' finishInit uses one), but
+  // OpenSSL's set1_hkdf_key rejects a null/zero key. Do extract+expand by hand
+  // in that case: PRK = HMAC(salt, ""), then standard expand.
+  if (ikm.empty()) {
+    Bytes prk = hmacSha256(salt, {});  // salt is the HMAC key; empty IKM message
+    Bytes out;
+    Bytes t;
+    uint8_t counter = 1;
+    while (out.size() < length) {
+      Bytes input = t;
+      input.insert(input.end(), info.begin(), info.end());
+      input.push_back(counter++);
+      t = hmacSha256(prk, input);
+      out.insert(out.end(), t.begin(), t.end());
+    }
+    out.resize(length);
+    return out;
+  }
   EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_HKDF, nullptr);
   if (!ctx) fail("HKDF ctx alloc failed");
   Bytes out(length);

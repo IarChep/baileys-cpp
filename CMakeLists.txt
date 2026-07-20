@@ -55,10 +55,15 @@ add_library(wa_validate src/auth/validate_connection.cpp)
 target_include_directories(wa_validate PUBLIC src)
 target_link_libraries(wa_validate PUBLIC wa_auth wa_binary wa_proto qrcodegen)
 
-# Binary WebSocket client: thin IXWebSocket wrapper
-add_library(wa_socket src/socket/ws_client.cpp)
+# Binary WebSocket client + WASocket orchestration
+add_library(wa_socket src/socket/ws_client.cpp src/socket/socket.cpp)
 target_include_directories(wa_socket PUBLIC src)
-target_link_libraries(wa_socket PUBLIC wa_common ixwebsocket)
+target_link_libraries(wa_socket PUBLIC wa_common wa_binary wa_noise wa_validate
+  ixwebsocket qrcodegen)
+
+# Example app: QR pairing + relogin
+add_executable(baileys_cpp src/main.cpp)
+target_link_libraries(baileys_cpp PRIVATE wa_socket qrcodegen)
 
 # smoke test target (expanded in later tasks)
 add_executable(test_curve tests/test_curve.cpp)
