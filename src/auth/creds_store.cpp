@@ -45,12 +45,17 @@ void saveCreds(const std::string& path, const AuthCreds& c) {
     ids.push_back({{"identifier", si.identifier}, {"identifierKey", base64Encode(si.identifierKey)}});
   j["signalIdentities"] = ids;
 
-  std::ofstream(path) << j.dump();
+  std::ofstream out(path);
+  if (!out) throw std::runtime_error("saveCreds: failed to write " + path);
+  out << j.dump();
+  out.flush();
+  if (!out) throw std::runtime_error("saveCreds: failed to write " + path);
 }
 
 std::optional<AuthCreds> loadCreds(const std::string& path) {
   std::ifstream in(path);
   if (!in) return std::nullopt;
+  // ponytail: throws on a present-but-corrupt file; missing file returns nullopt above. Wrap in try/catch if callers need graceful handling.
   json j = json::parse(in);
 
   AuthCreds c;

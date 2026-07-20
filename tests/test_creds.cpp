@@ -22,6 +22,7 @@ TEST(Creds, SaveLoadRoundTrip) {
   auto loaded = loadCreds(path);
   ASSERT_TRUE(loaded.has_value());
   EXPECT_EQ(loaded->noiseKey.priv, c.noiseKey.priv);
+  EXPECT_EQ(loaded->signedPreKey.signature, c.signedPreKey.signature);
   EXPECT_EQ(loaded->registrationId, c.registrationId);
   EXPECT_EQ(loaded->advSecretKey, c.advSecretKey);
   ASSERT_TRUE(loaded->me.has_value());
