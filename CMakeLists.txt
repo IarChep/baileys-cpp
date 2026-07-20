@@ -20,9 +20,9 @@ include(cmake/BuildLibsignal.cmake)
 # qrcodegen (single-file) — vendored under third_party/qrcodegen in Task 9
 enable_testing()
 
-add_library(wa_common src/common.cpp src/crypto/cipher.cpp)
+add_library(wa_common src/common.cpp src/crypto/cipher.cpp src/crypto/curve.cpp)
 target_include_directories(wa_common PUBLIC src)
-target_link_libraries(wa_common PUBLIC OpenSSL::Crypto)
+target_link_libraries(wa_common PUBLIC OpenSSL::Crypto libsignal::ffi)
 
 # WhatsApp protobuf schema -> generated at build time (not committed)
 add_library(wa_proto STATIC)
@@ -33,7 +33,7 @@ target_include_directories(wa_proto PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
 
 # smoke test target (expanded in later tasks)
 add_executable(test_curve tests/test_curve.cpp)
-target_link_libraries(test_curve PRIVATE wa_common libsignal::ffi OpenSSL::Crypto GTest::gtest_main)
+target_link_libraries(test_curve PRIVATE wa_common GTest::gtest_main)
 add_test(NAME curve COMMAND test_curve)
 
 add_executable(test_proto tests/test_proto.cpp)
