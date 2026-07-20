@@ -1,4 +1,5 @@
 #include "auth/creds.h"
+#include <filesystem>
 #include <fstream>
 #include <nlohmann/json.hpp>
 
@@ -50,6 +51,10 @@ void saveCreds(const std::string& path, const AuthCreds& c) {
   out << j.dump();
   out.flush();
   if (!out) throw std::runtime_error("saveCreds: failed to write " + path);
+  // creds.json holds private keys -> owner-only. ponytail: brief world-readable window at create; acceptable for a local single-user store, use open(O_CREAT,0600) if that window matters.
+  std::filesystem::permissions(path,
+    std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
+    std::filesystem::perm_options::replace);
 }
 
 std::optional<AuthCreds> loadCreds(const std::string& path) {

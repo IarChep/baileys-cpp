@@ -1,6 +1,7 @@
 #include <gtest/gtest.h>
 #include "auth/creds.h"
 #include <cstdio>
+#include <filesystem>
 using namespace wa::auth;
 
 TEST(Creds, InitShape) {
@@ -28,6 +29,10 @@ TEST(Creds, SaveLoadRoundTrip) {
   ASSERT_TRUE(loaded->me.has_value());
   EXPECT_EQ(loaded->me->id, "12345@s.whatsapp.net");
   EXPECT_TRUE(loaded->registered);
+  // Verify owner-only permissions (no group/other bits).
+  auto perms = std::filesystem::status(path).permissions();
+  EXPECT_EQ(perms & std::filesystem::perms::group_all,  std::filesystem::perms::none);
+  EXPECT_EQ(perms & std::filesystem::perms::others_all, std::filesystem::perms::none);
   std::remove(path.c_str());
 }
 
