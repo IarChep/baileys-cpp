@@ -42,6 +42,11 @@ add_library(wa_noise src/noise/noise_handler.cpp)
 target_include_directories(wa_noise PUBLIC src)
 target_link_libraries(wa_noise PUBLIC wa_common wa_proto)
 
+# Auth credentials: init + JSON persistence
+add_library(wa_auth src/auth/creds_init.cpp src/auth/creds_store.cpp)
+target_include_directories(wa_auth PUBLIC src)
+target_link_libraries(wa_auth PUBLIC wa_common nlohmann_json::nlohmann_json)
+
 # smoke test target (expanded in later tasks)
 add_executable(test_curve tests/test_curve.cpp)
 target_link_libraries(test_curve PRIVATE wa_common GTest::gtest_main)
@@ -66,3 +71,7 @@ add_test(NAME binary COMMAND test_binary)
 add_executable(test_noise tests/test_noise.cpp)
 target_link_libraries(test_noise PRIVATE wa_noise GTest::gtest_main)
 add_test(NAME noise COMMAND test_noise)
+
+add_executable(test_creds tests/test_creds.cpp)
+target_link_libraries(test_creds PRIVATE wa_auth GTest::gtest_main)
+add_test(NAME creds COMMAND test_creds)
