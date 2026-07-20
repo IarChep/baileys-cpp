@@ -1,0 +1,27 @@
+cmake_minimum_required(VERSION 3.20)
+project(baileys_cpp LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+include(FetchContent)
+find_package(OpenSSL REQUIRED)
+find_package(Protobuf REQUIRED)
+
+FetchContent_Declare(json URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)
+FetchContent_Declare(ixwebsocket GIT_REPOSITORY https://github.com/machinezone/IXWebSocket GIT_TAG v11.4.5)
+FetchContent_Declare(googletest URL https://github.com/google/googletest/archive/refs/tags/v1.15.2.tar.gz)
+set(USE_TLS ON CACHE BOOL "" FORCE)  # IXWebSocket TLS via OpenSSL
+FetchContent_MakeAvailable(json ixwebsocket googletest)
+
+include(cmake/BuildLibsignal.cmake)
+
+# qrcodegen (single-file) — vendored under third_party/qrcodegen in Task 9
+enable_testing()
+
+add_library(wa_common src/common.cpp)
+target_include_directories(wa_common PUBLIC src)
+
+# smoke test target (expanded in later tasks)
+add_executable(test_curve tests/test_curve.cpp)
+target_link_libraries(test_curve PRIVATE wa_common libsignal::ffi OpenSSL::Crypto GTest::gtest_main)
+add_test(NAME curve COMMAND test_curve)
