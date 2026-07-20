@@ -10,8 +10,9 @@
 // Later tasks that need the full API should generate a C++-safe header
 // (cbindgen language = "C++") or wrap the C header behind a C shim TU.
 //
-// v0.75.0 API: generate takes a pointer to the SignalMutPointerPrivateKey
-// wrapper struct (holds `raw`); destroy takes that wrapper by value.
+// v0.97.4 API (unchanged from v0.75.0): generate takes a pointer to the
+// SignalMutPointerPrivateKey wrapper struct (holds `raw`); destroy takes that
+// wrapper by value.
 extern "C" {
 typedef struct SignalPrivateKey SignalPrivateKey;
 typedef struct SignalFfiError SignalFfiError;
