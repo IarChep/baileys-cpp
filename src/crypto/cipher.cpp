@@ -80,8 +80,10 @@ Bytes aesGcmEncrypt(const Bytes& plaintext, const Bytes& key, const Bytes& iv,
                            static_cast<int>(plaintext.size())) == 1;
     total = len;
   }
-  if (ok) ok = EVP_EncryptFinal_ex(ctx, out.data() + total, &len) == 1;
-  total += len;
+  if (ok) {
+    ok = EVP_EncryptFinal_ex(ctx, out.data() + total, &len) == 1;
+    total += len;
+  }
   if (ok)
     ok = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, kGcmTagLen,
                              out.data() + total) == 1;

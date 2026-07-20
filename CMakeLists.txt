@@ -41,5 +41,5 @@ target_link_libraries(test_proto PRIVATE wa_proto GTest::gtest_main)
 add_test(NAME proto COMMAND test_proto)
 
 add_executable(test_cipher tests/test_cipher.cpp)
-target_link_libraries(test_cipher PRIVATE wa_common OpenSSL::Crypto GTest::gtest_main)
+target_link_libraries(test_cipher PRIVATE wa_common GTest::gtest_main)
 add_test(NAME cipher COMMAND test_cipher)
