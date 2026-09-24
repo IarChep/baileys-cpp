@@ -240,7 +240,7 @@ TEST(AuthState, BaileysReadsFolderWrittenByCpp) {
   EXPECT_EQ(json::getString(json::require(r, "signedPreKeySig")), base64Encode(c.signedPreKey.signature));
   EXPECT_EQ(json::getString(json::require(r, "routingInfo")), base64Encode(*c.routingInfo));
   proto::ADVSignedDeviceIdentity account;
-  account.ParseFromArray(c.account->data(), static_cast<int>(c.account->size()));
+  ASSERT_TRUE(account.ParseFromArray(c.account->data(), static_cast<int>(c.account->size())));
   EXPECT_EQ(json::getString(json::require(r, "accountDetails")),
             base64Encode(Bytes(account.details().begin(), account.details().end())));
   EXPECT_EQ(json::getString(json::require(json::require(r, "signalIdentity"), "name")), "123456789:12@lid");

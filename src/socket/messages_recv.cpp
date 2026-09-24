@@ -206,7 +206,8 @@ void MessagesRecvSocket::sendRetryRequest(const BinaryNode& n, bool forceInclude
 
   const Bytes deviceIdentity = [&]() {
     proto::ADVSignedDeviceIdentity account;
-    if (c.account) account.ParseFromArray(c.account->data(), static_cast<int>(c.account->size()));
+    if (c.account && !account.ParseFromArray(c.account->data(), static_cast<int>(c.account->size())))
+      log::warn("creds.account is not a valid ADVSignedDeviceIdentity");
     return auth::encodeSignedDeviceIdentity(account, true);
   }();
 
@@ -813,7 +814,8 @@ void MessagesRecvSocket::handleGroupNotification(const BinaryNode& fullNode, con
     setStub(Stub::WebMessageInfo_StubType_GROUP_PARTICIPANT_CHANGE_NUMBER, oldNumbers);
   } else if (tag == "promote" || tag == "demote" || tag == "remove" || tag == "add" || tag == "leave") {
     proto::WebMessageInfo_StubType stubType = Stub::WebMessageInfo_StubType_UNKNOWN;
-    proto::WebMessageInfo_StubType_Parse("GROUP_PARTICIPANT_" + upper(tag), &stubType);
+    if (!proto::WebMessageInfo_StubType_Parse("GROUP_PARTICIPANT_" + upper(tag), &stubType))
+      stubType = Stub::WebMessageInfo_StubType_UNKNOWN;
     std::vector<GroupParticipant> participants;
     for (const BinaryNode* p : getChildren(child, "participant"))
       participants.push_back(utils::participantFromNode(*p));

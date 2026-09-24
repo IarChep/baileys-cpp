@@ -616,18 +616,13 @@ TEST(Send, MessageTypeParticipantHashAndIds) {
 }
 
 TEST(Send, ReportingTokenMatchesBaileys) {
+  uint8_t index = 0;
   json::forEachElement(V("reporting"), [&](yyjson_val* c) {
-    const Bytes bytes = base64Decode(str(c, "bytes"));
-    // the message itself (for the secret): bytes may carry trailing padding
+    const Bytes bytes = base64Decode(str(c, "bytes"));  // may carry trailing padding
+    // only the secret is read from the message: gen_messages.mjs uses
+    // Buffer.alloc(32, i + 1) for case i
     proto::Message m;
-    m.ParsePartialFromArray(bytes.data(), static_cast<int>(bytes.size()));
-    if (m.messagecontextinfo().messagesecret().empty()) {
-      // padding broke the parse; rebuild the secret the generator used
-      proto::Message tmp;
-      for (size_t cut = bytes.size(); cut > 0 && tmp.messagecontextinfo().messagesecret().empty(); cut--)
-        tmp.ParseFromArray(bytes.data(), static_cast<int>(cut));
-      m = tmp;
-    }
+    m.mutable_messagecontextinfo()->set_messagesecret(std::string(32, static_cast<char>(++index)));
     WAMessageKey key;
     key.id = str(c, "id");
     key.fromMe = true;

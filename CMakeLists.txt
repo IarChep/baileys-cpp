@@ -37,7 +37,13 @@ protobuf_generate(TARGET wa_proto PROTOS proto/WAProto.proto
   IMPORT_DIRS proto LANGUAGE cpp)
 target_link_libraries(wa_proto PUBLIC protobuf::libprotobuf)
 if(absl_FOUND)
-  target_link_libraries(wa_proto PUBLIC absl::log_internal_check_op)
+  # A shared libprotobuf does not re-export its abseil dependencies, so link
+  # the ones our code (generated code, util/json_util's absl::Status) uses.
+  foreach(lib log_internal_check_op log_internal_message status statusor strings)
+    if(TARGET absl::${lib})
+      target_link_libraries(wa_proto PUBLIC absl::${lib})
+    endif()
+  endforeach()
 endif()
 # protobuf's own protobuf_generate strips IMPORT_DIRS (-> build/WAProto.pb.h);
 # CMake's FindProtobuf version keeps the source subdir (-> build/proto/...).

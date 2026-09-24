@@ -40,7 +40,7 @@ Bytes bytes(const std::string& s) { return Bytes(s.begin(), s.end()); }
 // toJSON() first, so Baileys stores the bytes fields as base64 strings.
 yyjson_mut_val* accountJson(Writer& w, const Bytes& serialized) {
   proto::ADVSignedDeviceIdentity a;
-  a.ParseFromArray(serialized.data(), static_cast<int>(serialized.size()));
+  if (!a.ParseFromArray(serialized.data(), static_cast<int>(serialized.size()))) return w.null();
   yyjson_mut_val* o = w.object();
   auto b64 = [&](const std::string& s) { return w.str(base64Encode(bytes(s))); };
   if (a.has_details()) w.set(o, "details", b64(a.details()));

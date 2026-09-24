@@ -528,7 +528,8 @@ std::string MessagesSendSocket::relayMessage(const std::string& jid, const proto
         if (shouldIncludeDeviceIdentity) {
           proto::ADVSignedDeviceIdentity account;
           const auto c = creds();
-          if (c.account) account.ParseFromArray(c.account->data(), static_cast<int>(c.account->size()));
+          if (c.account && !account.ParseFromArray(c.account->data(), static_cast<int>(c.account->size())))
+      log::warn("creds.account is not a valid ADVSignedDeviceIdentity");
           content.push_back(node("device-identity", {}, auth::encodeSignedDeviceIdentity(account, true)));
         }
 
