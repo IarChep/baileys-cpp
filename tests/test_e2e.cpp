@@ -359,6 +359,9 @@ class FakeWaServer {
           sendNode(ws, {"failure", {{"reason", "401"}, {"location", "rva"}}, std::monostate{}});
         } else {
           sendNode(ws, {"success", {{"lid", "123456789@lid"}, {"t", "1700000000"}}, std::monostate{}});
+          // as WhatsApp does once the offline backlog is delivered
+          sendNode(ws, {"ib", {{"from", "s.whatsapp.net"}},
+                        std::vector<BinaryNode>{binary::node("offline", {{"count", "0"}})}});
         }
       }
       return;
@@ -554,6 +557,14 @@ auth::Config testConfig(const FakeWaServer& s) {
   cfg.waWebSocketUrl = s.url();
   cfg.noiseCertRootKey = s.rootKey();
   cfg.connectTimeoutMs = 5'000;
+  return cfg;
+}
+
+// Like a client that does not wait for history: no 20 s AwaitingInitialSync
+// buffer on the first connection after pairing (the fake phone sends none).
+auth::Config noHistoryConfig(const FakeWaServer& s) {
+  auth::Config cfg = testConfig(s);
+  cfg.shouldSyncHistoryMessage = [](const proto::Message_HistorySyncNotification&) { return false; };
   return cfg;
 }
 
@@ -1042,7 +1053,7 @@ TEST(E2E, SendsMessagesToContactsAndGroupsAndResendsOnRetry) {
 
   auth::MultiFileAuthState auth(folder);
   MessageEvents events;
-  auto sock = socket::makeWASocket(testConfig(server), auth.state());
+  auto sock = socket::makeWASocket(noHistoryConfig(server), auth.state());
   sock->ev.on<socket::CredsUpdate>([&](const socket::CredsUpdate&) { auth.saveCreds(); });
   events.attach(*sock);
   sock->connect();
@@ -1330,7 +1341,7 @@ TEST(E2E, SendsDownloadsAndReuploadsMedia) {
   }
   auth::MultiFileAuthState auth(folder);
   MessageEvents events;
-  auth::Config cfg = testConfig(server);
+  auth::Config cfg = noHistoryConfig(server);
   cfg.mediaUrlScheme = "http";  // the fake CDN speaks plain HTTP
   auto sock = socket::makeWASocket(cfg, auth.state());
   sock->ev.on<socket::CredsUpdate>([&](const socket::CredsUpdate&) { auth.saveCreds(); });
@@ -1351,6 +1362,9 @@ TEST(E2E, SendsDownloadsAndReuploadsMedia) {
   img.height = 480;
   imgContent.image = img;
   const WAMessage sentImg = sock->sendMessage(peerJid, imgContent);
+  // our own upsert leaves the event buffer ~100 ms later; later updates to it
+  // are separate events only after that (before, they merge into the upsert)
+  ASSERT_TRUE(events.waitFor([&] { return events.upsertWithId(sentImg.key.id) != nullptr; }));
   auto stanza = sentMessage(sentImg.key.id);
   ASSERT_TRUE(stanza);
   EXPECT_EQ(binary::attrOr(*stanza, "type"), "media");
@@ -1969,7 +1983,7 @@ TEST(E2E, ManagesGroupsAndCommunities) {
   }
 
   auth::MultiFileAuthState auth(folder);
-  auto sock = socket::makeWASocket(testConfig(server), auth.state());
+  auto sock = socket::makeWASocket(noHistoryConfig(server), auth.state());
   sock->ev.on<socket::CredsUpdate>([&](const socket::CredsUpdate&) { auth.saveCreds(); });
   MessageEvents events;
   events.attach(*sock);
@@ -2651,7 +2665,8 @@ TEST(E2E, ManagesBusinessCatalogAndProfile) {
   }
   EXPECT_EQ(sock->updateCoverPhoto(utils::MediaInput::fromBytes(patterned(1000, 5))), "987654321");
   {
-    const BinaryNode* cover = binary::getChild(lastChild(), "cover_photo");
+    const BinaryNode bp = lastChild();
+    const BinaryNode* cover = binary::getChild(bp, "cover_photo");
     ASSERT_TRUE(cover);
     EXPECT_EQ(binary::attrOr(*cover, "op"), "update");
     EXPECT_EQ(binary::attrOr(*cover, "token"), "HMAC1");

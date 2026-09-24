@@ -142,6 +142,7 @@ std::optional<std::string> GroupsSocket::groupAcceptInviteV4(const WAMessageKey&
 
 std::optional<std::string> GroupsSocket::acceptInviteV4(const WAMessageKey& key,
                                                         proto::Message_GroupInviteMessage invite) {
+  EventBuffer::Scope buffered(&eventBuffer());  // ev.createBufferedFunction
   const BinaryNode results = groupQuery(invite.groupjid(), "set",
                                         {node("accept", {{"code", invite.invitecode()},
                                                          {"expiration", std::to_string(invite.inviteexpiration())},

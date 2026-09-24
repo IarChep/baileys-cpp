@@ -131,18 +131,21 @@ void ChatsSocket::onConnectionUpdate(const ConnectionUpdate& u) {
   if (historyPausedTimer_) cancelScheduled(*historyPausedTimer_);
   historyPausedTimer_.reset();
   syncState_ = SyncState::AwaitingInitialSync;
-  log::info("Connection is now AwaitingInitialSync");
+  log::info("Connection is now AwaitingInitialSync, buffering events");
+  ev.buffer();
 
   proto::Message_HistorySyncNotification recent;
   recent.set_synctype(proto::Message_HistorySyncType_RECENT);
   if (!shouldSyncHistory(recent)) {
-    log::info("History sync is disabled by config. Transitioning to Online.");
+    log::info("History sync is disabled by config, not waiting for notification. Transitioning to Online.");
     syncState_ = SyncState::Online;
+    post([this]() { ev.flush(); });  // setTimeout(() => ev.flush(), 0)
     return;
   }
   if (creds().accountSyncCounter > 0) {
     log::info("Reconnection with existing sync data, skipping history sync wait. Transitioning to Online.");
     syncState_ = SyncState::Online;
+    post([this]() { ev.flush(); });
     return;
   }
   log::info("First connection, awaiting history sync notification with a 20s timeout.");
@@ -154,7 +157,8 @@ void ChatsSocket::onConnectionUpdate(const ConnectionUpdate& u) {
       if (syncState_ != SyncState::AwaitingInitialSync) return;
       syncState_ = SyncState::Online;
     }
-    log::warn("Timeout in AwaitingInitialSync, forcing state to Online");
+    log::warn("Timeout in AwaitingInitialSync, forcing state to Online and flushing buffer");
+    ev.flush();
     // later history still goes through processMessage; skip the wait next time
     updateCreds([](auth::AuthCreds& c) { c.accountSyncCounter++; });
   });
@@ -187,6 +191,7 @@ bool ChatsSocket::shouldSyncHistory(const proto::Message_HistorySyncNotification
 }
 
 void ChatsSocket::upsertMessage(const WAMessage& msg, const MessageUpsertType& type) {
+  EventBuffer::Scope buffered(&eventBuffer());  // ev.createBufferedFunction
   ev.emit(MessagesUpsert{{msg}, type, std::nullopt});
 
   const auth::AuthCreds c = creds();
@@ -248,19 +253,24 @@ void ChatsSocket::upsertMessage(const WAMessage& msg, const MessageUpsertType& t
   }
 
   if (historyMsg) {
-    std::lock_guard<std::mutex> lk(privacyMtx_);
-    if (syncState_ == SyncState::AwaitingInitialSync) {
-      if (awaitingSyncTimer_) cancelScheduled(*awaitingSyncTimer_);
-      awaitingSyncTimer_.reset();
-      if (shouldProcessHistoryMsg) {
-        syncState_ = SyncState::Syncing;
-        log::info("Transitioned to Syncing state");
-      } else {
-        syncState_ = SyncState::Online;
-        log::info("History sync skipped, transitioning to Online state");
+    bool flushNow = false;
+    {
+      std::lock_guard<std::mutex> lk(privacyMtx_);
+      if (syncState_ == SyncState::AwaitingInitialSync) {
+        if (awaitingSyncTimer_) cancelScheduled(*awaitingSyncTimer_);
+        awaitingSyncTimer_.reset();
+        if (shouldProcessHistoryMsg) {
+          syncState_ = SyncState::Syncing;
+          log::info("Transitioned to Syncing state");  // doAppStateSync flushes when done
+        } else {
+          syncState_ = SyncState::Online;
+          log::info("History sync skipped, transitioning to Online state and flushing buffer");
+          flushNow = true;
+        }
       }
+      runAppStateSync = shouldProcessHistoryMsg && syncState_ == SyncState::Syncing;
     }
-    runAppStateSync = shouldProcessHistoryMsg && syncState_ == SyncState::Syncing;
+    if (flushNow) ev.flush();
   }
 
   utils::ProcessMessageContext ctx;
@@ -301,7 +311,8 @@ void ChatsSocket::doAppStateSync() {
     std::lock_guard<std::mutex> lk(privacyMtx_);
     syncState_ = SyncState::Online;
   }
-  log::info("App state sync complete, transitioning to Online state");
+  log::info("App state sync complete, transitioning to Online state and flushing buffer");
+  ev.flush();
   updateCreds([](auth::AuthCreds& c) { c.accountSyncCounter++; });
 }
 
@@ -359,6 +370,7 @@ void ChatsSocket::processHistorySync(const proto::Message_HistorySyncNotificatio
   set.messages = std::move(data.messages);
   set.lidPnMappings = std::move(data.lidPnMappings);
   set.pastParticipants = std::move(data.pastParticipants);
+  set.lastMessageRecvTimestamps = std::move(data.lastMessageRecvTimestamps);
   set.progress = data.progress;
   set.syncType = data.syncType;
   if (hist.synctype() != proto::Message_HistorySyncType_ON_DEMAND) set.isLatest = isLatest;
@@ -402,6 +414,7 @@ void ChatsSocket::processMutations(const utils::ChatMutationMap& mutations, bool
 }
 
 void ChatsSocket::resyncAppState(const std::vector<utils::WAPatchName>& collections, bool isInitialSync) {
+  EventBuffer::Scope buffered(&eventBuffer());  // ev.createBufferedFunction
   std::map<std::string, std::optional<proto::Message_AppStateSyncKeyData>> keyCache;
   const utils::AppStateKeyFetcher getKey = [&](const std::string& id) {
     auto it = keyCache.find(id);

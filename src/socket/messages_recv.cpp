@@ -418,12 +418,17 @@ void MessagesRecvSocket::processNode(const char* type, const BinaryNode& n,
     return;
   }
   // Offline nodes are processed in order like the others: every handler runs
-  // on the worker thread already (makeOfflineNodeProcessor's purpose).
+  // on the worker thread already (makeOfflineNodeProcessor's purpose). They
+  // stay in the connect-time buffer; a live node is processed with its own
+  // buffer + flush (processNodeWithBuffer).
+  const bool isOffline = n.attrs.count("offline") > 0;
+  if (!isOffline) ev.buffer();
   try {
     (this->*exec)(n);
   } catch (const std::exception& e) {
     log::error(std::string("error handling ") + type + ": " + e.what());
   }
+  if (!isOffline) ev.flush();
 }
 
 // ============================================================== <message>

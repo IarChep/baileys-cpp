@@ -5,6 +5,7 @@
 #include "crypto/cipher.h"
 #include "json.h"
 #include "logger.h"
+#include "utils/event_buffer.h"
 #include "utils/generics.h"
 #include "utils/proto_json.h"
 
@@ -562,21 +563,43 @@ void processSyncAction(const ChatMutation& mutation, SyncActionContext& ctx) {
     return c;
   };
 
+  // getChatUpdateConditional: during the initial sync an update applies once
+  // its chat is in the buffered history / upserts (and, with a message range,
+  // only if no newer message arrived since).
+  auto conditional = [&](std::optional<proto::SyncActionValue_SyncActionMessageRange> range) -> ChatUpdateExtras {
+    ChatUpdateExtras x;
+    if (!ctx.isInitialSync) return x;
+    x.conditional = [id, range](const BufferedEventData& d) -> std::optional<bool> {
+      if (!d.historySets.chats.find(id) && !d.chatUpserts.find(id)) return std::nullopt;
+      if (!range) return true;
+      const int64_t last = range->lastmessagetimestamp() ? range->lastmessagetimestamp() : range->lastsystemmessagetimestamp();
+      auto it = d.historySets.lastMessageRecvTimestamps.find(id);
+      return last >= (it == d.historySets.lastMessageRecvTimestamps.end() ? 0 : it->second);
+    };
+    return x;
+  };
+
   if (hasValue && action.has_muteaction()) {
     Chat c = chatUpdate();
     c.set_muteendtime(action.muteaction().muted() ? static_cast<uint64_t>(action.muteaction().muteendtimestamp()) : 0);
-    ev.emit(ChatsUpdate{{c}});
+    ev.emit(ChatsUpdate{{c}, {conditional(std::nullopt)}});
   } else if ((hasValue && action.has_archivechataction()) || type == "archive" || type == "unarchive") {
     Chat c = chatUpdate();
     c.set_archived(action.has_archivechataction() ? action.archivechataction().archived() : type == "archive");
-    ev.emit(ChatsUpdate{{c}});
+    std::optional<proto::SyncActionValue_SyncActionMessageRange> range;
+    if (ctx.unarchiveChats && action.archivechataction().has_messagerange()) range = action.archivechataction().messagerange();
+    ev.emit(ChatsUpdate{{c}, {conditional(range)}});
   } else if (hasValue && action.has_markchatasreadaction()) {
     Chat c = chatUpdate();
     const bool read = action.markchatasreadaction().read();
-    // the initial sync does not report chats as read: they are by default
-    // -1 (0xFFFFFFFF in the uint32 field) = marked as unread
-    if (!(ctx.isInitialSync && read)) c.set_unreadcount(read ? 0 : static_cast<uint32_t>(-1));
-    ev.emit(ChatsUpdate{{c}});
+    // the initial sync does not report chats as read (they are by default):
+    // unreadCount null; else 0, or -1 (0xFFFFFFFF in the uint32) = marked unread
+    ChatUpdateExtras x = conditional(action.markchatasreadaction().has_messagerange()
+                                         ? std::optional(action.markchatasreadaction().messagerange())
+                                         : std::nullopt);
+    if (ctx.isInitialSync && read) x.unreadCountNull = true;
+    else c.set_unreadcount(read ? 0 : static_cast<uint32_t>(-1));
+    ev.emit(ChatsUpdate{{c}, {x}});
   } else if ((hasValue && action.has_deletemessageformeaction()) || type == "deleteMessageForMe") {
     WAMessageKey key;
     key.remoteJid = id;
@@ -600,7 +623,7 @@ void processSyncAction(const ChatMutation& mutation, SyncActionContext& ctx) {
   } else if (hasValue && action.has_pinaction()) {
     Chat c = chatUpdate();
     c.set_pinned(action.pinaction().pinned() ? static_cast<uint32_t>(action.timestamp()) : 0);
-    ev.emit(ChatsUpdate{{c}});
+    ev.emit(ChatsUpdate{{c}, {conditional(std::nullopt)}});
   } else if (hasValue && action.has_unarchivechatssetting()) {
     const bool unarchive = action.unarchivechatssetting().unarchivechats();
     if (ctx.updateCreds) ctx.updateCreds([&](auth::AuthCreds& c) { c.accountSettings.unarchiveChats = unarchive; });

@@ -9,6 +9,7 @@
 #include "binary/jid.h"
 #include "binary/node_utils.h"
 #include "crypto/cipher.h"
+#include "logger.h"
 
 namespace wa::socket {
 
@@ -69,6 +70,8 @@ int statusCodeFromStreamError(const BinaryNode& n) {
 
 WASocket::WASocket(auth::Config cfg, auth::AuthState& authState)
     : cfg_(std::move(cfg)), auth_(authState) {
+  evBuffer_ = std::make_unique<EventBuffer>(
+      ev, [this](std::chrono::milliseconds delay, std::function<void()> task) { schedule(delay, std::move(task)); });
   keys_ = std::make_shared<auth::TransactionalKeyStore>(auth_.keys);
   signalRepository_ = std::make_unique<signal::SignalRepository>(
       [this]() { return creds(); }, *keys_,
@@ -131,7 +134,13 @@ void WASocket::shutdown() {
 void WASocket::connect() {
   worker_ = std::thread([this]() { workerLoop(); });
   schedThread_ = std::thread([this]() { schedulerLoop(); });
-  post([this]() { ev.emit(ConnectionUpdate{.connection = "connecting"}); });
+  post([this]() {
+    if (creds().me) {  // logged in: buffer until the offline notifications are handled
+      ev.buffer();
+      didStartBuffer_ = true;
+    }
+    ev.emit(ConnectionUpdate{.connection = "connecting"});
+  });
   timer_ = std::thread([this]() { timerLoop(); });
   ws_->connect();
 }
@@ -618,7 +627,13 @@ void WASocket::registerCoreHandlers() {
     sendNode(node("ib", {}, std::vector<BinaryNode>{node("offline_batch", {{"count", "100"}})}));
   });
   onNode("CB:ib,,edge_routing", [this](const BinaryNode& n) { handleEdgeRouting(n); });
-  onNode("CB:ib,,offline", [this](const BinaryNode&) {
+  onNode("CB:ib,,offline", [this](const BinaryNode& n) {
+    const BinaryNode* child = binary::getChild(n, "offline");
+    log::info("handled " + (child ? attrOr(*child, "count", "0") : std::string("0")) + " offline messages/notifications");
+    if (didStartBuffer_) {
+      ev.flush();
+      log::trace("flushed events for initial buffer");
+    }
     ev.emit(ConnectionUpdate{.receivedPendingNotifications = true});
   });
 }

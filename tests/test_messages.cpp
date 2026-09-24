@@ -757,3 +757,213 @@ TEST(Wam, EncodesLikeBaileys) {
   bad.events.push_back({"WamDroppedEvent", {{"droppedEventCode", std::monostate{}}}, {}});
   EXPECT_THROW(wam::encodeWAM(bad), std::invalid_argument);
 }
+
+// ---------------------------------------------------------------- event buffer
+
+#include "utils/event_buffer.h"
+
+namespace {
+WAMessageKey mk(const std::string& jid, const std::string& id) {
+  WAMessageKey k;
+  k.remoteJid = jid;
+  k.id = id;
+  return k;
+}
+WAMessage msgAt(const std::string& jid, const std::string& id, uint64_t ts, const std::string& text) {
+  WAMessage m;
+  m.key = mk(jid, id);
+  m.info.set_messagetimestamp(ts);
+  m.mutableMessage()->set_conversation(text);
+  return m;
+}
+Chat chatWith(const std::string& id) {
+  Chat c;
+  c.set_id(id);
+  return c;
+}
+}  // namespace
+
+// The same sequence run through baileys@7.0.0-rc14 makeEventBuffer; the
+// expectations are its process() output.
+TEST(EventBuffer, MergesLikeBaileys) {
+  EventEmitter ev;
+  EventBuffer buf(ev, nullptr);
+  std::vector<EventBatch> out;
+  buf.process([&](const EventBatch& b) { out.push_back(b); });
+  std::vector<std::string> order;  // per-event listeners still fire
+  ev.on<MessagesUpsert>([&](const MessagesUpsert& u) { order.push_back("upsert:" + u.type); });
+
+  const std::string A = "a@s.whatsapp.net", B = "b@s.whatsapp.net";
+  ev.buffer();
+  MessagingHistorySet h;
+  Chat a = chatWith(A);
+  a.set_unreadcount(2);
+  h.chats = {a};
+  h.contacts = {Contact{.id = "x@s.whatsapp.net", .name = "X"}};
+  h.messages = {msgAt(A, "M1", 100, "one")};
+  h.syncType = 2;
+  h.progress = 10;
+  h.isLatest = true;
+  ev.emit(h);
+  Chat u = chatWith(A);
+  u.set_unreadcount(1);
+  ev.emit(ChatsUpdate{{u}, {}});
+  Chat b1 = chatWith(B);
+  b1.set_archived(true);
+  ev.emit(ChatsUpdate{{b1}, {}});
+  Chat b2 = chatWith(B);
+  b2.set_unreadcount(static_cast<uint32_t>(-1));
+  ev.emit(ChatsUpdate{{b2}, {}});
+  ev.emit(ChatsUpdate{{chatWith(B)}, {ChatUpdateExtras{.unreadCountNull = true}}});
+  Chat c = chatWith("c@s.whatsapp.net");
+  c.set_name("c");
+  ev.emit(ChatsUpsert{{c}});
+  Chat d = chatWith("d@s.whatsapp.net");
+  d.set_unreadcount(1);
+  ev.emit(ChatsUpsert{{d}});
+  Chat d2 = chatWith("d@s.whatsapp.net");
+  d2.set_unreadcount(2);
+  d2.set_pinned(5);
+  ev.emit(ChatsUpdate{{d2}, {}});
+  ev.emit(MessagesUpsert{{msgAt(B, "M2", 200, "two")}, "notify", std::nullopt});
+  WAMessageUpdate st;
+  st.key = mk(B, "M2");
+  st.update.set_status(proto::WebMessageInfo_Status_SERVER_ACK);
+  ev.emit(MessagesUpdate{{st}});
+  WAMessageUpdate st3;
+  st3.key = mk(B, "M3");
+  st3.update.set_status(proto::WebMessageInfo_Status_PENDING);
+  ev.emit(MessagesUpdate{{st3}});
+  WAMessageUpdate star;
+  star.key = mk(B, "M3");
+  star.update.set_starred(true);
+  ev.emit(MessagesUpdate{{star}});
+  auto reaction = [&](const std::string& target, const std::string& rid, const std::string& text) {
+    proto::Reaction r;
+    r.mutable_key()->set_remotejid("r@s.whatsapp.net");
+    r.mutable_key()->set_id(rid);
+    r.set_text(text);
+    ev.emit(MessagesReaction{{MessageReaction{mk(B, target), r}}});
+  };
+  reaction("M4", "R1", "x");
+  reaction("M4", "R2", "y");
+  reaction("M2", "R3", "z");
+  proto::UserReceipt r1;
+  r1.set_userjid("u@s.whatsapp.net");
+  r1.set_readtimestamp(5);
+  ev.emit(MessageReceiptUpdate{{MessageUserReceiptUpdate{mk(B, "M2"), r1}}});
+  proto::UserReceipt r2;
+  r2.set_userjid("u@s.whatsapp.net");
+  r2.set_receipttimestamp(6);
+  ev.emit(MessageReceiptUpdate{{MessageUserReceiptUpdate{mk(B, "M9"), r2}}});
+  ev.emit(ContactsUpdate{{Contact{.id = "x@s.whatsapp.net", .notify = "nx"}}});
+  ev.emit(ContactsUpdate{{Contact{.id = "y@s.whatsapp.net", .notify = "ny"}}});
+  ev.emit(ContactsUpsert{{Contact{.id = "y@s.whatsapp.net", .name = "Y"}}});
+  ev.emit(ContactsUpdate{{Contact{.id = "z@s.whatsapp.net", .notify = "nz"}}});
+  GroupMetadata g1;
+  g1.id = "g@g.us";
+  g1.subject = "s1";
+  GroupMetadata g2 = g1;
+  g2.subject = "s2";
+  g2.announce = true;
+  ev.emit(GroupsUpdate{{g1}});
+  ev.emit(GroupsUpdate{{g2}});
+  ev.emit(ChatsDelete{{"c@s.whatsapp.net"}});
+  ev.emit(MessagesUpsert{{msgAt(A, "M1", 999, "one again")}, "append", std::nullopt});
+  ev.emit(MessagesDelete{{mk(B, "M3")}, std::nullopt, false});
+  EXPECT_TRUE(ev.flush());
+  EXPECT_FALSE(ev.flush());
+  ev.emit(MessagesUpsert{{msgAt("e@s.whatsapp.net", "M5", 1, "live")}, "notify", std::nullopt});
+
+  ASSERT_EQ(out.size(), 3u);
+  // 1: the notify upsert, released early by the "append" one
+  ASSERT_TRUE(out[0].messagesUpsert);
+  EXPECT_EQ(out[0].messagesUpsert->type, "notify");
+  ASSERT_EQ(out[0].messagesUpsert->messages.size(), 1u);
+  const WAMessage& m2 = out[0].messagesUpsert->messages[0];
+  EXPECT_EQ(m2.key.id, "M2");
+  EXPECT_EQ(m2.info.status(), proto::WebMessageInfo_Status_SERVER_ACK);
+  ASSERT_EQ(m2.info.reactions_size(), 1);
+  EXPECT_EQ(m2.info.reactions(0).text(), "z");
+  ASSERT_EQ(m2.info.userreceipt_size(), 1);
+  EXPECT_EQ(m2.info.userreceipt(0).readtimestamp(), 5);
+  // 2: the flush
+  const EventBatch& f = out[1];
+  ASSERT_TRUE(f.historySet);
+  ASSERT_EQ(f.historySet->chats.size(), 1u);
+  EXPECT_EQ(f.historySet->chats[0].unreadcount(), 3u);
+  ASSERT_EQ(f.historySet->messages.size(), 1u);
+  EXPECT_EQ(f.historySet->messages[0].message().conversation(), "one again");
+  EXPECT_EQ(f.historySet->messages[0].info.messagetimestamp(), 100u);  // the first timestamp stays
+  ASSERT_EQ(f.historySet->contacts.size(), 1u);
+  EXPECT_EQ(f.historySet->contacts[0].name, std::optional<std::string>("X"));
+  EXPECT_EQ(f.historySet->contacts[0].notify, std::optional<std::string>("nx"));
+  EXPECT_EQ(f.historySet->syncType, std::optional<int>(2));
+  EXPECT_EQ(f.historySet->isLatest, std::optional<bool>(true));
+  ASSERT_TRUE(f.chatsUpsert);
+  ASSERT_EQ(f.chatsUpsert->chats.size(), 1u);
+  EXPECT_EQ(f.chatsUpsert->chats[0].id(), "d@s.whatsapp.net");
+  EXPECT_EQ(f.chatsUpsert->chats[0].unreadcount(), 3u);
+  EXPECT_EQ(f.chatsUpsert->chats[0].pinned(), 5u);
+  ASSERT_TRUE(f.chatsUpdate);
+  ASSERT_EQ(f.chatsUpdate->updates.size(), 1u);
+  EXPECT_EQ(f.chatsUpdate->updates[0].id(), B);
+  EXPECT_TRUE(f.chatsUpdate->updates[0].archived());
+  EXPECT_FALSE(f.chatsUpdate->updates[0].has_unreadcount());  // -1 neutralized by null
+  ASSERT_TRUE(f.chatsDelete);
+  EXPECT_EQ(f.chatsDelete->ids, std::vector<std::string>{"c@s.whatsapp.net"});
+  EXPECT_FALSE(f.messagesUpsert);
+  EXPECT_FALSE(f.messagesUpdate);  // M3's updates went with its delete
+  ASSERT_TRUE(f.messagesDelete);
+  EXPECT_EQ(f.messagesDelete->keys.at(0).id, "M3");
+  ASSERT_TRUE(f.messagesReaction);
+  ASSERT_EQ(f.messagesReaction->reactions.size(), 1u);
+  EXPECT_EQ(f.messagesReaction->reactions[0].reaction.text(), "y");
+  ASSERT_TRUE(f.messageReceiptUpdate);
+  ASSERT_EQ(f.messageReceiptUpdate->updates.size(), 1u);
+  EXPECT_EQ(f.messageReceiptUpdate->updates[0].key.id, "M9");
+  ASSERT_TRUE(f.contactsUpsert);
+  ASSERT_EQ(f.contactsUpsert->contacts.size(), 1u);
+  EXPECT_EQ(f.contactsUpsert->contacts[0].name, std::optional<std::string>("Y"));
+  EXPECT_FALSE(f.contactsUpsert->contacts[0].notify);  // the pending update is dropped, as in Baileys
+  ASSERT_TRUE(f.contactsUpdate);
+  ASSERT_EQ(f.contactsUpdate->updates.size(), 1u);
+  EXPECT_EQ(f.contactsUpdate->updates[0].id, "z@s.whatsapp.net");
+  ASSERT_TRUE(f.groupsUpdate);
+  EXPECT_EQ(f.groupsUpdate->updates.at(0).subject, std::optional<std::string>("s1"));
+  // 3: not buffering any more
+  ASSERT_TRUE(out[2].messagesUpsert);
+  EXPECT_EQ(out[2].messagesUpsert->messages.at(0).key.id, "M5");
+  EXPECT_EQ(order, (std::vector<std::string>{"upsert:notify", "upsert:notify"}));
+}
+
+TEST(EventBuffer, ConditionalChatUpdatesWaitForTheirChat) {
+  EventEmitter ev;
+  EventBuffer buf(ev, nullptr);
+  std::vector<ChatsUpdate> updates;
+  std::vector<MessagingHistorySet> sets;
+  ev.on<ChatsUpdate>([&](const ChatsUpdate& u) { updates.push_back(u); });
+  ev.on<MessagingHistorySet>([&](const MessagingHistorySet& s) { sets.push_back(s); });
+  // an initial-sync mute: applies only once the chat is known
+  auto known = [](const std::string& id) {
+    return [id](const BufferedEventData& d) -> std::optional<bool> {
+      if (d.historySets.chats.find(id) || d.chatUpserts.find(id)) return true;
+      return std::nullopt;
+    };
+  };
+  Chat mute = chatWith("m@s.whatsapp.net");
+  mute.set_muteendtime(123);
+  ev.buffer();
+  ev.emit(ChatsUpdate{{mute}, {ChatUpdateExtras{.conditional = known("m@s.whatsapp.net")}}});
+  EXPECT_TRUE(ev.flush());
+  EXPECT_TRUE(updates.empty());  // undecided: kept for the next buffer
+  ev.buffer();
+  MessagingHistorySet h;
+  h.chats = {chatWith("m@s.whatsapp.net")};
+  ev.emit(h);
+  EXPECT_TRUE(ev.flush());
+  ASSERT_EQ(sets.size(), 1u);
+  ASSERT_EQ(sets[0].chats.size(), 1u);
+  EXPECT_EQ(sets[0].chats[0].muteendtime(), 123u);  // absorbed into the history chat
+  EXPECT_TRUE(updates.empty());
+}

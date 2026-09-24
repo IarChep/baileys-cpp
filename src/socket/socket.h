@@ -19,6 +19,7 @@
 #include "crypto/curve.h"
 #include "wa_error.h"
 #include "events.h"
+#include "utils/event_buffer.h"
 #include "noise/noise_handler.h"
 #include "signal/repository.h"
 #include "socket/usync.h"
@@ -95,6 +96,9 @@ class WASocket {
   std::optional<int> lastDisconnectReason() const;
 
   EventEmitter ev;
+  // Baileys' event buffer behind `ev`: ev.buffer() / ev.flush(), and
+  // eventBuffer().process(handler) for consolidated batches.
+  EventBuffer& eventBuffer() { return *evBuffer_; }
 
   // ---- socket.ts API ----
   std::string generateMessageTag();
@@ -235,6 +239,8 @@ class WASocket {
   auth::AuthState& auth_;
   std::shared_ptr<auth::TransactionalKeyStore> keys_;
   std::unique_ptr<signal::SignalRepository> signalRepository_;
+  std::unique_ptr<EventBuffer> evBuffer_;
+  std::atomic<bool> didStartBuffer_{false};
   crypto::KeyPair ephemeral_;
   std::string tagPrefix_;
   std::atomic<uint64_t> epoch_{1};

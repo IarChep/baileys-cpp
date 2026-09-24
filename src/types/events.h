@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -57,8 +58,18 @@ struct MessagesMediaUpdate {
 struct ChatsUpsert {
   std::vector<Chat> chats;
 };
+struct BufferedEventData;  // utils/event_buffer.h
+// The Baileys-only parts of a chats.update entry (ChatUpdate).
+struct ChatUpdateExtras {
+  // unreadCount: null -- clears a "marked unread" (-1) count while buffering
+  bool unreadCountNull = false;
+  // Initial app-state sync: whether the update applies, judged against the
+  // buffered history (true / false = drop / nullopt = not decided yet).
+  std::function<std::optional<bool>(const BufferedEventData&)> conditional;
+};
 struct ChatsUpdate {
   std::vector<Chat> updates;
+  std::vector<ChatUpdateExtras> extras;  // empty, or one per update
 };
 struct ChatsDelete {
   std::vector<std::string> ids;
@@ -165,6 +176,8 @@ struct MessagingHistorySet {
   std::optional<int> syncType;  // proto::HistorySync_HistorySyncType
   std::optional<uint32_t> chunkOrder;
   std::optional<std::string> peerDataRequestSessionId;
+  // Chat.lastMessageRecvTimestamp (not a proto field): chat id -> seconds
+  std::map<std::string, int64_t> lastMessageRecvTimestamps;
 };
 // 'messaging-history.status'
 struct MessagingHistoryStatus {

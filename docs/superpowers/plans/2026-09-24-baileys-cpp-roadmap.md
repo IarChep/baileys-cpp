@@ -46,9 +46,12 @@ kinds of tests:
   gives the ordering Baileys gets from its mutexes (message, receipt,
   notification) and its offline-node queue. `schedule()` replaces
   `setTimeout` (placeholder resends, phone requests, tc-token index saves).
-- Baileys' event buffer (`ev.buffer()/flush()`) is not ported: events are
-  emitted as they happen, including during history and app-state sync, so a
-  store sees many small updates instead of one merged batch.
+- Baileys' event buffer is ported (`utils/event_buffer`, behind `sock.ev`):
+  from connect until the offline backlog is handled, while awaiting and
+  running the initial sync, around each live stanza and inside the buffered
+  functions (`upsertMessage`, `resyncAppState`, invite acceptance), events are
+  merged and released together; `sock.eventBuffer().process(handler)` gets
+  each consolidated batch.
 - The sync state machine (`ChatsSocket::syncState()`: Connecting →
   AwaitingInitialSync → Syncing → Online) and its timers (20 s initial-sync
   wait, 120 s history "paused") follow `chats.ts`.
