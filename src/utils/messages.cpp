@@ -295,6 +295,16 @@ proto::Message generateWAMessageContent(const AnyMessageContent& c, const Messag
       b->set_selecteddisplaytext(c.buttonReply->displayText);
       b->set_type(proto::Message_ButtonsResponseMessage_Type_DISPLAY_TEXT);
     }
+  } else if (c.product) {
+    MediaMessageInput img;
+    img.media = c.product->productImage;
+    const proto::Message imageMsg = prepareWAMessageMedia(img, "image", opts);
+    auto* pm = m.mutable_productmessage();
+    *pm->mutable_product() = c.product->product;
+    *pm->mutable_product()->mutable_productimage() = imageMsg.imagemessage();
+    if (c.product->businessOwnerJid) pm->set_businessownerjid(*c.product->businessOwnerJid);
+    if (c.product->body) pm->set_body(*c.product->body);
+    if (c.product->footer) pm->set_footer(*c.product->footer);
   } else if (c.listReply) {
     *m.mutable_listresponsemessage() = *c.listReply;
   } else if (c.event) {

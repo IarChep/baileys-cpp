@@ -439,3 +439,39 @@ TEST(LinkPreview, ParsesLikeLinkPreviewJs) {
   EXPECT_EQ(utils::resolveUrl("https://x.example", "https://h.example/a"), "https://x.example");
   EXPECT_EQ(utils::resolveUrl("?q=1", "https://h.example/a/b?x"), "https://h.example/a/b?q=1");
 }
+
+TEST(MessageContent, ProductCardUploadsItsImage) {
+  utils::AnyMessageContent c;
+  utils::ProductContent p;
+  p.product.set_productid("P1");
+  p.product.set_title("Mug");
+  p.product.set_currencycode("EUR");
+  p.product.set_priceamount1000(9990);
+  p.productImage = utils::MediaInput::fromBytes(makeBmp(64, 64));
+  p.businessOwnerJid = "15550000009@s.whatsapp.net";
+  p.body = "Buy now";
+  c.product = p;
+  utils::MessageGenerationOptions opts;
+  std::string uploadedType;
+  opts.upload = [&](const Bytes&, const utils::MediaType& type, const std::string&) {
+    uploadedType = type;
+    utils::MediaUploadResult r;
+    r.directPath = "/v/t62/product";
+    r.mediaUrl = "https://mmg.whatsapp.net/v/t62/product";
+    return r;
+  };
+  const proto::Message m = utils::generateWAMessageContent(c, opts);
+  ASSERT_TRUE(m.has_productmessage());
+  EXPECT_EQ(uploadedType, "image");
+  const auto& pm = m.productmessage();
+  EXPECT_EQ(pm.product().title(), "Mug");
+  EXPECT_EQ(pm.product().priceamount1000(), 9990);
+  EXPECT_EQ(pm.product().productimage().directpath(), "/v/t62/product");
+  EXPECT_EQ(pm.product().productimage().width(), 64u);
+  EXPECT_TRUE(pm.product().productimage().has_jpegthumbnail());
+  EXPECT_EQ(pm.businessownerjid(), "15550000009@s.whatsapp.net");
+  EXPECT_EQ(pm.body(), "Buy now");
+  EXPECT_FALSE(pm.has_footer());
+  EXPECT_EQ(utils::getMessageType(m), "media");  // getMediaType: "product"
+  EXPECT_EQ(utils::getMediaType(m), "product");
+}

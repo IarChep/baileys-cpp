@@ -64,6 +64,13 @@ struct GroupInviteContent {
   std::string subject;
 };
 
+// A product card: the snapshot fields plus its image (uploaded like an image message).
+struct ProductContent {
+  proto::Message_ProductMessage_ProductSnapshot product;  // productImage is filled in
+  MediaInput productImage;
+  std::optional<std::string> businessOwnerJid, body, footer;
+};
+
 struct ButtonReplyContent {
   std::string displayText;
   std::string id;
@@ -123,6 +130,7 @@ struct AnyMessageContent {
   uint32_t pinTime = 86400;  // seconds a pin lasts
   std::optional<ButtonReplyContent> buttonReply;
   std::optional<proto::Message_ListResponseMessage> listReply;
+  std::optional<ProductContent> product;
   std::optional<EventContent> event;
   std::optional<PollContent> poll;
   std::optional<std::pair<uint32_t, uint32_t>> album;  // expected images, videos
