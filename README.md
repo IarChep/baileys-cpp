@@ -120,7 +120,11 @@ WhatsApp's certificate chain either way.
 WA_INTEGRATION=1 ./build/baileys_cpp [auth-folder]          # default: auth_info/
 WA_INTEGRATION=1 ./build/baileys_cpp --echo [auth-folder]   # echo bot: replies with the same message
 WA_INTEGRATION=1 ./build/baileys_cpp --download             # saves incoming media to media/
+WA_INTEGRATION=1 ./build/baileys_cpp --groups               # lists your groups and communities
+WA_INTEGRATION=1 ./build/baileys_cpp --pair 79001234567     # pairing code instead of the QR
 ```
+
+Set `WA_LOG_LEVEL=debug` (or `trace`) for protocol-level logs.
 
 1. On startup the app fetches the current WA Web version from
    `web.whatsapp.com/sw.js`. If that fails, it uses the bundled
@@ -163,12 +167,20 @@ photo.image = wa::utils::MediaMessageInput{.media = wa::utils::MediaInput::fromF
 sock->sendMessage("15551234567@s.whatsapp.net", photo);
 // in a MessagesUpsert listener: bytes of a received photo/video/document
 // wa::Bytes data = sock->downloadMediaMessage(message);
+// groups, chats, channels, business: the Baileys calls, same names
+auto meta = sock->groupMetadata("120363000000000000@g.us");
+wa::utils::ChatModification archive;
+archive.archive = true;
+sock->chatModify(archive, "15551234567@s.whatsapp.net");
 sock->waitForClose();  // then create a new socket to reconnect (as with makeWASocket)
 ```
 
 The socket is built in layers like Baileys' `makeWASocket`: `WASocket`
-(connection) → `ChatsSocket` → `GroupsSocket` → `MessagesSendSocket` →
-`MessagesRecvSocket`.
+(connection) → `ChatsSocket` → `GroupsSocket` → `NewsletterSocket` →
+`MessagesSendSocket` → `MessagesRecvSocket` → `BusinessSocket` →
+`CommunitiesSocket`. Options are `wa::auth::Config` (Baileys' SocketConfig:
+`browser` presets in `wa::auth::Browsers`, `markOnlineOnConnect`,
+`shouldSyncHistoryMessage`, `getMessage`, `linkPreviews`, `mediaCache`, ...).
 Events are the structs in `src/types/events.h` (`MessagesUpsert`,
 `MessagesUpdate`, `MessageReceiptUpdate`, `MessagesReaction`, `ContactsUpdate`,
 `ChatsUpdate`, `GroupsUpdate`, `GroupParticipantsUpdate`, `CallUpdate`, ...),
@@ -258,14 +270,18 @@ src/binary/   WABinary node codec, token dictionaries, JIDs
 src/noise/    Noise XX handshake + transport framing
 src/auth/     creds (Baileys creds.json), key store + auth folder, pre-keys, registration/login/pairing
 src/socket/   IXWebSocket client, WASocket (worker thread, query(), events, timers), USync,
-              WA version fetch; socket layers: chats, messages_send, messages_recv
+              WA version fetch, mex (GraphQL); socket layers: chats, groups,
+              newsletter, messages_send, messages_recv, business, communities
 src/types/    WAMessage/WAMessageKey, contacts, groups, calls, event structs
 src/utils/    message pipeline (Baileys Utils/*): decode/decrypt, processMessage,
               retry manager, tc-tokens, group metadata, protobufjs-style JSON,
-              media crypto/upload/download, HTTP client
-src/main.cpp  Example app (terminal QR, reconnect loop, prints incoming messages;
-              --echo answers every new message with the same message,
-              --download saves incoming media)
+              media crypto/upload/download, HTTP client, app-state sync (LTHash,
+              patches), history sync, event buffer, business, link previews,
+              image thumbnails, audio duration/waveform
+src/wam/      WAM analytics encoding (event table generated from Baileys)
+src/main.cpp  Example app (terminal QR or pairing code, reconnect loop, prints
+              incoming messages and chat/history/presence events; --echo,
+              --download, --groups, --pair)
 ```
 
 ## Not ported
