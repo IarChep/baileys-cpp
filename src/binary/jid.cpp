@@ -26,7 +26,11 @@ FullJid jidDecode(std::string_view jid) {
   auto colon = userCombined.find(':');
   if (colon != std::string_view::npos) {
     userAgent = userCombined.substr(0, colon);
-    r.device = std::stoi(std::string(userCombined.substr(colon + 1)));
+    std::string dev(userCombined.substr(colon + 1));
+    if (!dev.empty()) {
+      r.device = std::stoi(dev);
+      r.hasDevice = true;
+    }
   }
 
   // split userAgent on first '_' -> user, agent
@@ -37,7 +41,26 @@ FullJid jidDecode(std::string_view jid) {
     r.agent = std::stoi(std::string(userAgent.substr(us + 1)));
   }
   r.user = std::string(user);
+
+  if (r.server == "lid") {
+    r.domainType = LID;
+  } else if (r.server == "hosted") {
+    r.domainType = HOSTED;
+  } else if (r.server == "hosted.lid") {
+    r.domainType = HOSTED_LID;
+  } else if (r.agent) {
+    r.domainType = r.agent;
+  }
   return r;
+}
+
+std::string serverFromDomainType(int domainType) {
+  switch (domainType) {
+    case LID: return "lid";
+    case HOSTED: return "hosted";
+    case HOSTED_LID: return "hosted.lid";
+    default: return "s.whatsapp.net";
+  }
 }
 
 }  // namespace wa::binary

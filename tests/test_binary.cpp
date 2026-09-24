@@ -2,6 +2,11 @@
 
 #include "binary/binary.h"
 #include "binary/node.h"
+#include "binary/constants.h"
+
+#include <zlib.h>
+
+#include <algorithm>
 
 using namespace wa::binary;
 
@@ -73,8 +78,40 @@ TEST(Binary, PackedNibbleAndHex) {
   EXPECT_EQ(back.attrs.at("hex"), "DEADBEEF");
 }
 
-// Compressed bit set must throw in M1.
-TEST(Binary, CompressedFrameThrows) {
-  Bytes compressed{0x02, 0x00};  // flag byte with compressed bit
+// A compressed frame (flag 0x02) is zlib-inflated before decoding.
+TEST(Binary, CompressedFrameInflates) {
+  BinaryNode n{"ib", {{"from", "@s.whatsapp.net"}}, std::string("payload")};
+  Bytes plain = encodeBinaryNode(n);
+  Bytes body(plain.begin() + 1, plain.end());
+  uLongf cap = compressBound(body.size());
+  Bytes z(cap);
+  ASSERT_EQ(compress(z.data(), &cap, body.data(), body.size()), Z_OK);
+  z.resize(cap);
+  Bytes frame{0x02};
+  frame.insert(frame.end(), z.begin(), z.end());
+  BinaryNode back = decodeBinaryNode(frame);
+  EXPECT_EQ(back.tag, "ib");
+  EXPECT_EQ(back.attrs.at("from"), "@s.whatsapp.net");
+}
+
+TEST(Binary, CorruptCompressedFrameThrows) {
+  Bytes compressed{0x02, 0x00};
   EXPECT_THROW(decodeBinaryNode(compressed), std::runtime_error);
+}
+
+// Device JIDs go over the wire as AD_JID with a domain byte; LID/hosted
+// servers must survive the round trip (pair-success carries device lid).
+TEST(Binary, AdJidDomainsRoundTrip) {
+  for (const char* jid : {"1234:5@s.whatsapp.net", "98765:5@lid", "1234:0@s.whatsapp.net",
+                          "555:2@hosted", "777:3@hosted.lid"}) {
+    BinaryNode n{"device", {{"jid", jid}}, std::monostate{}};
+    Bytes enc = encodeBinaryNode(n);
+    EXPECT_NE(std::find(enc.begin(), enc.end(), TAGS::AD_JID), enc.end()) << jid;
+    std::string back = decodeBinaryNode(enc).attrs.at("jid");
+    // jidEncode drops a zero device, as in TS.
+    if (std::string(jid) == "1234:0@s.whatsapp.net")
+      EXPECT_EQ(back, "1234@s.whatsapp.net");
+    else
+      EXPECT_EQ(back, jid);
+  }
 }

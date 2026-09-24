@@ -14,3 +14,12 @@ TEST(Jid, DecodeRoundTrip) {
   EXPECT_EQ(j.server, "s.whatsapp.net");
   EXPECT_EQ(j.device, 3);
 }
+
+TEST(Jid, DecodeDomainTypes) {
+  EXPECT_EQ(jidDecode("1:2@lid").domainType, LID);
+  EXPECT_EQ(jidDecode("1@hosted").domainType, HOSTED);
+  EXPECT_EQ(jidDecode("1@hosted.lid").domainType, HOSTED_LID);
+  EXPECT_EQ(jidDecode("1@s.whatsapp.net").domainType, WHATSAPP);
+  EXPECT_FALSE(jidDecode("1@s.whatsapp.net").hasDevice);
+  EXPECT_TRUE(jidDecode("1:0@s.whatsapp.net").hasDevice);
+}

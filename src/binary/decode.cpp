@@ -1,3 +1,5 @@
+#include <zlib.h>
+
 #include <stdexcept>
 #include <string>
 
@@ -148,12 +150,10 @@ class Decoder {
   }
 
   std::string readAdJid() {
-    int domainType = readByte();  // agent/domainType; M1 traffic uses 0
+    int domainType = readByte();
     int device = readByte();
     std::string user = readString(readByte());
-    std::string server = "s.whatsapp.net";  // M1: no lid/hosted variants
-    (void)domainType;
-    return jidEncode(user, server, device);
+    return jidEncode(user, serverFromDomainType(domainType), device);
   }
 
   std::string readFbJid() {
@@ -210,9 +210,39 @@ class Decoder {
 
 }  // namespace
 
+// decode.ts decompressingIfRequired: zlib (RFC 1950) inflate of everything
+// after the flag byte.
+static Bytes inflateFrame(const Bytes& data) {
+  z_stream zs{};
+  if (inflateInit(&zs) != Z_OK) throw std::runtime_error("inflateInit failed");
+  zs.next_in = const_cast<Bytef*>(data.data() + 1);
+  zs.avail_in = static_cast<uInt>(data.size() - 1);
+
+  Bytes out;
+  uint8_t chunk[16384];
+  int ret;
+  do {
+    zs.next_out = chunk;
+    zs.avail_out = sizeof(chunk);
+    ret = inflate(&zs, Z_NO_FLUSH);
+    if (ret != Z_OK && ret != Z_STREAM_END) {
+      inflateEnd(&zs);
+      throw std::runtime_error("failed to inflate compressed frame");
+    }
+    out.insert(out.end(), chunk, chunk + (sizeof(chunk) - zs.avail_out));
+  } while (ret != Z_STREAM_END && (zs.avail_in > 0 || zs.avail_out == 0));
+  inflateEnd(&zs);
+  if (ret != Z_STREAM_END) throw std::runtime_error("truncated compressed frame");
+  return out;
+}
+
 BinaryNode decodeBinaryNode(const Bytes& data) {
   if (data.empty()) throw std::runtime_error("empty frame");
-  if (2 & data[0]) throw std::runtime_error("compressed frames not supported in M1");
+  if (2 & data[0]) {
+    Bytes inflated = inflateFrame(data);
+    Decoder dec(inflated, 0);
+    return dec.decodeNode();
+  }
   // uncompressed: skip the leading flag byte.
   Decoder dec(data, 1);
   return dec.decodeNode();

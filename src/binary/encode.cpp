@@ -170,9 +170,9 @@ class Encoder {
   }
 
   void writeJid(const FullJid& jid) {
-    if (jid.device) {
+    if (jid.hasDevice) {
       pushByte(TAGS::AD_JID);
-      pushByte(jid.agent);  // domainType; agent==0 in M1 traffic
+      pushByte(jid.domainType);
       pushByte(jid.device);
       writeString(jid.user);
     } else {

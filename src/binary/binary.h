@@ -8,8 +8,8 @@ namespace wa::binary {
 // Output starts with a single 0x00 byte (uncompressed flag).
 Bytes encodeBinaryNode(const BinaryNode& node);
 
-// Reads the leading flag byte. M1 does not support zlib: if the compressed
-// bit (0x02) is set, throws std::runtime_error.
+// Reads the leading flag byte; if the compressed bit (0x02) is set the rest of
+// the frame is zlib-inflated first (WA compresses larger post-login stanzas).
 BinaryNode decodeBinaryNode(const Bytes& data);
 
 }  // namespace wa::binary
