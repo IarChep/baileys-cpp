@@ -36,6 +36,7 @@ struct AuthCreds {
   std::vector<SignalIdentity> signalIdentities;
   bool registered = false;
   std::optional<Bytes> routingInfo;
+  std::optional<std::string> platform;  // from pair-success <platform name=...>
   uint32_t nextPreKeyId = 1;
   uint32_t firstUnuploadedPreKeyId = 1;
 };

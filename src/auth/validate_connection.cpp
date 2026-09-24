@@ -49,6 +49,7 @@ void fillUserAgent(proto::ClientPayload_UserAgent* ua, const Config& cfg) {
   ua->set_localelanguageiso6391("en");
   ua->set_mnc("000");
   ua->set_mcc("000");
+  ua->set_localecountryiso31661alpha2(cfg.countryCode);
 }
 
 // validate-connection.ts:56 getClientPayload (base fields, non-android path).
@@ -57,9 +58,13 @@ proto::ClientPayload baseClientPayload(const Config& cfg) {
   p.set_connecttype(proto::ClientPayload_ConnectType_WIFI_UNKNOWN);
   p.set_connectreason(proto::ClientPayload_ConnectReason_USER_ACTIVATED);
   fillUserAgent(p.mutable_useragent(), cfg);
-  // browser is not android -> webInfo. syncFullHistory=false so WEB_BROWSER.
-  p.mutable_webinfo()->set_websubplatform(
-      proto::ClientPayload_WebInfo_WebSubPlatform_WEB_BROWSER);
+  // validate-connection.ts getWebInfo (PLATFORM_MAP).
+  auto sub = proto::ClientPayload_WebInfo_WebSubPlatform_WEB_BROWSER;
+  if (cfg.syncFullHistory && cfg.browser[1] == "Desktop") {
+    if (cfg.browser[0] == "Mac OS") sub = proto::ClientPayload_WebInfo_WebSubPlatform_DARWIN;
+    if (cfg.browser[0] == "Windows") sub = proto::ClientPayload_WebInfo_WebSubPlatform_WIN_HYBRID;
+  }
+  p.mutable_webinfo()->set_websubplatform(sub);
   return p;
 }
 

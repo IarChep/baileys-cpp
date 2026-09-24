@@ -7,7 +7,10 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)  # for editor/clangd IntelliSense
 include(FetchContent)
 find_package(OpenSSL REQUIRED)
 find_package(Protobuf REQUIRED)
-find_package(absl REQUIRED)  # protobuf 35 needs abseil symbols at link time
+find_package(ZLIB REQUIRED)  # WABinary: compressed stanzas
+# protobuf >= 22 needs abseil symbols at link time; older system protobuf
+# (e.g. Ubuntu 24.04's 3.21) has no abseil dependency.
+find_package(absl QUIET)
 
 FetchContent_Declare(json URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)
 FetchContent_Declare(ixwebsocket GIT_REPOSITORY https://github.com/machinezone/IXWebSocket GIT_TAG v11.4.5)
@@ -31,14 +34,20 @@ target_link_libraries(wa_common PUBLIC OpenSSL::Crypto libsignal::ffi)
 add_library(wa_binary src/binary/constants.cpp src/binary/jid.cpp
   src/binary/encode.cpp src/binary/decode.cpp)
 target_include_directories(wa_binary PUBLIC src)
-target_link_libraries(wa_binary PUBLIC wa_common)
+target_link_libraries(wa_binary PUBLIC wa_common ZLIB::ZLIB)
 
 # WhatsApp protobuf schema -> generated at build time (not committed)
 add_library(wa_proto STATIC)
 protobuf_generate(TARGET wa_proto PROTOS proto/WAProto.proto
   IMPORT_DIRS proto LANGUAGE cpp)
-target_link_libraries(wa_proto PUBLIC protobuf::libprotobuf absl::log_internal_check_op)
-target_include_directories(wa_proto PUBLIC ${CMAKE_CURRENT_BINARY_DIR})
+target_link_libraries(wa_proto PUBLIC protobuf::libprotobuf)
+if(absl_FOUND)
+  target_link_libraries(wa_proto PUBLIC absl::log_internal_check_op)
+endif()
+# protobuf's own protobuf_generate strips IMPORT_DIRS (-> build/WAProto.pb.h);
+# CMake's FindProtobuf version keeps the source subdir (-> build/proto/...).
+target_include_directories(wa_proto PUBLIC ${CMAKE_CURRENT_BINARY_DIR}
+  ${CMAKE_CURRENT_BINARY_DIR}/proto)
 
 # Noise XX handshake + encrypted transport framing
 add_library(wa_noise src/noise/noise_handler.cpp)
@@ -56,7 +65,7 @@ target_include_directories(wa_validate PUBLIC src)
 target_link_libraries(wa_validate PUBLIC wa_auth wa_binary wa_proto qrcodegen)
 
 # Binary WebSocket client + WASocket orchestration
-add_library(wa_socket src/socket/ws_client.cpp src/socket/socket.cpp)
+add_library(wa_socket src/socket/ws_client.cpp src/socket/socket.cpp src/socket/version.cpp)
 target_include_directories(wa_socket PUBLIC src)
 target_link_libraries(wa_socket PUBLIC wa_common wa_binary wa_noise wa_validate
   ixwebsocket qrcodegen)
@@ -97,3 +106,10 @@ add_test(NAME creds COMMAND test_creds)
 add_executable(test_validate_connection tests/test_validate_connection.cpp)
 target_link_libraries(test_validate_connection PRIVATE wa_validate GTest::gtest_main)
 add_test(NAME validate COMMAND test_validate_connection)
+
+# Offline end-to-end: fake WA server (server-side Noise XX + test cert root)
+# drives connect -> QR -> pair-success -> 515 -> relogin -> success.
+add_executable(test_e2e tests/test_e2e.cpp)
+target_link_libraries(test_e2e PRIVATE wa_socket GTest::gtest_main)
+add_test(NAME e2e COMMAND test_e2e)
+set_tests_properties(e2e PROPERTIES TIMEOUT 120)

@@ -1,5 +1,10 @@
 #include "auth/creds.h"
-#include <filesystem>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstdio>
 #include <fstream>
 #include <nlohmann/json.hpp>
 
@@ -40,21 +45,40 @@ void saveCreds(const std::string& path, const AuthCreds& c) {
   }
   if (c.account) j["account"] = base64Encode(*c.account);
   if (c.routingInfo) j["routingInfo"] = base64Encode(*c.routingInfo);
+  if (c.platform) j["platform"] = *c.platform;
 
   json ids = json::array();
   for (const auto& si : c.signalIdentities)
     ids.push_back({{"identifier", si.identifier}, {"identifierKey", base64Encode(si.identifierKey)}});
   j["signalIdentities"] = ids;
 
-  std::ofstream out(path);
-  if (!out) throw std::runtime_error("saveCreds: failed to write " + path);
-  out << j.dump();
-  out.flush();
-  if (!out) throw std::runtime_error("saveCreds: failed to write " + path);
-  // creds.json holds private keys -> owner-only. ponytail: brief world-readable window at create; acceptable for a local single-user store, use open(O_CREAT,0600) if that window matters.
-  std::filesystem::permissions(path,
-    std::filesystem::perms::owner_read | std::filesystem::perms::owner_write,
-    std::filesystem::perm_options::replace);
+  // creds.json holds private keys: create the temp file 0600 from the start
+  // (no world-readable window), then rename() so a crash mid-write never leaves
+  // a truncated creds.json behind.
+  const std::string data = j.dump();
+  const std::string tmp = path + ".tmp";
+  int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+  if (fd < 0) throw std::runtime_error("saveCreds: failed to open " + tmp);
+  ::fchmod(fd, 0600);  // O_CREAT mode does not apply to a pre-existing tmp file
+  size_t off = 0;
+  while (off < data.size()) {
+    ssize_t n = ::write(fd, data.data() + off, data.size() - off);
+    if (n < 0) {
+      if (errno == EINTR) continue;
+      ::close(fd);
+      ::unlink(tmp.c_str());
+      throw std::runtime_error("saveCreds: failed to write " + tmp);
+    }
+    off += static_cast<size_t>(n);
+  }
+  if (::fsync(fd) != 0 || ::close(fd) != 0) {
+    ::unlink(tmp.c_str());
+    throw std::runtime_error("saveCreds: failed to flush " + tmp);
+  }
+  if (::rename(tmp.c_str(), path.c_str()) != 0) {
+    ::unlink(tmp.c_str());
+    throw std::runtime_error("saveCreds: failed to replace " + path);
+  }
 }
 
 std::optional<AuthCreds> loadCreds(const std::string& path) {
@@ -87,6 +111,8 @@ std::optional<AuthCreds> loadCreds(const std::string& path) {
     c.account = base64Decode(j["account"].get<std::string>());
   if (j.contains("routingInfo") && !j["routingInfo"].is_null())
     c.routingInfo = base64Decode(j["routingInfo"].get<std::string>());
+  if (j.contains("platform") && !j["platform"].is_null())
+    c.platform = j["platform"].get<std::string>();
 
   if (j.contains("signalIdentities"))
     for (const auto& si : j["signalIdentities"])

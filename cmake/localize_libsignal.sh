@@ -11,7 +11,9 @@ OBJ="$TMP/merged.o"
 # Merge all objects into one relocatable object so intra-BoringSSL cross-object
 # references survive localization (localizing across separate archive members
 # would hide symbols one member still needs from another).
-ld -r --whole-archive "$RAW" -o "$OBJ"
+# -z noexecstack: some archive members lack .note.GNU-stack; without it the
+# merged object would request an executable stack in every binary.
+ld -r -z noexecstack --whole-archive "$RAW" -o "$OBJ"
 
 # Localize EVERY defined global except a tiny keep-global allow-list. This is a
 # complete-by-construction inversion of the old whitelist-of-crypto-prefixes,

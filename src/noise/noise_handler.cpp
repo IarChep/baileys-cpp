@@ -38,8 +38,10 @@ std::string toStr(const Bytes& b) { return std::string(b.begin(), b.end()); }
 }  // namespace
 
 NoiseHandler::NoiseHandler(crypto::KeyPair ephemeral, Bytes noiseHeader,
-                           std::optional<Bytes> routingInfo)
-    : ephemeral_(std::move(ephemeral)) {
+                           std::optional<Bytes> routingInfo,
+                           std::optional<Bytes> certRootKey)
+    : ephemeral_(std::move(ephemeral)),
+      certRootKey_(certRootKey ? std::move(*certRootKey) : kWaCertPublicKey) {
   // NOISE_MODE is exactly 32 bytes -> used directly (no extra sha256).
   hash_ = kNoiseMode;
   salt_ = encKey_ = decKey_ = hash_;
@@ -135,7 +137,7 @@ Bytes NoiseHandler::processHandshake(const proto::HandshakeMessage& serverHello,
   bool verify = crypto::verify(toBytes(details.key()), toBytes(leaf.details()),
                                toBytes(leaf.signature()));
   bool verifyIntermediate =
-      crypto::verify(kWaCertPublicKey, toBytes(intermediate.details()),
+      crypto::verify(certRootKey_, toBytes(intermediate.details()),
                      toBytes(intermediate.signature()));
 
   if (!verify) throw std::runtime_error("noise certificate signature invalid");
