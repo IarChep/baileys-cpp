@@ -76,3 +76,10 @@ add_executable(test_media test_media.cpp)
 target_link_libraries(test_media PRIVATE wa_utils GTest::gtest_main)
 target_compile_definitions(test_media PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
 add_test(NAME media COMMAND test_media)
+
+# M4: app-state sync (LTHash, patches, snapshots, chat modifications, sync
+# actions) and history processing vs Baileys vectors.
+add_executable(test_appstate test_appstate.cpp)
+target_link_libraries(test_appstate PRIVATE wa_utils GTest::gtest_main)
+target_compile_definitions(test_appstate PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
+add_test(NAME appstate COMMAND test_appstate)

@@ -1,4 +1,5 @@
 #pragma once
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
@@ -150,6 +151,65 @@ struct NewsletterParticipantsUpdate {
 struct NewsletterSettingsUpdate {
   std::string id;
   std::string updateJson;  // the `update` object as JSON
+};
+
+// 'messaging-history.set': a history sync chunk
+struct MessagingHistorySet {
+  std::vector<Chat> chats;
+  std::vector<Contact> contacts;
+  std::vector<WAMessage> messages;
+  std::vector<std::pair<std::string, std::string>> lidPnMappings;  // {lid, pn}
+  std::vector<proto::PastParticipants> pastParticipants;
+  std::optional<bool> isLatest;
+  std::optional<uint32_t> progress;
+  std::optional<int> syncType;  // proto::HistorySync_HistorySyncType
+  std::optional<uint32_t> chunkOrder;
+  std::optional<std::string> peerDataRequestSessionId;
+};
+// 'messaging-history.status'
+struct MessagingHistoryStatus {
+  int syncType = 0;
+  std::string status;  // complete | paused
+  bool isExplicit = false;
+};
+
+// 'presence.update'
+struct PresenceData {
+  std::string lastKnownPresence;  // unavailable | available | composing | recording | paused
+  std::optional<int64_t> lastSeen;
+  std::optional<int> groupOnlineCount;
+};
+struct PresenceUpdate {
+  std::string id;
+  std::map<std::string, PresenceData> presences;  // participant -> presence
+};
+
+// 'chats.lock'
+struct ChatsLock {
+  std::string id;
+  bool locked = false;
+};
+// 'settings.update': setting name + value (proto settings as protobufjs JSON,
+// locale as a JSON string)
+struct SettingsUpdate {
+  std::string setting;
+  std::string valueJson;
+};
+// 'labels.edit'
+struct LabelsEdit {
+  std::string id;
+  std::string name;
+  int color = 0;
+  bool deleted = false;
+  std::optional<std::string> predefinedId;
+};
+// 'labels.association'
+struct LabelsAssociation {
+  std::string type;             // add | remove
+  std::string associationType;  // label_jid | label_message
+  std::string chatId;
+  std::string messageId;
+  std::string labelId;
 };
 
 // 'message-capping.update' (NewChatMessageCapInfo as JSON)

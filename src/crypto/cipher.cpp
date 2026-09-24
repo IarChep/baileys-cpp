@@ -119,6 +119,13 @@ Bytes hmacSha256(const Bytes& key, const Bytes& data) {
   return out;
 }
 
+Bytes hmacSha512(const Bytes& key, const Bytes& data) {
+  Bytes out(64);
+  int rc = mbedtls_md_hmac(md(MBEDTLS_MD_SHA512), key.data(), key.size(), data.data(), data.size(), out.data());
+  if (rc != 0) fail("HMAC-SHA512 failed", rc);
+  return out;
+}
+
 Bytes hkdf(const Bytes& ikm, size_t length, const Bytes& salt, const Bytes& info) {
   // RFC 5869 allows an empty IKM (Baileys' finishInit uses one); mbedTLS accepts it.
   Bytes out(length);
