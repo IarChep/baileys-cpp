@@ -13,6 +13,7 @@
 #include "utils/decode_wa_message.h"
 #include "utils/generics.h"
 #include "utils/group_metadata.h"
+#include "utils/media.h"
 #include "utils/tc_token.h"
 
 namespace wa::socket {
@@ -708,7 +709,8 @@ bool MessagesRecvSocket::processNotification(const BinaryNode& n, WAMessage& msg
       produced = msg.hasStub() || msg.hasMessage();
     }
   } else if (nodeType == "mediaretry") {
-    log::debug("media retry notification (handled with media support)");  // M3
+    const utils::MediaRetryUpdate u = utils::decodeMediaRetryNode(n);
+    ev.emit(MessagesMediaUpdate{{{u.key, u.ciphertext, u.iv, u.error, u.errorCode}}});
   } else if (nodeType == "encrypt") {
     handleEncryptNotification(n);
   } else if (nodeType == "devices") {

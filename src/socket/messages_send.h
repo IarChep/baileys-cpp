@@ -86,6 +86,32 @@ class MessagesSendSocket : public GroupsSocket {
   // Sets our member label in a group.
   std::string updateMemberLabel(const std::string& jid, const std::string& memberLabel);
 
+  // ---- media (M3) ----
+  struct MediaConnInfo {
+    struct Host {
+      std::string hostname;
+      uint64_t maxContentLengthBytes = 0;
+    };
+    std::vector<Host> hosts;
+    std::string auth;
+    int64_t ttl = 0;  // seconds
+    std::chrono::steady_clock::time_point fetchDate;
+  };
+  // The media upload hosts + auth token (w:m media_conn), cached for its ttl.
+  MediaConnInfo refreshMediaConn(bool forceGet = false);
+  // getWAUploadToServer: POSTs `data` to the first media host that takes it.
+  utils::MediaUploadResult waUploadToServer(const Bytes& data, const utils::MediaType& type,
+                                            const std::string& fileEncSha256B64);
+  // Asks the phone to re-upload expired media; returns the message with its
+  // new directPath/url (also emitted as messages.update). Any thread.
+  WAMessage updateMediaMessage(const WAMessage& message);
+  // Downloads + decrypts a media message; on 404/410 asks for a re-upload
+  // and retries once (Baileys downloadMediaMessage with reuploadRequest).
+  Bytes downloadMediaMessage(const WAMessage& message, utils::MediaDownloadOptions opts = {});
+  void downloadMediaMessage(const WAMessage& message, const utils::MediaDecryptor::Sink& sink,
+                            utils::MediaDownloadOptions opts = {});
+  std::string mediaHost();
+
   utils::MessageRetryManager* messageRetryManager() { return messageRetryManager_.get(); }
   utils::TtlCache<std::string, std::vector<JidWithDevice>>& userDevicesCache() { return userDevicesCache_; }
 
@@ -105,6 +131,9 @@ class MessagesSendSocket : public GroupsSocket {
 
   utils::TtlCache<std::string, std::vector<JidWithDevice>> userDevicesCache_;
   std::unique_ptr<utils::MessageRetryManager> messageRetryManager_;
+  std::mutex mediaMtx_;
+  std::optional<MediaConnInfo> mediaConn_;
+  std::string mediaHost_ = utils::DEF_MEDIA_HOST;
   std::mutex tcMtx_;
   std::set<std::string> inFlightTcTokenIssuance_;
 };

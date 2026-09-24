@@ -22,7 +22,16 @@ group changes, pictures, blocklist, privacy tokens, newsletters) and calls.
 reactions, deletes, edits, pins, polls, events, contacts, locations, forwards,
 view-once, disappearing-mode changes and more to contacts, groups and status,
 with device fan-out, sender keys, tc-tokens and resends on retry receipts.
-Media, history/app-state sync, the groups API and newsletters follow; see
+
+**Media works (M3).** Photos, videos, round videos, voice notes/audio,
+documents and stickers are encrypted (streaming AES-CBC + HMAC, byte-identical
+to Baileys), uploaded to the `media_conn` hosts and sent; incoming media is
+downloaded and decrypted (MAC checked, byte ranges supported), and expired
+media is re-requested from the phone automatically. Thumbnails, durations and
+waveforms are not generated (Baileys uses sharp/ffmpeg): pass them in if you
+have them.
+
+History/app-state sync, the groups API and newsletters follow; see
 [the roadmap](docs/superpowers/plans/2026-09-24-baileys-cpp-roadmap.md).
 
 ## Dependencies
@@ -76,6 +85,7 @@ WhatsApp's certificate chain either way.
 ```bash
 WA_INTEGRATION=1 ./build/baileys_cpp [auth-folder]          # default: auth_info/
 WA_INTEGRATION=1 ./build/baileys_cpp --echo [auth-folder]   # echo bot: replies with the same message
+WA_INTEGRATION=1 ./build/baileys_cpp --download             # saves incoming media to media/
 ```
 
 1. On startup the app fetches the current WA Web version from
@@ -113,6 +123,12 @@ sock->connect();
 wa::utils::AnyMessageContent msg;
 msg.text = "hello from C++";
 sock->sendMessage("15551234567@s.whatsapp.net", msg);
+// media: a file, bytes or a URL
+wa::utils::AnyMessageContent photo;
+photo.image = wa::utils::MediaMessageInput{.media = wa::utils::MediaInput::fromFile("cat.jpg"), .caption = "cat"};
+sock->sendMessage("15551234567@s.whatsapp.net", photo);
+// in a MessagesUpsert listener: bytes of a received photo/video/document
+// wa::Bytes data = sock->downloadMediaMessage(message);
 sock->waitForClose();  // then create a new socket to reconnect (as with makeWASocket)
 ```
 
@@ -140,7 +156,8 @@ and other blocking methods.
 | `auth_state` | Auth folder written by Baileys loads, `creds.json` round-trips to Baileys' exact JSON, M1 format still reads, file key store, transactions, pre-key upload stanza, and Baileys reads a folder written from C++ |
 | `validate` | QR string format, registration and login `ClientPayload` |
 | `messages` | Message pipeline against vectors produced by Baileys (`tests/interop/messages_vectors.json`): `decodeMessageNode`, ack stanzas, poll-vote / event-response decryption, `extractGroupMetadata`, `processMessage` events, `cleanMessage`, protobufjs JSON of stored protos; sending: `generateWAMessageContent` for every content type (byte-identical protos), quotes/ephemeral, forwards, message types, participant hash, reporting tokens; retry manager, caches, tc-tokens |
-| `e2e` | **Whole login flow and message reception against a local fake WA server** (see below) |
+| `media` | Media keys for every type, encryption byte-identical to Baileys' `encryptedStream`, streamed and ranged decryption, MAC/padding tampering, upload tokens, media re-upload request/notification vectors, media message building (documents, voice notes, round videos, newsletter uploads) |
+| `e2e` | **Whole login flow, message reception, sending and media against a local fake WA server** (see below) |
 | `signal` | Signal port against vectors from the JS reference (`tests/interop/vectors.json`) plus C++↔C++ sessions and groups |
 | `signal_interop` | **Live conversation with the JS reference stack** (skipped without Node) |
 
@@ -158,7 +175,11 @@ receipt, a pre-key-low notification (uploads 5 more), a group subject change,
 a call offer and an error ack. For sending, the server answers USync (devices +
 LIDs), pre-key bundle fetches and group metadata; the peer decrypts a text,
 a delete, a poll, a group message (sender-key distribution + skmsg, then skmsg
-only), and the resend triggered by its retry receipt. It also checks that a bad HMAC is fatal and nothing gets saved,
+only), and the resend triggered by its retry receipt. For media, a local HTTP
+CDN takes uploads (auth + token checked) and serves downloads with byte
+ranges: an image and a document are sent, decrypted by the peer, downloaded,
+and after the CDN "expires" the image the socket asks the phone to re-upload
+it and downloads it from the new path. It also checks that a bad HMAC is fatal and nothing gets saved,
 that `failure 401` stops reconnecting, and that a wrong certificate root is
 rejected. Only the pinned root key differs from production: the test sets it
 through `Config::noiseCertRootKey`.
@@ -206,7 +227,9 @@ src/socket/   IXWebSocket client, WASocket (worker thread, query(), events, time
               WA version fetch; socket layers: chats, messages_send, messages_recv
 src/types/    WAMessage/WAMessageKey, contacts, groups, calls, event structs
 src/utils/    message pipeline (Baileys Utils/*): decode/decrypt, processMessage,
-              retry manager, tc-tokens, group metadata, protobufjs-style JSON
+              retry manager, tc-tokens, group metadata, protobufjs-style JSON,
+              media crypto/upload/download, HTTP client
 src/main.cpp  Example app (terminal QR, reconnect loop, prints incoming messages;
-              --echo answers every new message with the same message)
+              --echo answers every new message with the same message,
+              --download saves incoming media)
 ```

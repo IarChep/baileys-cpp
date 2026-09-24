@@ -15,7 +15,7 @@ commits.
 | M2b | USync (devices, contacts, LID), `onWhatsApp`, LID mapping, Signal repository (sessions from bundles) | `WAUSync/*`, `Signal/libsignal.ts`, `Signal/lid-mapping.ts` | done |
 | M2c | Receiving messages: decrypt, acks/receipts, retries, notifications | `Socket/messages-recv.ts`, `Utils/decode-wa-message.ts`, `message-retry-manager.ts`, `process-message.ts` | done |
 | M2d | Sending messages: relay to devices/groups, message content builders, read receipts | `Socket/messages-send.ts`, `Utils/messages.ts` | done (media content: M3) |
-| M3 | Media: media conn, encrypt/upload/download, media messages | `Utils/messages-media.ts` | |
+| M3 | Media: media conn, encrypt/upload/download, media messages | `Utils/messages-media.ts` | done (no thumbnail/duration/waveform generation) |
 | M4 | Chats: history sync, app-state sync (LTHash), chat modify, presence, profile, privacy, blocklist | `Socket/chats.ts`, `Utils/chat-utils.ts`, `history.ts`, `lt-hash.ts`, `sync-action-utils.ts` | |
 | M5 | Groups and communities | `Socket/groups.ts`, `Socket/communities.ts` | |
 | M6 | Newsletters (channels), MEX GraphQL queries | `Socket/newsletter.ts`, `Socket/mex.ts` | |
@@ -46,8 +46,12 @@ kinds of tests:
   `setTimeout` (placeholder resends, phone requests, tc-token index saves).
 - Baileys' event buffer (`ev.buffer()/flush()`) is not ported: events are
   emitted as they happen. History sync (M4) will revisit this.
+- Media is held in memory for upload (IXWebSocket's HTTP client posts a
+  string); downloads stream through `MediaDecryptor` to a sink. Automatic
+  thumbnails, audio durations and waveforms are not ported (they need image
+  and audio codecs); link previews are not fetched.
 - Parts of the message path that need later milestones are hooks for now:
-  `mediaretry` and media content need M3, `server_sync`, history processing
+  `server_sync`, history processing
   and `fetchProps` (server AB props) need M4, `link_code_companion_reg`
   needs pairing codes (M7). Link previews are taken from the caller
   (`AnyMessageContent::linkPreview`); nothing fetches web pages.

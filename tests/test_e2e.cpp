@@ -11,6 +11,7 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <ixwebsocket/IXHttpServer.h>
 #include <ixwebsocket/IXWebSocketServer.h>
 
 #include <algorithm>
@@ -18,6 +19,9 @@
 #include <condition_variable>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
+#include <set>
+#include <fstream>
 #include <mutex>
 #include <optional>
 #include <sstream>
@@ -33,6 +37,7 @@
 #include "socket/socket.h"
 #include "socket/version.h"
 #include "utils/generics.h"
+#include "utils/media.h"
 #include "utils/messages.h"
 
 using namespace wa;
@@ -219,6 +224,10 @@ class FakeWaServer {
   std::map<std::string, std::string> usyncLids;  // PN user JID -> LID
   std::map<std::string, std::vector<BinaryNode>> keyBundles;
   std::map<std::string, BinaryNode> groups;
+  std::string mediaHost;  // media_conn <host hostname=..>
+  // Called for every stanza from the logged-in client (under mtx_); a
+  // returned node is sent back to it.
+  std::function<std::optional<BinaryNode>(const BinaryNode&)> stanzaHook;
 
   // Sends a stanza to the logged-in client.
   void deliver(const BinaryNode& n) {
@@ -338,6 +347,9 @@ class FakeWaServer {
     BinaryNode node = binary::decodeBinaryNode(c.noise.decrypt(frame));
     received.push_back(node);
     receivedCv.notify_all();
+    if (stanzaHook) {
+      if (auto out = stanzaHook(node)) sendNode(ws, *out);
+    }
     auto attr = [&](const char* k) {
       auto it = node.attrs.find(k);
       return it == node.attrs.end() ? std::string() : it->second;
@@ -423,6 +435,10 @@ class FakeWaServer {
       }
       BinaryNode resultList = binary::node("list", {}, std::move(users));
       reply(ws, node, {binary::node("usync", {}, std::vector<BinaryNode>{resultList})});
+    } else if (node.tag == "iq" && attr("xmlns") == "w:m" && binary::getChild(node, "media_conn")) {
+      reply(ws, node,
+            {BinaryNode{"media_conn", {{"auth", "MEDIA-AUTH"}, {"ttl", "300"}},
+                        std::vector<BinaryNode>{binary::node("host", {{"hostname", mediaHost}})}}});
     } else if (node.tag == "iq" && attr("xmlns") == "w:g2" && groups.count(attr("to"))) {
       reply(ws, node, {groups.at(attr("to"))});
     } else if (node.tag == "iq" && (attr("type") == "get" || attr("type") == "set")) {
@@ -1166,6 +1182,249 @@ TEST(E2E, SendsMessagesToContactsAndGroupsAndResendsOnRetry) {
   ASSERT_TRUE(resent);
   got = peer.open(*resent, peerJid, me);
   EXPECT_EQ(got.extendedtextmessage().text(), "hi peer");
+
+  sock.reset();
+  std::filesystem::remove_all(folder);
+}
+
+// ---------------------------------------------------------------- M3: media
+
+namespace {
+
+int freeLocalPort() {
+  int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  sockaddr_in a{};
+  a.sin_family = AF_INET;
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  socklen_t len = sizeof(a);
+  if (::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0 ||
+      ::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len) != 0) {
+    ::close(fd);
+    throw std::runtime_error("no free port");
+  }
+  ::close(fd);
+  return ntohs(a.sin_port);
+}
+
+// WhatsApp's media CDN in miniature: POST uploads (auth + token checked),
+// GET downloads with Range support, 404 for "expired" paths.
+class FakeMediaServer {
+ public:
+  FakeMediaServer() : port_(freeLocalPort()), server_(port_, "127.0.0.1") {
+    server_.setOnConnectionCallback([this](ix::HttpRequestPtr req, std::shared_ptr<ix::ConnectionState>) {
+      std::lock_guard<std::mutex> lk(mtx);
+      return handle(*req);
+    });
+    auto res = server_.listen();
+    if (!res.first) throw std::runtime_error("media listen failed: " + res.second);
+    server_.start();
+  }
+  ~FakeMediaServer() { server_.stop(); }
+  std::string host() const { return "127.0.0.1:" + std::to_string(port_); }
+
+  std::mutex mtx;
+  std::map<std::string, std::string> blobs;  // direct path -> stored bytes
+  std::set<std::string> expired;
+  std::vector<std::string> uploadPaths;       // request paths of the uploads
+  std::vector<std::string> ranges;            // Range headers of downloads
+
+ private:
+  ix::HttpResponsePtr respond(int code, std::string body, ix::WebSocketHttpHeaders headers = {}) {
+    return std::make_shared<ix::HttpResponse>(code, code == 200 || code == 206 ? "OK" : "Error",
+                                              ix::HttpErrorCode::Ok, headers, std::move(body));
+  }
+  ix::HttpResponsePtr handle(const ix::HttpRequest& req) {
+    if (req.method == "POST") {
+      uploadPaths.push_back(req.uri);
+      if (req.uri.find("auth=MEDIA-AUTH") == std::string::npos) return respond(401, "{}");
+      const std::string token = req.uri.substr(req.uri.rfind("token=") + 6);
+      const std::string path = "/v/t62.7118-24/" + std::to_string(blobs.size()) + "_" + token;
+      blobs[path] = req.body;
+      return respond(200, "{\"url\":\"http://" + host() + path + "?ccb=1\",\"direct_path\":\"" + path + "\"}");
+    }
+    const std::string path = req.uri.substr(0, req.uri.find('?'));
+    if (expired.count(path) || !blobs.count(path)) return respond(404, "Not Found: expired media");
+    const std::string& blob = blobs[path];
+    auto it = req.headers.find("Range");
+    if (it == req.headers.end()) return respond(200, blob);
+    ranges.push_back(it->second);
+    // bytes=a-[b] (b inclusive)
+    const std::string spec = it->second.substr(6);
+    const size_t dash = spec.find('-');
+    const size_t from = std::stoull(spec.substr(0, dash));
+    size_t to = blob.size();
+    if (dash + 1 < spec.size()) to = std::min<size_t>(blob.size(), std::stoull(spec.substr(dash + 1)) + 1);
+    return respond(206, blob.substr(from, to - from));
+  }
+
+  int port_;
+  ix::HttpServer server_;
+};
+
+Bytes patterned(size_t n, uint8_t seed) {
+  Bytes b(n);
+  for (size_t i = 0; i < n; i++) b[i] = static_cast<uint8_t>((i * 31 + seed) ^ (i >> 7));
+  return b;
+}
+
+}  // namespace
+
+TEST(E2E, SendsDownloadsAndReuploadsMedia) {
+  FakeWaServer server(Scenario::Normal);
+  FakeMediaServer media;
+  const auto folder = tempDir("wa_e2e_media");
+  {
+    auth::MultiFileAuthState pairingAuth(folder);
+    runPairing(server, pairingAuth);
+  }
+  const std::string me = FakeWaServer::kJid;
+  const std::string peerJid = "15550009999@s.whatsapp.net";
+  BundlePeer peer;
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    server.usyncDevices["15551234567@s.whatsapp.net"] = {12};
+    server.usyncDevices[peerJid] = {0};
+    server.usyncLids[peerJid] = "88880009999@lid";
+    server.keyBundles["88880009999@lid"] = peer.bundle();
+    server.mediaHost = media.host();
+  }
+  auth::MultiFileAuthState auth(folder);
+  MessageEvents events;
+  auth::Config cfg = testConfig(server);
+  cfg.mediaUrlScheme = "http";  // the fake CDN speaks plain HTTP
+  auto sock = socket::makeWASocket(cfg, auth.state());
+  sock->ev.on<socket::CredsUpdate>([&](const socket::CredsUpdate&) { auth.saveCreds(); });
+  events.attach(*sock);
+  sock->connect();
+  ASSERT_TRUE(events.waitFor([&] { return events.open; }));
+  auto sentMessage = [&](const std::string& id) {
+    return server.waitForNode([&](const BinaryNode& n) { return n.tag == "message" && binary::attrOr(n, "id") == id; });
+  };
+
+  // ---- image from memory (larger than the 64 KiB download hold-back) ----
+  const Bytes photo = patterned(150'000, 7);
+  utils::AnyMessageContent imgContent;
+  utils::MediaMessageInput img;
+  img.media = utils::MediaInput::fromBytes(photo);
+  img.caption = "look";
+  img.width = 640;
+  img.height = 480;
+  imgContent.image = img;
+  const WAMessage sentImg = sock->sendMessage(peerJid, imgContent);
+  auto stanza = sentMessage(sentImg.key.id);
+  ASSERT_TRUE(stanza);
+  EXPECT_EQ(binary::attrOr(*stanza, "type"), "media");
+  {
+    const BinaryNode* to = binary::getChild(*binary::getChild(*stanza, "participants"), "to");
+    EXPECT_EQ(binary::attrOr(*binary::getChild(*to, "enc"), "mediatype"), "image");
+  }
+  const proto::Message got = peer.open(*stanza, peerJid, me);
+  ASSERT_TRUE(got.has_imagemessage());
+  const auto& im = got.imagemessage();
+  EXPECT_EQ(im.caption(), "look");
+  EXPECT_EQ(im.mimetype(), "image/jpeg");
+  EXPECT_EQ(im.width(), 640u);
+  EXPECT_EQ(im.filelength(), photo.size());
+  EXPECT_EQ(im.url().rfind("http://" + media.host() + "/v/", 0), 0u);
+  {
+    std::lock_guard<std::mutex> lk(media.mtx);
+    ASSERT_EQ(media.uploadPaths.size(), 1u);
+    EXPECT_EQ(media.uploadPaths[0].rfind("/mms/image/", 0), 0u);
+    const std::string& blob = media.blobs.at(im.directpath());
+    EXPECT_EQ(crypto::sha256(Bytes(blob.begin(), blob.end())),
+              Bytes(im.fileencsha256().begin(), im.fileencsha256().end()));
+  }
+
+  // the receiver downloads + decrypts it
+  WAMessage incoming;
+  incoming.key.remoteJid = peerJid;
+  incoming.key.id = sentImg.key.id;
+  incoming.key.fromMe = true;
+  *incoming.mutableMessage() = got;
+  EXPECT_EQ(sock->downloadMediaMessage(incoming), photo);
+
+  // ranged download (e.g. seeking in a video)
+  utils::MediaDownloadOptions range;
+  range.scheme = "http";
+  range.startByte = 70'000;
+  range.endByte = 90'001;
+  const auto content = utils::assertMediaContent(got);
+  EXPECT_EQ(utils::downloadContentFromMessage(content.downloadable, "image", range),
+            Bytes(photo.begin() + 70'000, photo.begin() + 90'001));
+  {
+    std::lock_guard<std::mutex> lk(media.mtx);
+    ASSERT_FALSE(media.ranges.empty());
+    EXPECT_EQ(media.ranges.back(), "bytes=69984-90016");
+  }
+
+  // ---- document from a file ----
+  const auto docPath = folder / "report.pdf";
+  const Bytes doc = patterned(3000, 9);
+  {
+    std::ofstream f(docPath, std::ios::binary);
+    f.write(reinterpret_cast<const char*>(doc.data()), static_cast<std::streamsize>(doc.size()));
+  }
+  utils::AnyMessageContent docContent;
+  utils::MediaMessageInput d;
+  d.media = utils::MediaInput::fromFile(docPath.string());
+  d.fileName = "report.pdf";
+  docContent.document = d;
+  const WAMessage sentDoc = sock->sendMessage(peerJid, docContent);
+  stanza = sentMessage(sentDoc.key.id);
+  ASSERT_TRUE(stanza);
+  const proto::Message gotDoc = peer.open(*stanza, peerJid, me);
+  EXPECT_EQ(gotDoc.documentmessage().filename(), "report.pdf");
+  EXPECT_EQ(gotDoc.documentmessage().mimetype(), "application/pdf");
+  WAMessage docMsg;
+  docMsg.key = sentDoc.key;
+  *docMsg.mutableMessage() = gotDoc;
+  EXPECT_EQ(sock->downloadMediaMessage(docMsg), doc);
+
+  // ---- expired media: ask the phone to re-upload, then download ----
+  const std::string oldPath = im.directpath();
+  const std::string newPath = "/v/t62.7118-24/reuploaded";
+  const Bytes mediaKey(im.mediakey().begin(), im.mediakey().end());
+  {
+    std::lock_guard<std::mutex> lk(media.mtx);
+    media.blobs[newPath] = media.blobs[oldPath];
+    media.expired.insert(oldPath);
+  }
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    server.stanzaHook = [&](const BinaryNode& n) -> std::optional<BinaryNode> {
+      if (n.tag != "receipt" || binary::attrOr(n, "type") != "server-error") return std::nullopt;
+      const std::string id = binary::attrOr(n, "id");
+      const BinaryNode* rmr = binary::getChild(n, "rmr");
+      EXPECT_TRUE(rmr);
+      EXPECT_EQ(binary::attrOr(*rmr, "jid"), peerJid);
+      proto::MediaRetryNotification r;
+      r.set_stanzaid(id);
+      r.set_directpath(newPath);
+      r.set_result(proto::MediaRetryNotification_ResultType_SUCCESS);
+      const std::string plain = r.SerializeAsString();
+      const Bytes iv = crypto::randomBytes(12);
+      const Bytes ct = crypto::aesGcmEncrypt(Bytes(plain.begin(), plain.end()), utils::getMediaRetryKey(mediaKey), iv,
+                                             Bytes(id.begin(), id.end()));
+      return BinaryNode{"notification",
+                        {{"from", "@s.whatsapp.net"}, {"type", "mediaretry"}, {"id", id}, {"t", "1700000300"}},
+                        std::vector<BinaryNode>{
+                            binary::node("encrypt", {},
+                                         std::vector<BinaryNode>{binary::node("enc_p", {}, ct), binary::node("enc_iv", {}, iv)}),
+                            binary::node("rmr", {{"jid", peerJid}, {"from_me", "true"}})}};
+    };
+  }
+  EXPECT_EQ(sock->downloadMediaMessage(incoming), photo);  // 404 -> re-upload -> new path
+  ASSERT_TRUE(server.waitForNode([&](const BinaryNode& n) { return isAckFor(n, "notification", sentImg.key.id); }));
+  ASSERT_TRUE(events.waitFor([&] {
+    for (const auto& u : events.updates)
+      for (const auto& x : u.updates)
+        if (x.key.id == sentImg.key.id && x.update.message().imagemessage().directpath() == newPath) return true;
+    return false;
+  }));
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    server.stanzaHook = nullptr;
+  }
 
   sock.reset();
   std::filesystem::remove_all(folder);

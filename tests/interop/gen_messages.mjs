@@ -245,4 +245,40 @@ for (const [i, m] of [{ extendedTextMessage: { text: 'hello', contextInfo: { men
   out.reporting.push({ bytes: b64(bytes), id: key.id, remoteJid: peer, token: node ? b64(node.content[0].content) : null })
 }
 
+// ---------------------------------------------------------------- M3: media
+const { readFile, unlink } = await import('node:fs/promises')
+out.media = { keys: [], encrypted: [], uploadToken: [], retryRequest: null, retryData: null }
+const mediaKeySeed = crypto.createHash('sha256').update('media-key').digest()
+for (const type of ['image', 'video', 'audio', 'document', 'sticker', 'ptt', 'gif', 'ptv', 'thumbnail-link', 'md-msg-hist', 'md-app-state', 'product-catalog-image']) {
+  const k = await Utils.getMediaKeys(mediaKeySeed, type)
+  out.media.keys.push({ type, mediaKey: b64(mediaKeySeed), iv: b64(k.iv), cipherKey: b64(k.cipherKey), macKey: b64(k.macKey) })
+}
+// deterministic plaintexts, encrypted by Baileys' own encryptedStream
+const plainOf = (n, seed) => {
+  const chunks = []
+  for (let i = 0; chunks.length * 32 < n; i++) chunks.push(crypto.createHash('sha256').update(`${seed}-${i}`).digest())
+  return Buffer.concat(chunks).subarray(0, n)
+}
+for (const [type, n] of [['image', 1], ['video', 16], ['audio', 1000], ['document', 70001], ['sticker', 0]]) {
+  const plain = plainOf(n, type)
+  const r = await Utils.encryptedStream(plain, type)
+  const enc = await readFile(r.encFilePath)
+  await unlink(r.encFilePath)
+  out.media.encrypted.push({ type, length: n, seed: type, mediaKey: b64(r.mediaKey), encrypted: b64(enc),
+    fileSha256: b64(r.fileSha256), fileEncSha256: b64(r.fileEncSha256), mac: b64(r.mac), fileLength: r.fileLength })
+}
+for (const t of ['a+b/c==', 'AAAA', '+/+/+/8=']) out.media.uploadToken.push({ b64: t, token: Utils.encodeBase64EncodedStringForUpload(t) })
+const retryKey = { remoteJid: peer, fromMe: true, id: 'MEDIA1', participant: undefined }
+const reqNode = Utils.encryptMediaRetryRequest(retryKey, mediaKeySeed, meId)
+out.media.retryRequest = { mediaKey: b64(mediaKeySeed), id: 'MEDIA1', node: JSON.parse(JSON.stringify(reqNode)) }
+{
+  const retryK = Utils.hkdf(mediaKeySeed, 32, { info: 'WhatsApp Media Retry Notification' })
+  const iv = crypto.randomBytes(12)
+  const notif = proto.MediaRetryNotification.encode({ stanzaId: 'MEDIA1', directPath: '/v/t62.7118-24/new-path', result: 1 }).finish()
+  const ciphertext = Utils.aesEncryptGCM(notif, retryK, iv, Buffer.from('MEDIA1'))
+  const back = Utils.decryptMediaRetryData({ ciphertext, iv }, mediaKeySeed, 'MEDIA1')  // Baileys agrees
+  out.media.retryData = { mediaKey: b64(mediaKeySeed), id: 'MEDIA1', ciphertext: b64(ciphertext), iv: b64(iv),
+    directPath: back.directPath, result: back.result }
+}
+
 console.log(JSON.stringify(out, null, 1))

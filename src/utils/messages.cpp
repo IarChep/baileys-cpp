@@ -102,6 +102,84 @@ proto::Message generateForwardMessageContent(const WAMessage& message, bool forc
   return content;
 }
 
+namespace {
+// Sets `name` on a media proto when that type has the field.
+void setField(google::protobuf::Message& m, const char* name, const std::string& v) {
+  const FieldDescriptor* f = m.GetDescriptor()->FindFieldByName(name);
+  if (f && f->cpp_type() == FieldDescriptor::CPPTYPE_STRING) m.GetReflection()->SetString(&m, f, v);
+}
+void setField(google::protobuf::Message& m, const char* name, uint64_t v) {
+  const FieldDescriptor* f = m.GetDescriptor()->FindFieldByName(name);
+  if (!f) return;
+  const Reflection* r = m.GetReflection();
+  switch (f->cpp_type()) {
+    case FieldDescriptor::CPPTYPE_UINT32: r->SetUInt32(&m, f, static_cast<uint32_t>(v)); break;
+    case FieldDescriptor::CPPTYPE_UINT64: r->SetUInt64(&m, f, v); break;
+    case FieldDescriptor::CPPTYPE_INT32: r->SetInt32(&m, f, static_cast<int32_t>(v)); break;
+    case FieldDescriptor::CPPTYPE_INT64: r->SetInt64(&m, f, static_cast<int64_t>(v)); break;
+    default: break;
+  }
+}
+void setBool(google::protobuf::Message& m, const char* name, bool v) {
+  const FieldDescriptor* f = m.GetDescriptor()->FindFieldByName(name);
+  if (f && f->cpp_type() == FieldDescriptor::CPPTYPE_BOOL) m.GetReflection()->SetBool(&m, f, v);
+}
+
+std::string defaultMimetype(const MediaType& t) {
+  if (t == "image") return "image/jpeg";
+  if (t == "video") return "video/mp4";
+  if (t == "document") return "application/pdf";
+  if (t == "audio") return "audio/ogg; codecs=opus";
+  if (t == "sticker") return "image/webp";
+  return "";
+}
+}  // namespace
+
+proto::Message prepareWAMessageMedia(const MediaMessageInput& in, const MediaType& mediaType,
+                                     const MessageGenerationOptions& opts) {
+  if (!opts.upload) throw WaError("no upload function for media messages", 400);
+  const Bytes plain = readMediaInput(in.media, opts.tlsCaFile);
+
+  proto::Message m;
+  const FieldDescriptor* field = fieldByJsonName(m, mediaType + "Message");
+  if (!field) throw WaError("Invalid media type: " + mediaType, 400);
+  google::protobuf::Message& media = *m.GetReflection()->MutableMessage(&m, field);
+
+  if (binary::isJidNewsletter(opts.jid)) {
+    // newsletters are not end-to-end encrypted: raw upload, keyed by its hash
+    const Bytes sha = crypto::sha256(plain);
+    const MediaUploadResult up = opts.upload(plain, mediaType, base64Encode(sha));
+    setField(media, "url", up.mediaUrl);
+    setField(media, "directPath", up.directPath);
+    setField(media, "fileSha256", toStr(sha));
+    setField(media, "fileLength", static_cast<uint64_t>(plain.size()));
+    if (mediaType == "sticker") setField(media, "stickerSentTs", static_cast<uint64_t>(unixTimestampMs()));
+  } else {
+    const EncryptedMedia enc = encryptMedia(plain, mediaType);
+    const MediaUploadResult up = opts.upload(enc.encrypted, mediaType, base64Encode(enc.fileEncSha256));
+    setField(media, "url", up.mediaUrl);
+    setField(media, "directPath", up.directPath);
+    setField(media, "mediaKey", toStr(enc.mediaKey));
+    setField(media, "fileEncSha256", toStr(enc.fileEncSha256));
+    setField(media, "fileSha256", toStr(enc.fileSha256));
+    setField(media, "fileLength", enc.fileLength);
+    setField(media, "mediaKeyTimestamp", static_cast<uint64_t>(unixTimestampSeconds()));
+  }
+  // ...uploadData: the caller's fields
+  setField(media, "mimetype", in.mimetype.empty() ? defaultMimetype(mediaType) : in.mimetype);
+  if (!in.caption.empty()) setField(media, "caption", in.caption);
+  if (mediaType == "document") setField(media, "fileName", in.fileName.empty() ? "file" : in.fileName);
+  if (in.jpegThumbnail) setField(media, "jpegThumbnail", toStr(*in.jpegThumbnail));
+  if (in.width) setField(media, "width", static_cast<uint64_t>(*in.width));
+  if (in.height) setField(media, "height", static_cast<uint64_t>(*in.height));
+  if (in.seconds) setField(media, "seconds", static_cast<uint64_t>(*in.seconds));
+  if (in.ptt) setBool(media, "ptt", true);
+  if (in.gifPlayback) setBool(media, "gifPlayback", true);
+  if (in.waveform) setField(media, "waveform", toStr(*in.waveform));
+  if (in.isAnimated) setBool(media, "isAnimated", true);
+  return m;
+}
+
 proto::Message generateWAMessageContent(const AnyMessageContent& c, const MessageGenerationOptions& opts) {
   proto::Message m;
   if (c.text) {
@@ -215,8 +293,21 @@ proto::Message generateWAMessageContent(const AnyMessageContent& c, const Messag
     ls->set_initiatedbyme(true);
   } else if (c.raw) {
     m = *c.raw;
+  } else if (c.video && c.video->ptv) {
+    proto::Message v = prepareWAMessageMedia(*c.video, "video", opts);
+    *m.mutable_ptvmessage() = v.videomessage();
+  } else if (c.image) {
+    m = prepareWAMessageMedia(*c.image, "image", opts);
+  } else if (c.video) {
+    m = prepareWAMessageMedia(*c.video, "video", opts);
+  } else if (c.audio) {
+    m = prepareWAMessageMedia(*c.audio, "audio", opts);
+  } else if (c.document) {
+    m = prepareWAMessageMedia(*c.document, "document", opts);
+  } else if (c.sticker) {
+    m = prepareWAMessageMedia(*c.sticker, "sticker", opts);
   } else {
-    throw WaError("Invalid message content: media messages need media support (M3)", 400);
+    throw WaError("Invalid message content: nothing to send", 400);
   }
 
   if (c.viewOnce) {

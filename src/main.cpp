@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <optional>
 #include <string>
@@ -12,6 +14,7 @@
 #include "socket/make_socket.h"
 #include "socket/version.h"
 #include "utils/generics.h"
+#include "utils/media.h"
 #include "socket/ws_client.h"
 #include "qrcodegen.hpp"
 
@@ -52,18 +55,21 @@ int main(int argc, char** argv) {
   // be moved between Baileys and baileys-cpp.
   // usage: baileys_cpp [--echo] [auth-folder]
   bool echo = std::getenv("WA_ECHO") != nullptr;
+  bool download = false;
   std::string authFolder = "auth_info";
   for (int i = 1; i < argc; i++) {
     const std::string arg = argv[i];
     if (arg == "--echo") echo = true;
+    else if (arg == "--download") download = true;
     else authFolder = arg;
   }
   wa::auth::Config cfg;
 
   if (!std::getenv("WA_INTEGRATION")) {
     std::cout << "baileys_cpp: set WA_INTEGRATION=1 to connect to WhatsApp.\n"
-                 "usage: WA_INTEGRATION=1 baileys_cpp [--echo] [auth-folder]\n"
-                 "  --echo  answer every new message with the same message (also WA_ECHO=1)\n";
+                 "usage: WA_INTEGRATION=1 baileys_cpp [--echo] [--download] [auth-folder]\n"
+                 "  --echo      answer every new message with the same message (also WA_ECHO=1)\n"
+                 "  --download  save incoming photos/videos/voice notes/documents/stickers to media/\n";
     return 0;
   }
 
@@ -113,7 +119,7 @@ int main(int argc, char** argv) {
     });
 
     // Print incoming messages (Baileys example: sock.ev.on('messages.upsert', ...)).
-    sock.ev.on<wa::MessagesUpsert>([&sock, echo](const wa::MessagesUpsert& u) {
+    sock.ev.on<wa::MessagesUpsert>([&sock, echo, download](const wa::MessagesUpsert& u) {
       for (const wa::WAMessage& m : u.messages) {
         const std::string from = m.key.fromMe ? "me" : (m.key.participant.empty() ? m.key.remoteJid : m.key.participant);
         const proto::Message* content = wa::utils::normalizeMessageContent(m.hasMessage() ? &m.message() : nullptr);
@@ -124,6 +130,22 @@ int main(int argc, char** argv) {
         else text = "<" + wa::utils::getContentType(content) + ">";
         std::cout << "[" << u.type << "] " << m.key.remoteJid << " " << from
                   << (m.info.pushname().empty() ? "" : " (" + m.info.pushname() + ")") << ": " << text << "\n";
+        // --download: fetch + decrypt incoming media into media/<id>.<ext>
+        if (download && u.type == "notify" && m.hasMessage()) {
+          if (auto media = wa::utils::getMediaContent(m.message())) {
+            try {
+              const wa::Bytes data = sock.downloadMediaMessage(m);
+              std::filesystem::create_directories("media");
+              std::string ext = wa::utils::extensionForMediaMessage(*wa::utils::normalizeMessageContent(&m.message()));
+              const std::string path = "media/" + m.key.id + (ext.empty() ? "" : "." + ext);
+              std::ofstream(path, std::ios::binary)
+                  .write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+              std::cout << "saved " << media->mediaType << " (" << data.size() << " bytes) -> " << path << "\n";
+            } catch (const std::exception& e) {
+              std::cout << "download failed: " << e.what() << "\n";
+            }
+          }
+        }
         // --echo: answer every new message from someone else with the same
         // message (text, stickers, media, locations, ...). Status updates and
         // channels are left alone.

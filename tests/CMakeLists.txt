@@ -70,3 +70,9 @@ add_executable(test_messages test_messages.cpp)
 target_link_libraries(test_messages PRIVATE wa_utils GTest::gtest_main)
 target_compile_definitions(test_messages PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
 add_test(NAME messages COMMAND test_messages)
+
+# M3: media keys, encryption, ranged decryption, media retry vs Baileys vectors.
+add_executable(test_media test_media.cpp)
+target_link_libraries(test_media PRIVATE wa_utils GTest::gtest_main)
+target_compile_definitions(test_media PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
+add_test(NAME media COMMAND test_media)

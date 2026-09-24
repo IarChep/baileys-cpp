@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "WAProto.pb.h"
+#include "common.h"
 #include "types/contact.h"
 #include "types/message.h"
 
@@ -44,7 +45,7 @@ struct MessageReceiptUpdate {
 struct MessagesMediaUpdate {
   struct Item {
     WAMessageKey key;
-    std::optional<std::string> ciphertext, iv;  // bytes
+    std::optional<Bytes> ciphertext, iv;  // encrypted MediaRetryNotification
     std::optional<std::string> error;
     int errorCode = 0;
   };

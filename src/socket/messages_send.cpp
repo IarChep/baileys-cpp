@@ -8,6 +8,7 @@
 #include "json.h"
 #include "logger.h"
 #include "utils/generics.h"
+#include "utils/http.h"
 #include "utils/tc_token.h"
 
 namespace wa::socket {
@@ -670,6 +671,12 @@ WAMessage MessagesSendSocket::sendMessage(const std::string& jid, const utils::A
   }
   utils::MessageGenerationOptions gen = options;
   gen.userJid = me->id;
+  gen.jid = jid;
+  gen.tlsCaFile = config().tlsCaFile;
+  if (!gen.upload)
+    gen.upload = [this](const Bytes& data, const utils::MediaType& type, const std::string& sha) {
+      return waUploadToServer(data, type, sha);
+    };
   if (gen.messageId.empty()) gen.messageId = utils::generateMessageIDV2(me->id);
   WAMessage fullMsg = utils::generateWAMessage(jid, content, gen);
 
@@ -692,6 +699,180 @@ WAMessage MessagesSendSocket::sendMessage(const std::string& jid, const utils::A
   relayMessage(jid, fullMsg.message(), relay);
   if (config().emitOwnEvents) post([this, fullMsg]() { upsertMessage(fullMsg, "append"); });
   return fullMsg;
+}
+
+// ============================================================== media
+
+namespace {
+std::string encodeURIComponent(const std::string& s) {
+  static const char* hex = "0123456789ABCDEF";
+  std::string out;
+  for (unsigned char c : s) {
+    if (std::isalnum(c) || std::strchr("-_.!~*'()", c)) out += static_cast<char>(c);
+    else {
+      out += '%';
+      out += hex[c >> 4];
+      out += hex[c & 15];
+    }
+  }
+  return out;
+}
+}  // namespace
+
+MessagesSendSocket::MediaConnInfo MessagesSendSocket::refreshMediaConn(bool forceGet) {
+  std::lock_guard<std::mutex> lk(mediaMtx_);
+  const auto now = std::chrono::steady_clock::now();
+  if (mediaConn_ && !forceGet && now - mediaConn_->fetchDate <= std::chrono::seconds(mediaConn_->ttl))
+    return *mediaConn_;
+  const BinaryNode result =
+      query(node("iq", {{"type", "set"}, {"xmlns", "w:m"}, {"to", S_WHATSAPP_NET}}, std::vector<BinaryNode>{node("media_conn")}));
+  const BinaryNode* mc = binary::getChild(result, "media_conn");
+  if (!mc) throw WaError("media_conn missing in reply", 500);
+  MediaConnInfo info;
+  for (const BinaryNode* h : binary::getChildren(*mc, "host")) {
+    MediaConnInfo::Host host;
+    host.hostname = binary::attrOr(*h, "hostname");
+    try {
+      host.maxContentLengthBytes = std::stoull(binary::attrOr(*h, "maxContentLengthBytes", "0"));
+    } catch (...) {
+    }
+    info.hosts.push_back(host);
+  }
+  info.auth = binary::attrOr(*mc, "auth");
+  try {
+    info.ttl = std::stoll(binary::attrOr(*mc, "ttl", "0"));
+  } catch (...) {
+  }
+  info.fetchDate = now;
+  if (!info.hosts.empty()) mediaHost_ = info.hosts.front().hostname;
+  mediaConn_ = info;
+  log::debug("fetched media conn");
+  return info;
+}
+
+std::string MessagesSendSocket::mediaHost() {
+  std::lock_guard<std::mutex> lk(mediaMtx_);
+  return mediaHost_;
+}
+
+utils::MediaUploadResult MessagesSendSocket::waUploadToServer(const Bytes& data, const utils::MediaType& type,
+                                                              const std::string& fileEncSha256B64) {
+  MediaConnInfo uploadInfo = refreshMediaConn(false);
+  std::vector<std::string> hosts = config().customUploadHosts;
+  for (const auto& h : uploadInfo.hosts) hosts.push_back(h.hostname);
+  const std::string token = utils::encodeBase64EncodedStringForUpload(fileEncSha256B64);
+  utils::HttpOptions http;
+  http.tlsCaFile = config().tlsCaFile;
+  http.timeoutSecs = config().mediaUploadTimeoutMs ? std::max(1, config().mediaUploadTimeoutMs / 1000) : 60;
+  http.headers = {{"Content-Type", "application/octet-stream"}, {"Origin", utils::DEFAULT_ORIGIN}};
+  const std::string body(data.begin(), data.end());
+
+  for (const std::string& hostname : hosts) {
+    log::debug("uploading to \"" + hostname + "\"");
+    const std::string url = config().mediaUrlScheme + "://" + hostname + utils::mediaPath(type) + "/" + token +
+                            "?auth=" + encodeURIComponent(uploadInfo.auth) + "&token=" + token;
+    try {
+      const utils::HttpResult r = utils::httpRequest("POST", url, body, http);
+      std::optional<json::Doc> doc;
+      try {
+        doc.emplace(r.body);
+      } catch (...) {
+      }
+      auto field = [&](const char* k) {
+        yyjson_val* v = doc ? json::get(doc->root(), k) : nullptr;
+        if (yyjson_is_str(v)) return json::getString(v);
+        if (yyjson_is_num(v)) return std::to_string(json::getInt(v));
+        return std::string();
+      };
+      utils::MediaUploadResult res;
+      res.mediaUrl = field("url");
+      res.directPath = field("direct_path");
+      if (!res.mediaUrl.empty() || !res.directPath.empty()) {
+        res.metaHmac = field("meta_hmac");
+        res.fbid = field("fbid");
+        const std::string ts = field("ts");
+        if (!ts.empty()) res.ts = std::stoll(ts);
+        return res;
+      }
+      uploadInfo = refreshMediaConn(true);
+      throw WaError("upload failed, reason: HTTP " + std::to_string(r.status) + " " + r.body + r.error);
+    } catch (const std::exception& e) {
+      log::warn("Error in uploading to " + hostname + ": " + e.what());
+    }
+  }
+  throw WaError("Media upload failed on all hosts", 500);
+}
+
+WAMessage MessagesSendSocket::updateMediaMessage(const WAMessage& message) {
+  if (!message.hasMessage()) throw WaError("No message present", 400);
+  const utils::MediaContent content = utils::assertMediaContent(message.message());
+  const Bytes& mediaKey = content.downloadable.mediaKey;
+  const auto me = user();
+  if (!me) throw WaError("Not authenticated", 401);
+  const BinaryNode request = utils::encryptMediaRetryRequest(message.key, mediaKey, me->id);
+  const std::string id = message.key.id;
+  const BinaryNode reply = waitForStanza(
+      [id](const BinaryNode& n) {
+        return n.tag == "notification" && binary::attrOr(n, "type") == "mediaretry" && binary::attrOr(n, "id") == id;
+      },
+      std::chrono::milliseconds(config().defaultQueryTimeoutMs), [&]() { sendNode(request); });
+
+  const utils::MediaRetryUpdate update = utils::decodeMediaRetryNode(reply);
+  if (update.error) throw WaError(*update.error, update.errorCode ? update.errorCode : 500);
+  const proto::MediaRetryNotification media = utils::decryptMediaRetryData(*update.ciphertext, *update.iv, mediaKey, id);
+  if (media.result() != proto::MediaRetryNotification_ResultType_SUCCESS) {
+    const int status = utils::getStatusCodeForMediaRetry(media.result());
+    throw WaError("Media re-upload failed by device (" +
+                      proto::MediaRetryNotification_ResultType_Name(media.result()) + ")",
+                  status ? status : 404);
+  }
+
+  WAMessage updated = message;
+  proto::Message* inner = updated.mutableMessage();
+  // the media field inside (possibly wrapped) content
+  for (int depth = 0; depth < 5; depth++) {
+    const proto::Message* n = utils::normalizeMessageContent(inner);
+    if (n == inner) break;
+    inner = const_cast<proto::Message*>(n);
+  }
+  const google::protobuf::FieldDescriptor* f = inner->GetDescriptor()->FindFieldByName(content.contentType);
+  if (f && f->cpp_type() == google::protobuf::FieldDescriptor::CPPTYPE_MESSAGE) {
+    google::protobuf::Message* m = inner->GetReflection()->MutableMessage(inner, f);
+    auto set = [&](const char* name, const std::string& v) {
+      if (const auto* fd = m->GetDescriptor()->FindFieldByName(name)) m->GetReflection()->SetString(m, fd, v);
+    };
+    set("directPath", media.directpath());
+    set("url", utils::getUrlFromDirectPath(media.directpath(), mediaHost(), config().mediaUrlScheme));
+  }
+  log::debug("media update successful for " + id);
+  WAMessageUpdate u;
+  u.key = message.key;
+  *u.update.mutable_message() = updated.message();
+  ev.emit(MessagesUpdate{{u}});
+  return updated;
+}
+
+void MessagesSendSocket::downloadMediaMessage(const WAMessage& message, const utils::MediaDecryptor::Sink& sink,
+                                              utils::MediaDownloadOptions opts) {
+  if (!message.hasMessage()) throw WaError("No message present", 400);
+  if (opts.tlsCaFile.empty()) opts.tlsCaFile = config().tlsCaFile;
+  opts.scheme = config().mediaUrlScheme;
+  const utils::MediaContent media = utils::assertMediaContent(message.message());
+  try {
+    utils::downloadContentFromMessage(media.downloadable, media.mediaType, sink, opts);
+  } catch (const WaError& e) {
+    if (e.statusCode != 404 && e.statusCode != 410) throw;
+    log::info("sending reupload media request for " + message.key.id);
+    const WAMessage updated = updateMediaMessage(message);
+    const utils::MediaContent fresh = utils::assertMediaContent(updated.message());
+    utils::downloadContentFromMessage(fresh.downloadable, fresh.mediaType, sink, opts);
+  }
+}
+
+Bytes MessagesSendSocket::downloadMediaMessage(const WAMessage& message, utils::MediaDownloadOptions opts) {
+  Bytes out;
+  downloadMediaMessage(message, [&](const uint8_t* d, size_t n) { out.insert(out.end(), d, d + n); }, opts);
+  return out;
 }
 
 }  // namespace wa::socket

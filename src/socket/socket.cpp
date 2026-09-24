@@ -324,6 +324,16 @@ void WASocket::onFrameLocked(Bytes frame) {
       return;
     }
   }
+  {
+    std::lock_guard<std::mutex> lk(pendingMtx_);
+    for (auto it = stanzaWaiters_.begin(); it != stanzaWaiters_.end(); ++it) {
+      if ((*it)->pred(n)) {
+        (*it)->promise->set_value(n);
+        stanzaWaiters_.erase(it);
+        break;
+      }
+    }
+  }
   post([this, n = std::move(n)]() { dispatch(n); });
 }
 
@@ -366,12 +376,46 @@ BinaryNode WASocket::query(BinaryNode n, std::optional<std::chrono::milliseconds
 
 void WASocket::failPendingQueries(int statusCode, const std::string& message) {
   std::map<std::string, std::shared_ptr<std::promise<BinaryNode>>> pending;
+  std::vector<std::shared_ptr<StanzaWaiter>> waiters;
   {
     std::lock_guard<std::mutex> lk(pendingMtx_);
     pending.swap(pending_);
+    waiters.swap(stanzaWaiters_);
   }
   for (auto& [id, waiter] : pending)
     waiter->set_exception(std::make_exception_ptr(WaError(message, statusCode)));
+  for (auto& w : waiters) w->promise->set_exception(std::make_exception_ptr(WaError(message, statusCode)));
+}
+
+BinaryNode WASocket::waitForStanza(std::function<bool(const BinaryNode&)> pred, std::chrono::milliseconds timeout,
+                                   const std::function<void()>& start) {
+  auto waiter = std::make_shared<StanzaWaiter>();
+  waiter->pred = std::move(pred);
+  waiter->promise = std::make_shared<std::promise<BinaryNode>>();
+  std::future<BinaryNode> result = waiter->promise->get_future();
+  {
+    std::lock_guard<std::mutex> lk(stateMtx_);
+    if (closed_) throw WaError("Connection Closed", kConnectionClosed);
+  }
+  {
+    std::lock_guard<std::mutex> lk(pendingMtx_);
+    stanzaWaiters_.push_back(waiter);
+  }
+  auto forget = [&]() {
+    std::lock_guard<std::mutex> lk(pendingMtx_);
+    std::erase(stanzaWaiters_, waiter);
+  };
+  try {
+    if (start) start();
+  } catch (...) {
+    forget();
+    throw;
+  }
+  if (result.wait_for(timeout) != std::future_status::ready) {
+    forget();
+    throw WaError("Timed Out", kTimedOut);
+  }
+  return result.get();
 }
 
 // ============================================================== worker

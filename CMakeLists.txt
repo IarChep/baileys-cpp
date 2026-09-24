@@ -83,9 +83,10 @@ add_library(wa_socket src/socket/ws_client.cpp src/socket/socket.cpp src/socket/
 # retries, tc-tokens, group metadata.
 add_library(wa_utils src/types/types.cpp src/utils/generics.cpp src/utils/proto_json.cpp
   src/utils/decode_wa_message.cpp src/utils/process_message.cpp src/utils/message_retry_manager.cpp
-  src/utils/group_metadata.cpp src/utils/tc_token.cpp src/utils/messages.cpp src/utils/reporting.cpp)
+  src/utils/group_metadata.cpp src/utils/tc_token.cpp src/utils/messages.cpp src/utils/reporting.cpp
+  src/utils/media.cpp src/utils/http.cpp)
 target_include_directories(wa_utils PUBLIC src)
-target_link_libraries(wa_utils PUBLIC wa_common wa_binary wa_proto wa_auth wa_signal)
+target_link_libraries(wa_utils PUBLIC wa_common wa_binary wa_proto wa_auth wa_signal ixwebsocket)
 
 target_include_directories(wa_socket PUBLIC src)
 target_link_libraries(wa_socket PUBLIC wa_common wa_binary wa_noise wa_validate wa_signal wa_utils

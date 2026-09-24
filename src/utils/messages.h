@@ -9,6 +9,7 @@
 #include "binary/node.h"
 #include "common.h"
 #include "types/message.h"
+#include "utils/media.h"
 
 // Port of the content half of Baileys/src/Utils/messages.ts: building the
 // proto.Message for sendMessage() (AnyMessageContent) and the outgoing
@@ -67,6 +68,36 @@ struct ButtonReplyContent {
   std::string type = "plain";  // "template" | "plain"
 };
 
+// AnyMediaMessageContent: the media plus the fields copied into the proto.
+// Thumbnails, dimensions, durations and waveforms are not computed (Baileys
+// uses sharp/jimp/ffmpeg for that); pass them if you have them.
+struct MediaMessageInput {
+  MediaInput media;
+  std::string caption;
+  std::string mimetype;  // default per type (image/jpeg, video/mp4, ...)
+  std::string fileName;  // documents: default "file"
+  std::optional<Bytes> jpegThumbnail;
+  std::optional<uint32_t> width, height;
+  std::optional<uint32_t> seconds;  // audio/video duration
+  bool ptt = false;                 // audio: voice note
+  bool gifPlayback = false;         // video: play as GIF
+  bool ptv = false;                 // video: round video note
+  std::optional<Bytes> waveform;    // voice notes
+  bool isAnimated = false;          // stickers
+};
+
+struct MediaUploadResult {
+  std::string mediaUrl;
+  std::string directPath;
+  std::string metaHmac;
+  int64_t ts = 0;
+  std::string fbid;
+};
+// WAMediaUploadFunction: uploads `data` (encrypted, or plain for
+// newsletters) and returns where it went.
+using MediaUploadFn = std::function<MediaUploadResult(const Bytes& data, const MediaType& type,
+                                                      const std::string& fileEncSha256B64)>;
+
 // Types/Message.ts AnyMessageContent: set exactly one content field, plus
 // optional modifiers. `raw` sends a prepared proto.Message as-is.
 struct AnyMessageContent {
@@ -94,6 +125,8 @@ struct AnyMessageContent {
   bool requestPhoneNumber = false;
   std::optional<bool> limitSharing;
   std::optional<proto::Message> raw;
+  // media (MediaMessageInput::ptv turns a video into a round video note)
+  std::optional<MediaMessageInput> image, video, audio, document, sticker;
 
   // --- modifiers ---
   bool viewOnce = false;
@@ -113,7 +146,16 @@ struct MessageGenerationOptions {
   std::string messageId;
   std::optional<uint32_t> backgroundArgb;
   std::optional<int> font;
+  // media
+  MediaUploadFn upload;
+  std::string jid;        // the chat; newsletters get unencrypted media
+  std::string tlsCaFile;  // for MediaInput::url
 };
+
+// prepareWAMessageMedia: reads, encrypts and uploads the media, returning
+// the <type>Message proto. `mediaType`: image|video|audio|document|sticker.
+proto::Message prepareWAMessageMedia(const MediaMessageInput& input, const MediaType& mediaType,
+                                     const MessageGenerationOptions& opts);
 
 proto::Message generateWAMessageContent(const AnyMessageContent& content, const MessageGenerationOptions& opts = {});
 WAMessage generateWAMessageFromContent(const std::string& jid, proto::Message message,

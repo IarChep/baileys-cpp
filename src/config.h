@@ -52,6 +52,12 @@ struct Config {
   // Transforms a message just before it is encrypted (recipient JIDs given).
   std::function<proto::Message(const proto::Message& msg, const std::vector<std::string>& jids)>
       patchMessageBeforeSending;
+  // ---- media ----
+  std::vector<std::string> customUploadHosts;  // tried before media_conn's hosts
+  int mediaUploadTimeoutMs = 0;                // 0 = default (60s)
+  // Scheme of media URLs built from hosts/direct paths. Only the offline
+  // tests (plain-HTTP fake media server) change it.
+  std::string mediaUrlScheme = "https";
   // Group metadata cache for sends (avoids a w:g2 query per group message).
   std::function<std::optional<GroupMetadata>(const std::string& jid)> cachedGroupMetadata;
 };

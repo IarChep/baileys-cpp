@@ -141,6 +141,13 @@ class WASocket {
   // Applies `mutate` to the creds under the state lock, then emits CredsUpdate.
   void updateCreds(const std::function<void(auth::AuthCreds&)>& mutate);
 
+  // Waits for the next incoming stanza matching `pred` (it still goes to the
+  // handlers too). `start` runs once the waiter is registered (send the
+  // request there). Works from any thread, the worker included. Throws
+  // WaError on timeout (408) or connection loss (428).
+  binary::BinaryNode waitForStanza(std::function<bool(const binary::BinaryNode&)> pred,
+                                   std::chrono::milliseconds timeout, const std::function<void()>& start = {});
+
   bool isOpen() const;  // the WebSocket is open
   const auth::Config& config() const { return cfg_; }
 
@@ -213,6 +220,11 @@ class WASocket {
   // pending query() calls by stanza id
   std::mutex pendingMtx_;
   std::map<std::string, std::shared_ptr<std::promise<binary::BinaryNode>>> pending_;
+  struct StanzaWaiter {
+    std::function<bool(const binary::BinaryNode&)> pred;
+    std::shared_ptr<std::promise<binary::BinaryNode>> promise;
+  };
+  std::vector<std::shared_ptr<StanzaWaiter>> stanzaWaiters_;
 
   // worker queue
   std::mutex queueMtx_;
