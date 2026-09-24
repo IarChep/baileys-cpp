@@ -42,6 +42,8 @@
 #include "socket/version.h"
 #include "utils/generics.h"
 #include "utils/chat_utils.h"
+#include "utils/image.h"
+#include "utils/link_preview.h"
 #include "utils/media.h"
 #include "utils/messages.h"
 
@@ -1251,6 +1253,8 @@ class FakeMediaServer {
   std::set<std::string> expired;
   std::vector<std::string> uploadPaths;       // request paths of the uploads
   std::vector<std::string> ranges;            // Range headers of downloads
+  std::map<std::string, std::string> redirects;     // path -> Location (301)
+  std::map<std::string, std::string> contentTypes;  // path -> Content-Type for plain pages
 
  private:
   ix::HttpResponsePtr respond(int code, std::string body, ix::WebSocketHttpHeaders headers = {}) {
@@ -1269,6 +1273,16 @@ class FakeMediaServer {
       return respond(200, "{\"url\":\"http://" + host() + path + "?ccb=1\",\"direct_path\":\"" + path + "\"" + extra + "}");
     }
     const std::string path = req.uri.substr(0, req.uri.find('?'));
+    if (auto r = redirects.find(path); r != redirects.end()) {
+      ix::WebSocketHttpHeaders h;
+      h["Location"] = r->second;
+      return respond(301, "", h);
+    }
+    if (auto t = contentTypes.find(path); t != contentTypes.end() && blobs.count(path)) {
+      ix::WebSocketHttpHeaders h;
+      h["Content-Type"] = t->second;
+      return respond(200, blobs[path], h);
+    }
     if (expired.count(path) || !blobs.count(path)) return respond(404, "Not Found: expired media");
     const std::string& blob = blobs[path];
     auto it = req.headers.find("Range");
@@ -2713,4 +2727,77 @@ TEST(E2E, SocketUtilities) {
   EXPECT_THROW(sock->waitForSocketOpen(std::chrono::milliseconds(100)), WaError);
   sock.reset();
   std::filesystem::remove_all(folder);
+}
+
+// ---------------------------------------------------------------- link previews
+
+TEST(E2E, BuildsLinkPreviews) {
+  FakeMediaServer web;
+  // a 64x32 BMP as the page's og:image
+  Bytes bmp(54 + 64 * 32 * 3, 0x80);
+  const uint8_t hdr[] = {'B', 'M', 0, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0, 64, 0, 0, 0,
+                         32, 0, 0, 0, 1, 0, 24, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+  std::copy(std::begin(hdr), std::end(hdr), bmp.begin());
+  std::fill(bmp.begin() + sizeof(hdr), bmp.begin() + 54, 0);
+  {
+    std::lock_guard<std::mutex> lk(web.mtx);
+    web.blobs["/img/pic.bmp"] = toStr(bmp);
+    web.contentTypes["/img/pic.bmp"] = "image/bmp";
+    web.blobs["/article"] = R"(<html><head><meta property="og:title" content="Big &amp; news">)"
+                            R"(<meta name="description" content="Short summary"><meta property="og:image" content="img/pic.bmp"></head></html>)";
+    web.contentTypes["/article"] = "text/html; charset=utf-8";
+    web.redirects["/short"] = "/article";
+  }
+  utils::UrlInfoOptions opts;
+  opts.allowPrivateHosts = true;  // the fake site is on 127.0.0.1
+  const std::string link = "http://" + web.host() + "/short";
+  const auto info = utils::getUrlInfo(link, opts);
+  ASSERT_TRUE(info);
+  EXPECT_EQ(info->title, "Big & news");
+  EXPECT_EQ(info->description, "Short summary");
+  EXPECT_EQ(info->matchedText, link);
+  EXPECT_EQ(info->canonicalUrl, "http://" + web.host() + "/article");  // after the redirect
+  EXPECT_EQ(info->originalThumbnailUrl, "http://" + web.host() + "/img/pic.bmp");
+  ASSERT_TRUE(info->jpegThumbnail);
+  const utils::ImageThumb thumb = utils::extractImageThumb(*info->jpegThumbnail);
+  EXPECT_EQ(thumb.width, 192);
+  EXPECT_EQ(thumb.height, 96);
+  EXPECT_FALSE(utils::getUrlInfo("http://" + web.host() + "/img/pic.bmp", opts));  // not a page
+  EXPECT_FALSE(utils::getUrlInfo(link));  // private host refused by default
+
+  // high-quality thumbnail: the image is uploaded (thumbnail-link keys)
+  opts.uploadImage = [&](const Bytes& data, const utils::MediaType& type, const std::string& sha) {
+    EXPECT_EQ(type, "image");
+    utils::MediaUploadResult r;
+    r.directPath = "/v/t62/hq_" + sha.substr(0, 4);
+    r.mediaUrl = "https://mmg.whatsapp.net" + r.directPath;
+    (void)data;
+    return r;
+  };
+  const auto hq = utils::getUrlInfo(link, opts);
+  ASSERT_TRUE(hq && hq->highQualityThumbnail);
+  EXPECT_EQ(hq->highQualityThumbnail->width(), 64u);
+  EXPECT_EQ(hq->highQualityThumbnail->height(), 32u);
+  EXPECT_TRUE(hq->jpegThumbnail);
+
+  // a text message picks the preview up through getUrlInfo
+  utils::AnyMessageContent text;
+  text.text = "read https://news.example/a now";
+  utils::MessageGenerationOptions gen;
+  std::string asked;
+  gen.getUrlInfo = [&](const std::string& url) {
+    asked = url;
+    return hq;
+  };
+  const proto::Message m = utils::generateWAMessageContent(text, gen);
+  EXPECT_EQ(asked, "https://news.example/a");
+  const auto& ext = m.extendedtextmessage();
+  EXPECT_EQ(ext.title(), "Big & news");
+  EXPECT_EQ(ext.thumbnaildirectpath(), hq->highQualityThumbnail->directpath());
+  EXPECT_EQ(ext.thumbnailwidth(), 64u);
+  EXPECT_EQ(ext.mediakey(), hq->highQualityThumbnail->mediakey());
+  text.noLinkPreview = true;
+  asked.clear();
+  EXPECT_FALSE(utils::generateWAMessageContent(text, gen).extendedtextmessage().has_title());
+  EXPECT_TRUE(asked.empty());
 }

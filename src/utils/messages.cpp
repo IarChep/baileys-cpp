@@ -159,7 +159,7 @@ proto::Message prepareWAMessageMedia(const MediaMessageInput& in, const MediaTyp
     setField(media, "fileLength", static_cast<uint64_t>(plain.size()));
     if (mediaType == "sticker") setField(media, "stickerSentTs", static_cast<uint64_t>(unixTimestampMs()));
   } else {
-    const EncryptedMedia enc = encryptMedia(plain, mediaType);
+    const EncryptedMedia enc = encryptMedia(plain, opts.mediaTypeOverride.empty() ? mediaType : opts.mediaTypeOverride);
     const MediaUploadResult up = opts.upload(enc.encrypted, mediaType, base64Encode(enc.fileEncSha256));
     setField(media, "url", up.mediaUrl);
     setField(media, "directPath", up.directPath);
@@ -204,17 +204,40 @@ proto::Message prepareWAMessageMedia(const MediaMessageInput& in, const MediaTyp
   return m;
 }
 
+std::optional<UrlInfo> generateLinkPreviewIfRequired(
+    const std::string& text, const std::function<std::optional<UrlInfo>(const std::string&)>& getUrlInfo) {
+  const auto url = extractUrlFromText(text);
+  if (!getUrlInfo || !url) return std::nullopt;
+  try {
+    return getUrlInfo(*url);
+  } catch (const std::exception& e) {
+    log::warn(std::string("url generation failed: ") + e.what());  // ignored, like Baileys
+    return std::nullopt;
+  }
+}
+
 proto::Message generateWAMessageContent(const AnyMessageContent& c, const MessageGenerationOptions& opts) {
   proto::Message m;
   if (c.text) {
     auto* ext = m.mutable_extendedtextmessage();
     ext->set_text(*c.text);
-    if (c.linkPreview) {
-      ext->set_matchedtext(c.linkPreview->matchedText);
-      if (c.linkPreview->jpegThumbnail) ext->set_jpegthumbnail(toStr(*c.linkPreview->jpegThumbnail));
-      ext->set_description(c.linkPreview->description);
-      ext->set_title(c.linkPreview->title);
+    std::optional<UrlInfo> urlInfo = c.linkPreview;
+    if (!urlInfo && !c.noLinkPreview) urlInfo = generateLinkPreviewIfRequired(*c.text, opts.getUrlInfo);
+    if (urlInfo) {
+      ext->set_matchedtext(urlInfo->matchedText);
+      if (urlInfo->jpegThumbnail) ext->set_jpegthumbnail(toStr(*urlInfo->jpegThumbnail));
+      if (!urlInfo->description.empty()) ext->set_description(urlInfo->description);
+      ext->set_title(urlInfo->title);
       ext->set_previewtype(proto::Message_ExtendedTextMessage_PreviewType_NONE);
+      if (const auto& img = urlInfo->highQualityThumbnail) {
+        ext->set_thumbnaildirectpath(img->directpath());
+        ext->set_mediakey(img->mediakey());
+        ext->set_mediakeytimestamp(img->mediakeytimestamp());
+        ext->set_thumbnailwidth(img->width());
+        ext->set_thumbnailheight(img->height());
+        ext->set_thumbnailsha256(img->filesha256());
+        ext->set_thumbnailencsha256(img->fileencsha256());
+      }
     }
     if (opts.backgroundArgb) ext->set_backgroundargb(*opts.backgroundArgb);
     if (opts.font) ext->set_font(static_cast<proto::Message_ExtendedTextMessage_FontType>(*opts.font));

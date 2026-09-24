@@ -20,12 +20,15 @@ inline constexpr uint32_t WA_DEFAULT_EPHEMERAL = 7 * 24 * 60 * 60;
 
 // WAUrlInfo: a link preview supplied by the caller (Baileys can fetch one;
 // we don't fetch pages).
-struct UrlInfo {
+struct UrlInfo {  // WAUrlInfo
   std::string canonicalUrl;
   std::string matchedText;
   std::string title;
   std::string description;
   std::optional<Bytes> jpegThumbnail;
+  std::string originalThumbnailUrl;
+  // generateHighQualityLinkPreview: the uploaded full-size thumbnail
+  std::optional<proto::Message_ImageMessage> highQualityThumbnail;
 };
 
 struct ContactCard {
@@ -104,7 +107,8 @@ using MediaUploadFn = std::function<MediaUploadResult(const Bytes& data, const M
 struct AnyMessageContent {
   // --- content (one of) ---
   std::optional<std::string> text;
-  std::optional<UrlInfo> linkPreview;
+  std::optional<UrlInfo> linkPreview;  // unset: generated via MessageGenerationOptions::getUrlInfo
+  bool noLinkPreview = false;          // Baileys' linkPreview: null
   std::optional<std::vector<ContactCard>> contacts;
   std::string contactsDisplayName;
   std::optional<proto::Message_LocationMessage> location;
@@ -151,6 +155,11 @@ struct MessageGenerationOptions {
   MediaUploadFn upload;
   std::string jid;        // the chat; newsletters get unencrypted media
   std::string tlsCaFile;  // for MediaInput::url
+  // Media encrypted with another type's keys (e.g. "thumbnail-link").
+  std::string mediaTypeOverride;
+  // Builds link previews for texts with a URL and no linkPreview (the
+  // socket sets it to getUrlInfo unless Config::linkPreviews is off).
+  std::function<std::optional<UrlInfo>(const std::string& url)> getUrlInfo;
 };
 
 // prepareWAMessageMedia: reads, encrypts and uploads the media, returning
@@ -158,6 +167,10 @@ struct MessageGenerationOptions {
 proto::Message prepareWAMessageMedia(const MediaMessageInput& input, const MediaType& mediaType,
                                      const MessageGenerationOptions& opts);
 
+// messages.ts generateLinkPreviewIfRequired: the preview of the first URL in
+// `text` (errors are logged and ignored).
+std::optional<UrlInfo> generateLinkPreviewIfRequired(
+    const std::string& text, const std::function<std::optional<UrlInfo>(const std::string&)>& getUrlInfo);
 proto::Message generateWAMessageContent(const AnyMessageContent& content, const MessageGenerationOptions& opts = {});
 WAMessage generateWAMessageFromContent(const std::string& jid, proto::Message message,
                                        const MessageGenerationOptions& opts);

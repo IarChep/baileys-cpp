@@ -394,3 +394,48 @@ TEST(Audio, DurationFromContainers) {
   EXPECT_NEAR(*utils::getAudioDuration(mp3), 10 * 1152.0 / 44100, 1e-9);
   EXPECT_FALSE(utils::getAudioDuration(Bytes(100, 7)));
 }
+
+// ---------------------------------------------------------------- link previews
+
+#include "utils/link_preview.h"
+
+TEST(LinkPreview, ParsesLikeLinkPreviewJs) {
+  // expectations from link-preview-js 5.0.0 getPreviewFromContent on the same pages
+  struct Case {
+    std::string url, html, title;
+    std::optional<std::string> description;
+    std::vector<std::string> images;
+  };
+  const std::vector<Case> cases = {
+      {"https://a.example/x/page.html",
+       R"(<html><head><title>Plain &amp; simple</title><meta name="description" content="Desc &quot;q&quot;"></head><body><img src="img/1.png"><img src="/abs.png"><img src="img/1.png"></body></html>)",
+       "Plain & simple", "Desc \"q\"", {"https://a.example/x/img/1.png", "https://a.example/abs.png"}},
+      {"https://b.example/",
+       R"(<html><head><meta property="og:title" content="OG Title"><meta property="og:description" content="OG desc"><meta property="og:image" content="//cdn.example/i.jpg"><meta property="og:image" content="https://cdn.example/2.jpg"><title>ignored</title></head></html>)",
+       "OG Title", "OG desc", {"https://cdn.example/i.jpg", "https://cdn.example/2.jpg"}},
+      {"https://c.example/dir/",
+       R"(<head><TITLE>Upper</TITLE><META NAME="Description" CONTENT='single &#8212; quoted'><link rel="image_src" href="thumb.jpg"></head><img src="x.png">)",
+       "Upper", "single — quoted", {"https://c.example/dir/thumb.jpg"}},
+      {"https://d.example/",
+       R"(<head><meta name="og:title" content="Name title"><meta name="og:image" content="/n.jpg"><!-- <meta property="og:image" content="/hidden.jpg"> --><script>var s = "<meta property='og:image' content='/js.jpg'>"</script></head>)",
+       "Name title", std::nullopt, {"https://d.example/n.jpg"}},
+  };
+  for (const auto& c : cases) {
+    const utils::LinkPreviewInfo info = utils::parseLinkPreviewHtml(c.html, c.url);
+    EXPECT_EQ(info.title, c.title) << c.url;
+    EXPECT_EQ(info.description, c.description) << c.url;
+    EXPECT_EQ(info.images, c.images) << c.url;
+  }
+  EXPECT_TRUE(utils::isValidPreviewUrl("https://example.com/a"));
+  EXPECT_FALSE(utils::isValidPreviewUrl("https://127.0.0.1/"));
+  EXPECT_FALSE(utils::isValidPreviewUrl("https://192.168.1.10/"));
+  EXPECT_FALSE(utils::isValidPreviewUrl("https://printer.local/"));
+  EXPECT_FALSE(utils::isValidPreviewUrl("https://10.0.0.1.nip.io/"));
+  EXPECT_FALSE(utils::isValidPreviewUrl("https://localhost/"));
+  EXPECT_TRUE(utils::isValidPreviewUrl("http://8.8.8.8/x"));
+  EXPECT_TRUE(utils::isValidPreviewUrl("https://127.0.0.1:8080/", true));
+  EXPECT_EQ(utils::resolveUrl("../y.png", "https://h.example/a/b"), "https://h.example/y.png");
+  EXPECT_EQ(utils::resolveUrl("./c/../d/", "https://h.example/a/b"), "https://h.example/a/d/");
+  EXPECT_EQ(utils::resolveUrl("https://x.example", "https://h.example/a"), "https://x.example");
+  EXPECT_EQ(utils::resolveUrl("?q=1", "https://h.example/a/b?x"), "https://h.example/a/b?q=1");
+}

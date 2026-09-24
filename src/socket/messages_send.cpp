@@ -8,6 +8,7 @@
 #include "json.h"
 #include "logger.h"
 #include "utils/generics.h"
+#include "utils/link_preview.h"
 #include "utils/http.h"
 #include "utils/tc_token.h"
 
@@ -678,6 +679,17 @@ WAMessage MessagesSendSocket::sendMessage(const std::string& jid, const utils::A
       return waUploadToServer(data, type, sha);
     };
   if (gen.messageId.empty()) gen.messageId = utils::generateMessageIDV2(me->id);
+  if (!gen.getUrlInfo && config().linkPreviews)
+    gen.getUrlInfo = [this](const std::string& url) {
+      utils::UrlInfoOptions o;
+      o.thumbnailWidth = config().linkPreviewImageThumbnailWidth;
+      o.tlsCaFile = config().tlsCaFile;
+      if (config().generateHighQualityLinkPreview)
+        o.uploadImage = [this](const Bytes& data, const utils::MediaType& type, const std::string& sha) {
+          return waUploadToServer(data, type, sha);
+        };
+      return utils::getUrlInfo(url, o);
+    };
   WAMessage fullMsg = utils::generateWAMessage(jid, content, gen);
 
   MessageRelayOptions relay;

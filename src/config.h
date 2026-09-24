@@ -96,6 +96,11 @@ struct Config {
   // Scheme of media URLs built from hosts/direct paths. Only the offline
   // tests (plain-HTTP fake media server) change it.
   std::string mediaUrlScheme = "https";
+  // Link previews for outgoing texts with a URL (getUrlInfo). Off by default:
+  // Baileys only builds them when the optional link-preview-js is installed.
+  bool linkPreviews = false;
+  bool generateHighQualityLinkPreview = false;  // also upload the full image
+  int linkPreviewImageThumbnailWidth = 192;
   // Group metadata cache for sends (avoids a w:g2 query per group message).
   std::function<std::optional<GroupMetadata>(const std::string& jid)> cachedGroupMetadata;
 };
