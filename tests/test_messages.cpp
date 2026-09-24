@@ -967,3 +967,21 @@ TEST(EventBuffer, ConditionalChatUpdatesWaitForTheirChat) {
   EXPECT_EQ(sets[0].chats[0].muteendtime(), 123u);  // absorbed into the history chat
   EXPECT_TRUE(updates.empty());
 }
+
+#include "logger.h"
+
+TEST(Logger, CustomSink) {
+  std::vector<std::pair<log::Level, std::string>> got;
+  const log::Level before = log::level();
+  log::setLevel(log::Level::Info);
+  log::setSink([&](log::Level l, const std::string& m) { got.emplace_back(l, m); });
+  log::debug("hidden");
+  log::info("shown");
+  log::error("bad");
+  log::setSink(nullptr);
+  log::setLevel(before);
+  ASSERT_EQ(got.size(), 2u);
+  EXPECT_EQ(got[0].first, log::Level::Info);
+  EXPECT_EQ(got[0].second, "shown");
+  EXPECT_EQ(got[1].first, log::Level::Error);
+}

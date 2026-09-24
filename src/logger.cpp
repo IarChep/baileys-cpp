@@ -18,7 +18,13 @@ Level fromEnv() {
 }
 std::atomic<int> gLevel{static_cast<int>(fromEnv())};
 std::mutex gMtx;
+Sink gSink;  // guarded by gMtx
 }  // namespace
+
+void setSink(Sink sink) {
+  std::lock_guard<std::mutex> lk(gMtx);
+  gSink = std::move(sink);
+}
 
 void setLevel(Level l) { gLevel = static_cast<int>(l); }
 Level level() { return static_cast<Level>(gLevel.load()); }
@@ -27,6 +33,10 @@ bool enabled(Level l) { return static_cast<int>(l) >= gLevel.load() && l != Leve
 void write(Level l, const std::string& msg) {
   static const char* tags[] = {"TRACE", "DEBUG", "INFO", "WARN", "ERROR", ""};
   std::lock_guard<std::mutex> lk(gMtx);
+  if (gSink) {
+    gSink(l, msg);
+    return;
+  }
   std::fprintf(stderr, "baileys-cpp %s: %s\n", tags[static_cast<int>(l)], msg.c_str());
 }
 

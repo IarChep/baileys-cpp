@@ -1,8 +1,10 @@
 #pragma once
+#include <functional>
 #include <string>
 
-// Minimal leveled logger (Baileys' pino `logger`). Messages go to stderr; the
-// level comes from setLogLevel() or the WA_LOG_LEVEL environment variable
+// Minimal leveled logger (Baileys' pino `logger`). Messages go to stderr, or
+// to the sink set with setSink (Baileys' custom `logger` option); the level
+// comes from setLevel() or the WA_LOG_LEVEL environment variable
 // (trace|debug|info|warn|error|silent, default "warn").
 namespace wa::log {
 
@@ -12,6 +14,10 @@ void setLevel(Level level);
 Level level();
 bool enabled(Level level);
 void write(Level level, const std::string& msg);
+// Receives every enabled message instead of stderr (from any thread; calls
+// are serialized). An empty function restores stderr.
+using Sink = std::function<void(Level level, const std::string& msg)>;
+void setSink(Sink sink);
 
 inline void trace(const std::string& m) { if (enabled(Level::Trace)) write(Level::Trace, m); }
 inline void debug(const std::string& m) { if (enabled(Level::Debug)) write(Level::Debug, m); }

@@ -37,7 +37,7 @@ int64_t unixMs() {
 }
 
 void logError(const char* what, const std::exception& e) {
-  std::fprintf(stderr, "baileys-cpp: %s: %s\n", what, e.what());
+  log::error(std::string(what) + ": " + e.what());
 }
 }  // namespace
 
