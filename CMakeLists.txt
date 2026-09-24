@@ -4,51 +4,22 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)  # for editor/clangd IntelliSense
 
-include(FetchContent)
+# Tests default ON only when this is the top-level project (not a subdirectory).
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+  set(_baileys_top ON)
+else()
+  set(_baileys_top OFF)
+endif()
+option(BAILEYS_BUILD_TESTS "Build the unit/integration tests" ${_baileys_top})
+
 find_package(Protobuf REQUIRED)
 find_package(ZLIB REQUIRED)  # WABinary: compressed stanzas
 # protobuf >= 22 needs abseil symbols at link time; older system protobuf
 # (e.g. Ubuntu 24.04's 3.21) has no abseil dependency.
 find_package(absl QUIET)
 
-# mbedTLS (3.6 LTS) is the only crypto/TLS library: AES, SHA, HMAC, HKDF, RNG
-# for our code and TLS for IXWebSocket. It is small enough for mobile targets.
-FetchContent_Declare(mbedtls GIT_REPOSITORY https://github.com/Mbed-TLS/mbedtls
-  GIT_TAG v3.6.7 GIT_SHALLOW TRUE)
-set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)    # mbedtls: no self-tests
-set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)   # mbedtls: no sample programs
-set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
-FetchContent_MakeAvailable(mbedtls)
-
-# yyjson (C99, MIT): creds.json and the Signal session / sender-key records.
-FetchContent_Declare(yyjson GIT_REPOSITORY https://github.com/ibireme/yyjson
-  GIT_TAG 0.13.0 GIT_SHALLOW TRUE)
-set(YYJSON_INSTALL OFF CACHE BOOL "" FORCE)
-FetchContent_Declare(ixwebsocket GIT_REPOSITORY https://github.com/machinezone/IXWebSocket GIT_TAG v11.4.5)
-FetchContent_Declare(googletest GIT_REPOSITORY https://github.com/google/googletest
-  GIT_TAG v1.15.2 GIT_SHALLOW TRUE)
-# IXWebSocket TLS through the mbedTLS targets above. Its FindMbedTLS only
-# searches the system, so hand it the in-tree targets (MBEDTLS_FOUND skips it).
-set(USE_TLS ON CACHE BOOL "" FORCE)
-set(USE_MBED_TLS ON CACHE BOOL "" FORCE)
-set(IXWEBSOCKET_INSTALL OFF CACHE BOOL "" FORCE)  # we only link it in-tree
-set(MBEDTLS_FOUND TRUE)
-set(MBEDTLS_INCLUDE_DIRS ${mbedtls_SOURCE_DIR}/include)
-set(MBEDTLS_LIBRARIES mbedtls mbedx509 mbedcrypto)
-FetchContent_MakeAvailable(yyjson ixwebsocket googletest)
-target_compile_definitions(ixwebsocket PRIVATE IXWEBSOCKET_USE_MBED_TLS_MIN_VERSION_3)
-
-# Monocypher (CC0/BSD-2, vendored): Curve25519 field/group arithmetic under
-# our X25519 + XEdDSA implementation (src/crypto/curve.cpp).
-add_library(monocypher STATIC third_party/monocypher/monocypher.c)
-target_include_directories(monocypher PUBLIC third_party/monocypher)
-set_target_properties(monocypher PROPERTIES POSITION_INDEPENDENT_CODE ON)
-
-# qrcodegen (single-file, Nayuki, MIT) — vendored under third_party/qrcodegen
-add_library(qrcodegen third_party/qrcodegen/qrcodegen.cpp)
-target_include_directories(qrcodegen PUBLIC third_party/qrcodegen)
-
-enable_testing()
+# mbedtls, IXWebSocket, yyjson, monocypher, qrcodegen, googletest (submodules)
+add_subdirectory(third_party)
 
 add_library(wa_common src/common.cpp src/json.cpp src/crypto/cipher.cpp src/crypto/curve.cpp)
 target_include_directories(wa_common PUBLIC src)
@@ -106,56 +77,7 @@ target_link_libraries(wa_socket PUBLIC wa_common wa_binary wa_noise wa_validate
 add_executable(baileys_cpp src/main.cpp)
 target_link_libraries(baileys_cpp PRIVATE wa_socket qrcodegen)
 
-# smoke test target (expanded in later tasks)
-add_executable(test_curve tests/test_curve.cpp)
-target_link_libraries(test_curve PRIVATE wa_common GTest::gtest_main)
-add_test(NAME curve COMMAND test_curve)
-
-add_executable(test_proto tests/test_proto.cpp)
-target_link_libraries(test_proto PRIVATE wa_proto GTest::gtest_main)
-add_test(NAME proto COMMAND test_proto)
-
-add_executable(test_cipher tests/test_cipher.cpp)
-target_link_libraries(test_cipher PRIVATE wa_common GTest::gtest_main)
-add_test(NAME cipher COMMAND test_cipher)
-
-add_executable(test_jid tests/test_jid.cpp)
-target_link_libraries(test_jid PRIVATE wa_binary GTest::gtest_main)
-add_test(NAME jid COMMAND test_jid)
-
-add_executable(test_binary tests/test_binary.cpp)
-target_link_libraries(test_binary PRIVATE wa_binary GTest::gtest_main)
-add_test(NAME binary COMMAND test_binary)
-
-add_executable(test_noise tests/test_noise.cpp)
-target_link_libraries(test_noise PRIVATE wa_noise GTest::gtest_main)
-add_test(NAME noise COMMAND test_noise)
-
-add_executable(test_creds tests/test_creds.cpp)
-target_link_libraries(test_creds PRIVATE wa_auth GTest::gtest_main)
-add_test(NAME creds COMMAND test_creds)
-
-add_executable(test_validate_connection tests/test_validate_connection.cpp)
-target_link_libraries(test_validate_connection PRIVATE wa_validate GTest::gtest_main)
-add_test(NAME validate COMMAND test_validate_connection)
-
-# Offline end-to-end: fake WA server (server-side Noise XX + test cert root)
-# drives connect -> QR -> pair-success -> 515 -> relogin -> success.
-add_executable(test_e2e tests/test_e2e.cpp)
-target_link_libraries(test_e2e PRIVATE wa_socket GTest::gtest_main)
-add_test(NAME e2e COMMAND test_e2e)
-set_tests_properties(e2e PROPERTIES TIMEOUT 120)
-
-# Signal port: byte-exact vectors from libsignal-node / Baileys (tests/interop)
-# plus C++<->C++ sessions and groups.
-add_executable(test_signal tests/test_signal.cpp)
-target_link_libraries(test_signal PRIVATE wa_signal GTest::gtest_main)
-target_compile_definitions(test_signal PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/interop")
-add_test(NAME signal COMMAND test_signal)
-
-# Live interop against the JS reference stack (skips without node + npm ci).
-add_executable(test_signal_interop tests/test_signal_interop.cpp)
-target_link_libraries(test_signal_interop PRIVATE wa_signal GTest::gtest_main)
-target_compile_definitions(test_signal_interop PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/interop")
-add_test(NAME signal_interop COMMAND test_signal_interop)
-set_tests_properties(signal_interop PROPERTIES TIMEOUT 120)
+if(BAILEYS_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()

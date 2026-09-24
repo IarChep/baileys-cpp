@@ -1,0 +1,66 @@
+# Third-party dependencies. Every one is a git submodule pinned in .gitmodules:
+#   git submodule update --init --recursive --depth 1
+#
+#   mbedtls      Mbed-TLS/mbedtls 3.6.7 (LTS)   crypto primitives, CSPRNG, TLS
+#   IXWebSocket  machinezone/IXWebSocket 11.4.5 WebSocket client (TLS via mbedtls)
+#   yyjson       ibireme/yyjson 0.13.0          JSON (creds.json, Signal records)
+#   monocypher   LoupVaillant/Monocypher 4.0.3  Curve25519 arithmetic (X25519/XEdDSA)
+#   qrcodegen    nayuki/QR-Code-generator       terminal QR rendering
+#   googletest   google/googletest 1.15.2       tests only (BAILEYS_BUILD_TESTS)
+#
+# Protobuf and zlib come from the system (see the top-level CMakeLists.txt).
+
+# One file that must exist in each checked-out submodule.
+set(_markers
+  mbedtls/CMakeLists.txt
+  mbedtls/framework/CMakeLists.txt   # nested submodule, hence --recursive
+  IXWebSocket/CMakeLists.txt
+  yyjson/CMakeLists.txt
+  monocypher/src/monocypher.c
+  qrcodegen/cpp/qrcodegen.cpp)
+if(BAILEYS_BUILD_TESTS)
+  list(APPEND _markers googletest/CMakeLists.txt)
+endif()
+foreach(_marker IN LISTS _markers)
+  if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_marker}")
+    message(FATAL_ERROR "third_party/${_marker} is missing. Fetch the submodules with:\n"
+                        "  git submodule update --init --recursive --depth 1")
+  endif()
+endforeach()
+
+# --- mbedTLS: library only, no self-tests/programs/install.
+set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
+set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
+add_subdirectory(mbedtls EXCLUDE_FROM_ALL)
+
+# --- IXWebSocket with TLS through the in-tree mbedTLS targets. Its
+# FindMbedTLS only searches the system; MBEDTLS_FOUND makes it use these.
+set(USE_TLS ON CACHE BOOL "" FORCE)
+set(USE_MBED_TLS ON CACHE BOOL "" FORCE)
+set(IXWEBSOCKET_INSTALL OFF CACHE BOOL "" FORCE)
+set(MBEDTLS_FOUND TRUE)
+set(MBEDTLS_INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/mbedtls/include)
+set(MBEDTLS_LIBRARIES mbedtls mbedx509 mbedcrypto)
+add_subdirectory(IXWebSocket EXCLUDE_FROM_ALL)
+target_compile_definitions(ixwebsocket PRIVATE IXWEBSOCKET_USE_MBED_TLS_MIN_VERSION_3)
+
+# --- yyjson
+set(YYJSON_INSTALL OFF CACHE BOOL "" FORCE)
+add_subdirectory(yyjson EXCLUDE_FROM_ALL)
+
+# --- Monocypher (no CMake of its own): the core file only.
+add_library(monocypher STATIC monocypher/src/monocypher.c)
+target_include_directories(monocypher PUBLIC monocypher/src)
+set_target_properties(monocypher PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# --- qrcodegen (no CMake of its own): the C++ edition.
+add_library(qrcodegen STATIC qrcodegen/cpp/qrcodegen.cpp)
+target_include_directories(qrcodegen PUBLIC qrcodegen/cpp)
+
+# --- googletest
+if(BAILEYS_BUILD_TESTS)
+  set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+  set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
+  add_subdirectory(googletest EXCLUDE_FROM_ALL)
+endif()

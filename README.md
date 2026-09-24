@@ -17,16 +17,21 @@ the next milestone.
 
 ## Dependencies
 
-No Rust and no OpenSSL. The stack is chosen to stay small for mobile builds:
+No Rust and no OpenSSL. The stack is chosen to stay small for mobile builds.
+Third-party code lives in `third_party/` as **git submodules**, pinned in
+[`.gitmodules`](.gitmodules) and wired up by
+[`third_party/CMakeLists.txt`](third_party/CMakeLists.txt):
 
-| Library | Used for | How it is pulled in |
-|---|---|---|
-| [mbedTLS](https://github.com/Mbed-TLS/mbedtls) 3.6 LTS | AES-GCM/CBC, SHA-256/512, HMAC, HKDF, MD5, CSPRNG, and TLS for the WebSocket | FetchContent (git) |
-| [Monocypher](https://monocypher.org) 4.0.3 | Curve25519 field/group arithmetic under our X25519 + XEdDSA | vendored, `third_party/monocypher` (CC0/BSD-2) |
-| [yyjson](https://github.com/ibireme/yyjson) 0.13 | `creds.json`, Signal session and sender-key records | FetchContent (git) |
-| [IXWebSocket](https://github.com/machinezone/IXWebSocket) 11.4.5 | WebSocket client (TLS via mbedTLS) | FetchContent (git) |
-| Protobuf, zlib | WAProto, compressed stanzas | system packages |
-| qrcodegen | terminal QR | vendored |
+| Submodule | Version | Used for | License |
+|---|---|---|---|
+| `third_party/mbedtls` ([Mbed-TLS/mbedtls](https://github.com/Mbed-TLS/mbedtls)) | 3.6.7 LTS | AES-GCM/CBC, SHA-256/512, HMAC, HKDF, MD5, CSPRNG, and TLS for the WebSocket | Apache-2.0 / GPL-2.0+ |
+| `third_party/IXWebSocket` ([machinezone/IXWebSocket](https://github.com/machinezone/IXWebSocket)) | v11.4.5 | WebSocket client (TLS via mbedTLS) | BSD-3-Clause |
+| `third_party/yyjson` ([ibireme/yyjson](https://github.com/ibireme/yyjson)) | 0.13.0 | `creds.json`, Signal session and sender-key records | MIT |
+| `third_party/monocypher` ([LoupVaillant/Monocypher](https://github.com/LoupVaillant/Monocypher)) | 4.0.3 | Curve25519 field/group arithmetic under our X25519 + XEdDSA | CC0 / BSD-2-Clause |
+| `third_party/qrcodegen` ([nayuki/QR-Code-generator](https://github.com/nayuki/QR-Code-generator)) | master `3c6d0b3` | terminal QR | MIT |
+| `third_party/googletest` ([google/googletest](https://github.com/google/googletest)) | v1.15.2 | tests only | BSD-3-Clause |
+
+Protobuf (WAProto) and zlib (compressed stanzas) come from the system.
 
 ## Building
 
@@ -35,13 +40,19 @@ Prerequisites: CMake ≥ 3.20, a C++20 compiler (GCC 13 / Clang 17+), Ninja
 automatically when your protobuf version needs it.
 
 ```bash
+git clone https://github.com/IarChep/BaileysCPP && cd BaileysCPP
+# --recursive: mbedtls has a nested submodule; --depth 1: ~16 MB instead of ~250 MB
+git submodule update --init --recursive --depth 1
+
 cmake -S . -B build -G Ninja
 cmake --build build
 ctest --test-dir build
 ```
 
-If you are offline, pass pre-cloned sources with
-`-DFETCHCONTENT_SOURCE_DIR_{MBEDTLS,YYJSON,IXWEBSOCKET,GOOGLETEST}=<path>`.
+Tests build by default when baileys-cpp is the top-level project. Pass
+`-DBAILEYS_BUILD_TESTS=OFF` to skip them (googletest is then not needed). To
+bump a dependency, check out the new tag inside its submodule, then commit the
+submodule pointer and update the version in `.gitmodules` and the table above.
 
 **TLS trust anchors.** IXWebSocket's mbedTLS backend cannot read the OS trust
 store on Linux or Android. `Config::tlsCaFile` takes a PEM file path or PEM
