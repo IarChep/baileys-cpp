@@ -1,24 +1,48 @@
 cmake_minimum_required(VERSION 3.20)
-project(baileys_cpp LANGUAGES CXX)
+project(baileys_cpp LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)  # for editor/clangd IntelliSense
 
 include(FetchContent)
-find_package(OpenSSL REQUIRED)
 find_package(Protobuf REQUIRED)
 find_package(ZLIB REQUIRED)  # WABinary: compressed stanzas
 # protobuf >= 22 needs abseil symbols at link time; older system protobuf
 # (e.g. Ubuntu 24.04's 3.21) has no abseil dependency.
 find_package(absl QUIET)
 
-FetchContent_Declare(json URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)
-FetchContent_Declare(ixwebsocket GIT_REPOSITORY https://github.com/machinezone/IXWebSocket GIT_TAG v11.4.5)
-FetchContent_Declare(googletest URL https://github.com/google/googletest/archive/refs/tags/v1.15.2.tar.gz)
-set(USE_TLS ON CACHE BOOL "" FORCE)  # IXWebSocket TLS via OpenSSL
-FetchContent_MakeAvailable(json ixwebsocket googletest)
+# mbedTLS (3.6 LTS) is the only crypto/TLS library: AES, SHA, HMAC, HKDF, RNG
+# for our code and TLS for IXWebSocket. It is small enough for mobile targets.
+FetchContent_Declare(mbedtls GIT_REPOSITORY https://github.com/Mbed-TLS/mbedtls
+  GIT_TAG v3.6.7 GIT_SHALLOW TRUE)
+set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)    # mbedtls: no self-tests
+set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)   # mbedtls: no sample programs
+set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
+FetchContent_MakeAvailable(mbedtls)
 
-include(cmake/BuildLibsignal.cmake)
+# yyjson (C99, MIT): creds.json and the Signal session / sender-key records.
+FetchContent_Declare(yyjson GIT_REPOSITORY https://github.com/ibireme/yyjson
+  GIT_TAG 0.13.0 GIT_SHALLOW TRUE)
+set(YYJSON_INSTALL OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(ixwebsocket GIT_REPOSITORY https://github.com/machinezone/IXWebSocket GIT_TAG v11.4.5)
+FetchContent_Declare(googletest GIT_REPOSITORY https://github.com/google/googletest
+  GIT_TAG v1.15.2 GIT_SHALLOW TRUE)
+# IXWebSocket TLS through the mbedTLS targets above. Its FindMbedTLS only
+# searches the system, so hand it the in-tree targets (MBEDTLS_FOUND skips it).
+set(USE_TLS ON CACHE BOOL "" FORCE)
+set(USE_MBED_TLS ON CACHE BOOL "" FORCE)
+set(IXWEBSOCKET_INSTALL OFF CACHE BOOL "" FORCE)  # we only link it in-tree
+set(MBEDTLS_FOUND TRUE)
+set(MBEDTLS_INCLUDE_DIRS ${mbedtls_SOURCE_DIR}/include)
+set(MBEDTLS_LIBRARIES mbedtls mbedx509 mbedcrypto)
+FetchContent_MakeAvailable(yyjson ixwebsocket googletest)
+target_compile_definitions(ixwebsocket PRIVATE IXWEBSOCKET_USE_MBED_TLS_MIN_VERSION_3)
+
+# Monocypher (CC0/BSD-2, vendored): Curve25519 field/group arithmetic under
+# our X25519 + XEdDSA implementation (src/crypto/curve.cpp).
+add_library(monocypher STATIC third_party/monocypher/monocypher.c)
+target_include_directories(monocypher PUBLIC third_party/monocypher)
+set_target_properties(monocypher PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # qrcodegen (single-file, Nayuki, MIT) — vendored under third_party/qrcodegen
 add_library(qrcodegen third_party/qrcodegen/qrcodegen.cpp)
@@ -26,9 +50,9 @@ target_include_directories(qrcodegen PUBLIC third_party/qrcodegen)
 
 enable_testing()
 
-add_library(wa_common src/common.cpp src/crypto/cipher.cpp src/crypto/curve.cpp)
+add_library(wa_common src/common.cpp src/json.cpp src/crypto/cipher.cpp src/crypto/curve.cpp)
 target_include_directories(wa_common PUBLIC src)
-target_link_libraries(wa_common PUBLIC OpenSSL::Crypto libsignal::ffi)
+target_link_libraries(wa_common PUBLIC mbedcrypto monocypher yyjson)
 
 # WABinary data layer: BinaryNode, token dictionaries, JID helpers
 add_library(wa_binary src/binary/constants.cpp src/binary/jid.cpp
@@ -57,7 +81,7 @@ target_link_libraries(wa_noise PUBLIC wa_common wa_proto)
 # Auth credentials: init + JSON persistence
 add_library(wa_auth src/auth/creds_init.cpp src/auth/creds_store.cpp)
 target_include_directories(wa_auth PUBLIC src)
-target_link_libraries(wa_auth PUBLIC wa_common nlohmann_json::nlohmann_json)
+target_link_libraries(wa_auth PUBLIC wa_common)
 
 # Auth registration/login/QR/pairing
 add_library(wa_validate src/auth/validate_connection.cpp)
@@ -113,3 +137,4 @@ add_executable(test_e2e tests/test_e2e.cpp)
 target_link_libraries(test_e2e PRIVATE wa_socket GTest::gtest_main)
 add_test(NAME e2e COMMAND test_e2e)
 set_tests_properties(e2e PROPERTIES TIMEOUT 120)
+

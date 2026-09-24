@@ -20,6 +20,10 @@ struct Config {
   std::string countryCode = "US";
 
   std::string waWebSocketUrl = "wss://web.whatsapp.com/ws/chat";
+  // TLS trust anchors: PEM file path or PEM text; empty = probe the usual Linux
+  // bundle paths; "NONE" = skip TLS verification (the Noise layer still pins
+  // WhatsApp's certificate chain). Mobile apps should pass their own bundle.
+  std::string tlsCaFile;
   int connectTimeoutMs = 20'000;     // Noise handshake must finish within this
   int keepAliveIntervalMs = 30'000;  // ping cadence + dead-connection detection
   int qrTimeoutMs = 0;               // 0 = Baileys default: 60s first QR, 20s after

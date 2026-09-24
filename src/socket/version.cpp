@@ -18,8 +18,12 @@ std::optional<std::array<int, 3>> parseWaWebVersion(const std::string& swJs) {
   }
 }
 
-std::optional<std::array<int, 3>> fetchLatestWaWebVersion(int timeoutSecs) {
+std::optional<std::array<int, 3>> fetchLatestWaWebVersion(const std::string& caFile,
+                                                          int timeoutSecs) {
   ix::HttpClient client;
+  ix::SocketTLSOptions tls;
+  tls.caFile = caFile;
+  client.setTLSOptions(tls);
   ix::HttpRequestArgsPtr args = client.createRequest();
   // generics.ts: minimal headers that get past WA's anti-bot check.
   args->extraHeaders["sec-fetch-site"] = "none";

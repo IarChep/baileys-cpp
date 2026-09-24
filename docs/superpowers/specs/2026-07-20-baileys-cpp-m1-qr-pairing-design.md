@@ -4,6 +4,12 @@
 **Status:** Approved design, ready for implementation plan
 **Target platform:** Modern Linux desktop (x86_64), C++20
 
+> **Update (2026-09):** the dependency stack in §2 has been replaced. Rust
+> `libsignal` and OpenSSL are gone: crypto and TLS use mbedTLS 3.6, Curve25519
+> is our own X25519/XEdDSA code over Monocypher's arithmetic, JSON uses yyjson,
+> and the Signal protocol is a C++ port of libsignal-node (`src/signal/`). See
+> README.md.
+
 ## 1. Goal & scope
 
 Port the base connection/login flow of [Baileys](https://github.com/whiskeysockets/Baileys)

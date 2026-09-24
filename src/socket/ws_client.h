@@ -18,9 +18,16 @@ namespace wa::socket {
 // THREADING: onOpen/onBytes/onClose are invoked on IXWebSocket's internal
 // thread, not the caller's. Consumers must synchronize before touching any
 // shared state (e.g. the Noise handler / socket state) from these callbacks.
+// CA bundle for TLS peer verification. IXWebSocket's mbedTLS backend cannot
+// read the OS trust store on Linux/Android, so it needs a PEM file (or PEM text).
+// `configured` wins when non-empty ("NONE" disables verification); otherwise
+// the usual Linux/BSD bundle paths are probed. Throws if nothing is found.
+std::string resolveTlsCaFile(const std::string& configured);
+
 class WsClient {
  public:
-  explicit WsClient(std::string url);
+  // caFile: result of resolveTlsCaFile(); ignored for ws:// URLs.
+  explicit WsClient(std::string url, std::string caFile = "");
   ~WsClient();
 
   void connect();

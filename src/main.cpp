@@ -10,6 +10,7 @@
 #include "config.h"
 #include "socket/socket.h"
 #include "socket/version.h"
+#include "socket/ws_client.h"
 #include "qrcodegen.hpp"
 
 namespace {
@@ -55,7 +56,13 @@ int main(int argc, char** argv) {
   }
 
   // WA rejects stale client versions (failure 405): use the live one if we can.
-  if (auto v = wa::socket::fetchLatestWaWebVersion()) {
+  try {
+    cfg.tlsCaFile = wa::socket::resolveTlsCaFile(cfg.tlsCaFile);
+  } catch (const std::exception& e) {
+    std::cerr << e.what() << "\n";
+    return 1;
+  }
+  if (auto v = wa::socket::fetchLatestWaWebVersion(cfg.tlsCaFile)) {
     cfg.version = *v;
     std::cout << "using WA v" << (*v)[0] << "." << (*v)[1] << "." << (*v)[2] << " (latest)\n";
   } else {

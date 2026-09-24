@@ -78,7 +78,9 @@ WASocket::WASocket(auth::AuthCreds creds, std::string credsPath, auth::Config cf
   // routingInfo travels in the Noise intro header only. Baileys' `?ED=` query
   // branch compares url.protocol to 'wss' (Node reports 'wss:'), so it never
   // fires in practice; we match the behaviour that is known to work.
-  ws_ = std::make_unique<WsClient>(cfg_.waWebSocketUrl);
+  const bool tls = cfg_.waWebSocketUrl.rfind("wss://", 0) == 0;
+  ws_ = std::make_unique<WsClient>(cfg_.waWebSocketUrl,
+                                   tls ? resolveTlsCaFile(cfg_.tlsCaFile) : "");
 
   // Callbacks run on IX's thread; an escaping exception would abort the process,
   // so each catches and ends the connection cleanly instead.

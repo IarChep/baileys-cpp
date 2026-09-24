@@ -1,148 +1,179 @@
 #include "crypto/cipher.h"
 
-#include <openssl/evp.h>
-#include <openssl/hmac.h>
-#include <openssl/kdf.h>
-#include <openssl/rand.h>
+#include <mbedtls/cipher.h>
+#include <mbedtls/ctr_drbg.h>
+#include <mbedtls/entropy.h>
+#include <mbedtls/gcm.h>
+#include <mbedtls/hkdf.h>
+#include <mbedtls/md.h>
 
+#include <cstdio>
+#include <mutex>
 #include <stdexcept>
+#include <string>
 
 namespace wa::crypto {
 namespace {
-constexpr int kGcmTagLen = 16;
+constexpr size_t kGcmTagLen = 16;
 
-[[noreturn]] void fail(const char* what) { throw std::runtime_error(what); }
+[[noreturn]] void fail(const std::string& what, int rc = 0) {
+  if (rc == 0) throw std::runtime_error(what);
+  char code[16];
+  std::snprintf(code, sizeof(code), "%04x", static_cast<unsigned>(-rc));
+  throw std::runtime_error(what + " (mbedtls -0x" + code + ")");
+}
+
+// One process-wide DRBG seeded from the OS entropy source. mbedTLS contexts
+// are not thread-safe by themselves (MBEDTLS_THREADING_C is off by default),
+// so every call is serialized.
+class Rng {
+ public:
+  Rng() {
+    mbedtls_entropy_init(&entropy_);
+    mbedtls_ctr_drbg_init(&drbg_);
+    static const char pers[] = "baileys-cpp";
+    int rc = mbedtls_ctr_drbg_seed(&drbg_, mbedtls_entropy_func, &entropy_,
+                                   reinterpret_cast<const unsigned char*>(pers), sizeof(pers) - 1);
+    if (rc != 0) fail("CTR-DRBG seed failed", rc);
+  }
+  ~Rng() {
+    mbedtls_ctr_drbg_free(&drbg_);
+    mbedtls_entropy_free(&entropy_);
+  }
+  void fill(uint8_t* out, size_t n) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    while (n > 0) {
+      size_t chunk = n < MBEDTLS_CTR_DRBG_MAX_REQUEST ? n : MBEDTLS_CTR_DRBG_MAX_REQUEST;
+      int rc = mbedtls_ctr_drbg_random(&drbg_, out, chunk);
+      if (rc != 0) fail("CTR-DRBG random failed", rc);
+      out += chunk;
+      n -= chunk;
+    }
+  }
+
+ private:
+  std::mutex mtx_;
+  mbedtls_entropy_context entropy_;
+  mbedtls_ctr_drbg_context drbg_;
+};
+
+Rng& rng() {
+  static Rng r;
+  return r;
+}
+
+const mbedtls_md_info_t* md(mbedtls_md_type_t t) {
+  const mbedtls_md_info_t* info = mbedtls_md_info_from_type(t);
+  if (!info) fail("digest not available in this mbedTLS build");
+  return info;
+}
+
+Bytes digest(mbedtls_md_type_t t, const Bytes& data) {
+  const mbedtls_md_info_t* info = md(t);
+  Bytes out(mbedtls_md_get_size(info));
+  int rc = mbedtls_md(info, data.data(), data.size(), out.data());
+  if (rc != 0) fail("digest failed", rc);
+  return out;
+}
+
+void checkKey(const Bytes& key) {
+  if (key.size() != 32) fail("AES-256 key must be 32 bytes");
+}
+
+// AES-256-CBC through the generic cipher layer (it implements PKCS#7).
+Bytes aesCbc(const Bytes& in, const Bytes& key, const Bytes& iv, mbedtls_operation_t op) {
+  checkKey(key);
+  if (iv.size() != 16) fail("AES-CBC IV must be 16 bytes");
+  mbedtls_cipher_context_t ctx;
+  mbedtls_cipher_init(&ctx);
+  Bytes out(in.size() + 16);
+  size_t olen = 0;
+  int rc = mbedtls_cipher_setup(&ctx, mbedtls_cipher_info_from_type(MBEDTLS_CIPHER_AES_256_CBC));
+  if (rc == 0) rc = mbedtls_cipher_setkey(&ctx, key.data(), 256, op);
+  if (rc == 0) rc = mbedtls_cipher_set_padding_mode(&ctx, MBEDTLS_PADDING_PKCS7);
+  if (rc == 0)
+    rc = mbedtls_cipher_crypt(&ctx, iv.data(), iv.size(), in.data(), in.size(), out.data(), &olen);
+  mbedtls_cipher_free(&ctx);
+  if (rc != 0) fail(op == MBEDTLS_ENCRYPT ? "AES-CBC encrypt failed" : "AES-CBC decrypt failed", rc);
+  out.resize(olen);
+  return out;
+}
+
 }  // namespace
 
 Bytes randomBytes(size_t n) {
   Bytes out(n);
-  if (RAND_bytes(out.data(), static_cast<int>(n)) != 1) fail("RAND_bytes failed");
+  if (n) rng().fill(out.data(), n);
   return out;
 }
 
-static Bytes digest(const EVP_MD* md, const Bytes& data) {
-  Bytes out(EVP_MD_get_size(md));
-  unsigned int len = 0;
-  if (EVP_Digest(data.data(), data.size(), out.data(), &len, md, nullptr) != 1)
-    fail("EVP_Digest failed");
-  out.resize(len);
-  return out;
-}
-
-Bytes sha256(const Bytes& data) { return digest(EVP_sha256(), data); }
-Bytes md5(const Bytes& data) { return digest(EVP_md5(), data); }
+Bytes sha256(const Bytes& data) { return digest(MBEDTLS_MD_SHA256, data); }
+Bytes sha512(const Bytes& data) { return digest(MBEDTLS_MD_SHA512, data); }
+Bytes md5(const Bytes& data) { return digest(MBEDTLS_MD_MD5, data); }
 
 Bytes hmacSha256(const Bytes& key, const Bytes& data) {
-  Bytes out(EVP_MD_get_size(EVP_sha256()));
-  unsigned int len = 0;
-  if (!HMAC(EVP_sha256(), key.data(), static_cast<int>(key.size()), data.data(),
-            data.size(), out.data(), &len))
-    fail("HMAC failed");
-  out.resize(len);
+  Bytes out(32);
+  int rc = mbedtls_md_hmac(md(MBEDTLS_MD_SHA256), key.data(), key.size(), data.data(),
+                           data.size(), out.data());
+  if (rc != 0) fail("HMAC-SHA256 failed", rc);
   return out;
 }
 
 Bytes hkdf(const Bytes& ikm, size_t length, const Bytes& salt, const Bytes& info) {
-  // RFC 5869 permits a zero-length IKM (Baileys' finishInit uses one), but
-  // OpenSSL's set1_hkdf_key rejects a null/zero key. Do extract+expand by hand
-  // in that case: PRK = HMAC(salt, ""), then standard expand.
-  if (ikm.empty()) {
-    Bytes prk = hmacSha256(salt, {});  // salt is the HMAC key; empty IKM message
-    Bytes out;
-    Bytes t;
-    uint8_t counter = 1;
-    while (out.size() < length) {
-      Bytes input = t;
-      input.insert(input.end(), info.begin(), info.end());
-      input.push_back(counter++);
-      t = hmacSha256(prk, input);
-      out.insert(out.end(), t.begin(), t.end());
-    }
-    out.resize(length);
-    return out;
-  }
-  EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_HKDF, nullptr);
-  if (!ctx) fail("HKDF ctx alloc failed");
+  // RFC 5869 allows an empty IKM (Baileys' finishInit uses one); mbedTLS accepts it.
   Bytes out(length);
-  size_t outlen = length;
-  bool ok = EVP_PKEY_derive_init(ctx) == 1 &&
-            EVP_PKEY_CTX_set_hkdf_md(ctx, EVP_sha256()) == 1 &&
-            EVP_PKEY_CTX_set1_hkdf_salt(ctx, salt.data(),
-                                        static_cast<int>(salt.size())) == 1 &&
-            EVP_PKEY_CTX_set1_hkdf_key(ctx, ikm.data(),
-                                       static_cast<int>(ikm.size())) == 1 &&
-            EVP_PKEY_CTX_add1_hkdf_info(ctx, info.data(),
-                                        static_cast<int>(info.size())) == 1 &&
-            EVP_PKEY_derive(ctx, out.data(), &outlen) == 1;
-  EVP_PKEY_CTX_free(ctx);
-  if (!ok || outlen != length) fail("HKDF derive failed");
+  int rc = mbedtls_hkdf(md(MBEDTLS_MD_SHA256), salt.data(), salt.size(), ikm.data(), ikm.size(),
+                        info.data(), info.size(), out.data(), out.size());
+  if (rc != 0) fail("HKDF failed", rc);
   return out;
 }
 
-Bytes aesGcmEncrypt(const Bytes& plaintext, const Bytes& key, const Bytes& iv,
-                    const Bytes& aad) {
-  EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
-  if (!ctx) fail("cipher ctx alloc failed");
+Bytes aesGcmEncrypt(const Bytes& plaintext, const Bytes& key, const Bytes& iv, const Bytes& aad) {
+  checkKey(key);
+  mbedtls_gcm_context ctx;
+  mbedtls_gcm_init(&ctx);
   Bytes out(plaintext.size() + kGcmTagLen);
-  int len = 0, total = 0;
-  bool ok =
-      EVP_EncryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) == 1 &&
-      EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN,
-                          static_cast<int>(iv.size()), nullptr) == 1 &&
-      EVP_EncryptInit_ex(ctx, nullptr, nullptr, key.data(), iv.data()) == 1;
-  if (ok && !aad.empty())
-    ok = EVP_EncryptUpdate(ctx, nullptr, &len, aad.data(),
-                           static_cast<int>(aad.size())) == 1;
-  if (ok) {
-    ok = EVP_EncryptUpdate(ctx, out.data(), &len, plaintext.data(),
-                           static_cast<int>(plaintext.size())) == 1;
-    total = len;
-  }
-  if (ok) {
-    ok = EVP_EncryptFinal_ex(ctx, out.data() + total, &len) == 1;
-    total += len;
-  }
-  if (ok)
-    ok = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_GET_TAG, kGcmTagLen,
-                             out.data() + total) == 1;
-  EVP_CIPHER_CTX_free(ctx);
-  if (!ok) fail("AES-GCM encrypt failed");
-  out.resize(total + kGcmTagLen);
+  int rc = mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES, key.data(), 256);
+  if (rc == 0)
+    rc = mbedtls_gcm_crypt_and_tag(&ctx, MBEDTLS_GCM_ENCRYPT, plaintext.size(), iv.data(),
+                                   iv.size(), aad.data(), aad.size(), plaintext.data(), out.data(),
+                                   kGcmTagLen, out.data() + plaintext.size());
+  mbedtls_gcm_free(&ctx);
+  if (rc != 0) fail("AES-GCM encrypt failed", rc);
   return out;
 }
 
-Bytes aesGcmDecrypt(const Bytes& ciphertext, const Bytes& key, const Bytes& iv,
-                    const Bytes& aad) {
-  if (ciphertext.size() < static_cast<size_t>(kGcmTagLen))
-    fail("ciphertext too short for GCM tag");
+Bytes aesGcmDecrypt(const Bytes& ciphertext, const Bytes& key, const Bytes& iv, const Bytes& aad) {
+  checkKey(key);
+  if (ciphertext.size() < kGcmTagLen) fail("ciphertext too short for GCM tag");
   const size_t ctLen = ciphertext.size() - kGcmTagLen;
-  const uint8_t* tag = ciphertext.data() + ctLen;
-
-  EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
-  if (!ctx) fail("cipher ctx alloc failed");
+  mbedtls_gcm_context ctx;
+  mbedtls_gcm_init(&ctx);
   Bytes out(ctLen);
-  int len = 0, total = 0;
-  bool ok =
-      EVP_DecryptInit_ex(ctx, EVP_aes_256_gcm(), nullptr, nullptr, nullptr) == 1 &&
-      EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_IVLEN,
-                          static_cast<int>(iv.size()), nullptr) == 1 &&
-      EVP_DecryptInit_ex(ctx, nullptr, nullptr, key.data(), iv.data()) == 1;
-  if (ok && !aad.empty())
-    ok = EVP_DecryptUpdate(ctx, nullptr, &len, aad.data(),
-                           static_cast<int>(aad.size())) == 1;
-  if (ok) {
-    ok = EVP_DecryptUpdate(ctx, out.data(), &len, ciphertext.data(),
-                           static_cast<int>(ctLen)) == 1;
-    total = len;
-  }
-  if (ok)
-    ok = EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_GCM_SET_TAG, kGcmTagLen,
-                             const_cast<uint8_t*>(tag)) == 1;
-  if (ok) ok = EVP_DecryptFinal_ex(ctx, out.data() + total, &len) == 1;
-  EVP_CIPHER_CTX_free(ctx);
-  if (!ok) fail("AES-GCM decrypt: authentication tag mismatch");
-  out.resize(total + len);
+  int rc = mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES, key.data(), 256);
+  if (rc == 0)
+    rc = mbedtls_gcm_auth_decrypt(&ctx, ctLen, iv.data(), iv.size(), aad.data(), aad.size(),
+                                  ciphertext.data() + ctLen, kGcmTagLen, ciphertext.data(),
+                                  out.data());
+  mbedtls_gcm_free(&ctx);
+  if (rc == MBEDTLS_ERR_GCM_AUTH_FAILED) fail("AES-GCM decrypt: authentication tag mismatch");
+  if (rc != 0) fail("AES-GCM decrypt failed", rc);
   return out;
+}
+
+Bytes aesCbcEncrypt(const Bytes& plaintext, const Bytes& key, const Bytes& iv) {
+  return aesCbc(plaintext, key, iv, MBEDTLS_ENCRYPT);
+}
+
+Bytes aesCbcDecrypt(const Bytes& ciphertext, const Bytes& key, const Bytes& iv) {
+  return aesCbc(ciphertext, key, iv, MBEDTLS_DECRYPT);
+}
+
+bool constantTimeEqual(const Bytes& a, const Bytes& b) {
+  if (a.size() != b.size()) return false;
+  uint8_t diff = 0;
+  for (size_t i = 0; i < a.size(); ++i) diff |= a[i] ^ b[i];
+  return diff == 0;
 }
 
 }  // namespace wa::crypto

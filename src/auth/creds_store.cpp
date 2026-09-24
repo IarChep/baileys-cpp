@@ -1,4 +1,3 @@
-#include "auth/creds.h"
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -6,56 +5,78 @@
 #include <cerrno>
 #include <cstdio>
 #include <fstream>
-#include <nlohmann/json.hpp>
+#include <sstream>
 
-using json = nlohmann::json;
+#include "auth/creds.h"
+#include "json.h"
 
 namespace wa::auth {
 namespace {
 
-json keyPairJson(const crypto::KeyPair& kp) {
-  return {{"private", base64Encode(kp.priv)}, {"public", base64Encode(kp.pub)}};
+using json::Writer;
+
+yyjson_mut_val* keyPairJson(Writer& w, const crypto::KeyPair& kp) {
+  yyjson_mut_val* o = w.object();
+  w.set(o, "private", w.str(base64Encode(kp.priv)));
+  w.set(o, "public", w.str(base64Encode(kp.pub)));
+  return o;
 }
 
-crypto::KeyPair keyPairFrom(const json& j) {
-  return {base64Decode(j.at("private").get<std::string>()),
-          base64Decode(j.at("public").get<std::string>())};
+crypto::KeyPair keyPairFrom(yyjson_val* j) {
+  return {base64Decode(json::getString(json::require(j, "private"))),
+          base64Decode(json::getString(json::require(j, "public")))};
 }
+
+std::optional<std::string> optString(yyjson_val* obj, const char* key) {
+  yyjson_val* v = json::get(obj, key);
+  if (json::isNullish(v)) return std::nullopt;
+  return json::getString(v);
+}
+
+uint32_t u32(yyjson_val* v) { return static_cast<uint32_t>(json::getInt(v)); }
 
 }  // namespace
 
 void saveCreds(const std::string& path, const AuthCreds& c) {
-  json j;
-  j["noiseKey"] = keyPairJson(c.noiseKey);
-  j["signedIdentityKey"] = keyPairJson(c.signedIdentityKey);
-  j["signedPreKey"] = {{"keyId", c.signedPreKey.keyId},
-                       {"keyPair", keyPairJson(c.signedPreKey.keyPair)},
-                       {"signature", base64Encode(c.signedPreKey.signature)}};
-  j["registrationId"] = c.registrationId;
-  j["advSecretKey"] = c.advSecretKey;
-  j["registered"] = c.registered;
-  j["nextPreKeyId"] = c.nextPreKeyId;
-  j["firstUnuploadedPreKeyId"] = c.firstUnuploadedPreKeyId;
+  Writer w;
+  yyjson_mut_val* j = w.object();
+  w.set(j, "noiseKey", keyPairJson(w, c.noiseKey));
+  w.set(j, "signedIdentityKey", keyPairJson(w, c.signedIdentityKey));
+  yyjson_mut_val* spk = w.object();
+  w.set(spk, "keyId", w.integer(c.signedPreKey.keyId));
+  w.set(spk, "keyPair", keyPairJson(w, c.signedPreKey.keyPair));
+  w.set(spk, "signature", w.str(base64Encode(c.signedPreKey.signature)));
+  w.set(j, "signedPreKey", spk);
+  w.set(j, "registrationId", w.integer(c.registrationId));
+  w.set(j, "advSecretKey", w.str(c.advSecretKey));
+  w.set(j, "registered", w.boolean(c.registered));
+  w.set(j, "nextPreKeyId", w.integer(c.nextPreKeyId));
+  w.set(j, "firstUnuploadedPreKeyId", w.integer(c.firstUnuploadedPreKeyId));
 
   if (c.me) {
-    json m = {{"id", c.me->id}};
-    if (c.me->lid) m["lid"] = *c.me->lid;
-    if (c.me->name) m["name"] = *c.me->name;
-    j["me"] = m;
+    yyjson_mut_val* m = w.object();
+    w.set(m, "id", w.str(c.me->id));
+    if (c.me->lid) w.set(m, "lid", w.str(*c.me->lid));
+    if (c.me->name) w.set(m, "name", w.str(*c.me->name));
+    w.set(j, "me", m);
   }
-  if (c.account) j["account"] = base64Encode(*c.account);
-  if (c.routingInfo) j["routingInfo"] = base64Encode(*c.routingInfo);
-  if (c.platform) j["platform"] = *c.platform;
+  if (c.account) w.set(j, "account", w.str(base64Encode(*c.account)));
+  if (c.routingInfo) w.set(j, "routingInfo", w.str(base64Encode(*c.routingInfo)));
+  if (c.platform) w.set(j, "platform", w.str(*c.platform));
 
-  json ids = json::array();
-  for (const auto& si : c.signalIdentities)
-    ids.push_back({{"identifier", si.identifier}, {"identifierKey", base64Encode(si.identifierKey)}});
-  j["signalIdentities"] = ids;
+  yyjson_mut_val* ids = w.array();
+  for (const auto& si : c.signalIdentities) {
+    yyjson_mut_val* o = w.object();
+    w.set(o, "identifier", w.str(si.identifier));
+    w.set(o, "identifierKey", w.str(base64Encode(si.identifierKey)));
+    w.push(ids, o);
+  }
+  w.set(j, "signalIdentities", ids);
 
   // creds.json holds private keys: create the temp file 0600 from the start
   // (no world-readable window), then rename() so a crash mid-write never leaves
   // a truncated creds.json behind.
-  const std::string data = j.dump();
+  const std::string data = w.write(j);
   const std::string tmp = path + ".tmp";
   int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
   if (fd < 0) throw std::runtime_error("saveCreds: failed to open " + tmp);
@@ -82,43 +103,42 @@ void saveCreds(const std::string& path, const AuthCreds& c) {
 }
 
 std::optional<AuthCreds> loadCreds(const std::string& path) {
-  std::ifstream in(path);
+  std::ifstream in(path, std::ios::binary);
   if (!in) return std::nullopt;
-  // ponytail: throws on a present-but-corrupt file; missing file returns nullopt above. Wrap in try/catch if callers need graceful handling.
-  json j = json::parse(in);
+  std::ostringstream text;
+  text << in.rdbuf();
+  // A present-but-corrupt file throws; only a missing file yields nullopt.
+  json::Doc doc(text.str());
+  yyjson_val* j = doc.root();
 
   AuthCreds c;
-  c.noiseKey = keyPairFrom(j.at("noiseKey"));
-  c.signedIdentityKey = keyPairFrom(j.at("signedIdentityKey"));
-  const json& spk = j.at("signedPreKey");
-  c.signedPreKey = {spk.at("keyId").get<uint32_t>(), keyPairFrom(spk.at("keyPair")),
-                    base64Decode(spk.at("signature").get<std::string>())};
-  c.registrationId = j.at("registrationId").get<uint32_t>();
-  c.advSecretKey = j.at("advSecretKey").get<std::string>();
-  c.registered = j.value("registered", false);
-  c.nextPreKeyId = j.value("nextPreKeyId", 1u);
-  c.firstUnuploadedPreKeyId = j.value("firstUnuploadedPreKeyId", 1u);
+  c.noiseKey = keyPairFrom(json::require(j, "noiseKey"));
+  c.signedIdentityKey = keyPairFrom(json::require(j, "signedIdentityKey"));
+  yyjson_val* spk = json::require(j, "signedPreKey");
+  c.signedPreKey = {u32(json::require(spk, "keyId")), keyPairFrom(json::require(spk, "keyPair")),
+                    base64Decode(json::getString(json::require(spk, "signature")))};
+  c.registrationId = u32(json::require(j, "registrationId"));
+  c.advSecretKey = json::getString(json::require(j, "advSecretKey"));
+  if (yyjson_val* v = json::get(j, "registered"); !json::isNullish(v)) c.registered = json::getBool(v);
+  if (yyjson_val* v = json::get(j, "nextPreKeyId"); !json::isNullish(v)) c.nextPreKeyId = u32(v);
+  if (yyjson_val* v = json::get(j, "firstUnuploadedPreKeyId"); !json::isNullish(v))
+    c.firstUnuploadedPreKeyId = u32(v);
 
-  if (j.contains("me") && !j["me"].is_null()) {
-    const json& m = j["me"];
+  if (yyjson_val* m = json::get(j, "me"); !json::isNullish(m)) {
     Me me;
-    me.id = m.at("id").get<std::string>();
-    if (m.contains("lid") && !m["lid"].is_null()) me.lid = m["lid"].get<std::string>();
-    if (m.contains("name") && !m["name"].is_null()) me.name = m["name"].get<std::string>();
+    me.id = json::getString(json::require(m, "id"));
+    me.lid = optString(m, "lid");
+    me.name = optString(m, "name");
     c.me = me;
   }
-  if (j.contains("account") && !j["account"].is_null())
-    c.account = base64Decode(j["account"].get<std::string>());
-  if (j.contains("routingInfo") && !j["routingInfo"].is_null())
-    c.routingInfo = base64Decode(j["routingInfo"].get<std::string>());
-  if (j.contains("platform") && !j["platform"].is_null())
-    c.platform = j["platform"].get<std::string>();
+  if (auto v = optString(j, "account")) c.account = base64Decode(*v);
+  if (auto v = optString(j, "routingInfo")) c.routingInfo = base64Decode(*v);
+  c.platform = optString(j, "platform");
 
-  if (j.contains("signalIdentities"))
-    for (const auto& si : j["signalIdentities"])
-      c.signalIdentities.push_back(
-          {si.at("identifier").get<std::string>(), base64Decode(si.at("identifierKey").get<std::string>())});
-
+  json::forEachElement(json::get(j, "signalIdentities"), [&](yyjson_val* si) {
+    c.signalIdentities.push_back({json::getString(json::require(si, "identifier")),
+                                  base64Decode(json::getString(json::require(si, "identifierKey")))});
+  });
   return c;
 }
 
