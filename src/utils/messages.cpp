@@ -5,7 +5,10 @@
 
 #include "binary/jid.h"
 #include "crypto/cipher.h"
+#include "logger.h"
+#include "utils/audio.h"
 #include "utils/generics.h"
+#include "utils/image.h"
 #include "wa_error.h"
 
 namespace wa::utils {
@@ -166,14 +169,34 @@ proto::Message prepareWAMessageMedia(const MediaMessageInput& in, const MediaTyp
     setField(media, "fileLength", enc.fileLength);
     setField(media, "mediaKeyTimestamp", static_cast<uint64_t>(unixTimestampSeconds()));
   }
+  // extra info Baileys computes from the original (failures only logged)
+  std::optional<Bytes> jpegThumbnail = in.jpegThumbnail;
+  std::optional<uint32_t> width = in.width, height = in.height, seconds = in.seconds;
+  if (!binary::isJidNewsletter(opts.jid)) {
+    try {
+      if (mediaType == "image" && !jpegThumbnail) {
+        const ImageThumb thumb = extractImageThumb(plain);
+        jpegThumbnail = thumb.jpeg;
+        if (!width) {
+          width = static_cast<uint32_t>(thumb.width);
+          height = static_cast<uint32_t>(thumb.height);
+        }
+      }
+      // (video thumbnails need a video decoder: pass jpegThumbnail yourself)
+      if (mediaType == "audio" && !seconds)
+        if (auto d = getAudioDuration(plain)) seconds = static_cast<uint32_t>(*d);  // uint32 field: truncated
+    } catch (const std::exception& e) {
+      log::warn(std::string("failed to obtain extra info: ") + e.what());
+    }
+  }
   // ...uploadData: the caller's fields
   setField(media, "mimetype", in.mimetype.empty() ? defaultMimetype(mediaType) : in.mimetype);
   if (!in.caption.empty()) setField(media, "caption", in.caption);
   if (mediaType == "document") setField(media, "fileName", in.fileName.empty() ? "file" : in.fileName);
-  if (in.jpegThumbnail) setField(media, "jpegThumbnail", toStr(*in.jpegThumbnail));
-  if (in.width) setField(media, "width", static_cast<uint64_t>(*in.width));
-  if (in.height) setField(media, "height", static_cast<uint64_t>(*in.height));
-  if (in.seconds) setField(media, "seconds", static_cast<uint64_t>(*in.seconds));
+  if (jpegThumbnail) setField(media, "jpegThumbnail", toStr(*jpegThumbnail));
+  if (width) setField(media, "width", static_cast<uint64_t>(*width));
+  if (height) setField(media, "height", static_cast<uint64_t>(*height));
+  if (seconds) setField(media, "seconds", static_cast<uint64_t>(*seconds));
   if (in.ptt) setBool(media, "ptt", true);
   if (in.gifPlayback) setBool(media, "gifPlayback", true);
   if (in.waveform) setField(media, "waveform", toStr(*in.waveform));

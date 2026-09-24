@@ -69,8 +69,9 @@ struct ButtonReplyContent {
 };
 
 // AnyMediaMessageContent: the media plus the fields copied into the proto.
-// Thumbnails, dimensions, durations and waveforms are not computed (Baileys
-// uses sharp/jimp/ffmpeg for that); pass them if you have them.
+// Like Baileys, image thumbnails + dimensions and audio durations are computed
+// when missing; video thumbnails and voice-note waveforms need a decoder, so
+// pass them if you have them.
 struct MediaMessageInput {
   MediaInput media;
   std::string caption;

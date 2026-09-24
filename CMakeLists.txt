@@ -18,7 +18,7 @@ find_package(ZLIB REQUIRED)  # WABinary: compressed stanzas
 # (e.g. Ubuntu 24.04's 3.21) has no abseil dependency.
 find_package(absl QUIET)
 
-# mbedtls, IXWebSocket, yyjson, monocypher, qrcodegen, googletest (submodules)
+# mbedtls, IXWebSocket, yyjson, monocypher, qrcodegen, stb, googletest (submodules)
 add_subdirectory(third_party)
 
 add_library(wa_common src/common.cpp src/json.cpp src/logger.cpp src/crypto/cipher.cpp src/crypto/curve.cpp)
@@ -86,9 +86,10 @@ add_library(wa_utils src/types/types.cpp src/utils/generics.cpp src/utils/proto_
   src/utils/decode_wa_message.cpp src/utils/process_message.cpp src/utils/message_retry_manager.cpp
   src/utils/group_metadata.cpp src/utils/tc_token.cpp src/utils/messages.cpp src/utils/reporting.cpp
   src/utils/media.cpp src/utils/http.cpp src/utils/chat_utils.cpp src/utils/history.cpp
-  src/utils/business.cpp src/wam/encode.cpp src/wam/constants.cpp)
+  src/utils/business.cpp src/utils/image.cpp src/utils/audio.cpp src/wam/encode.cpp src/wam/constants.cpp)
 target_include_directories(wa_utils PUBLIC src)
-target_link_libraries(wa_utils PUBLIC wa_common wa_binary wa_proto wa_auth wa_signal ixwebsocket)
+target_link_libraries(wa_utils PUBLIC wa_common wa_binary wa_proto wa_auth wa_signal ixwebsocket
+  PRIVATE stb)
 
 target_include_directories(wa_socket PUBLIC src)
 target_link_libraries(wa_socket PUBLIC wa_common wa_binary wa_noise wa_validate wa_signal wa_utils

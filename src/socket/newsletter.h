@@ -4,6 +4,7 @@
 
 #include "socket/groups.h"
 #include "types/newsletter.h"
+#include "utils/media.h"
 
 namespace wa::socket {
 
@@ -26,8 +27,8 @@ class NewsletterSocket : public GroupsSocket {
   std::string newsletterUnmute(const std::string& jid);
   std::string newsletterUpdateName(const std::string& jid, const std::string& name);
   std::string newsletterUpdateDescription(const std::string& jid, const std::string& description);
-  // `jpeg`: the picture as a JPEG (Baileys resizes it to 640x640 first)
-  std::string newsletterUpdatePicture(const std::string& jid, const Bytes& jpeg);
+  // The picture is centre-cropped and resized to 640x640 JPEG, like Baileys.
+  std::string newsletterUpdatePicture(const std::string& jid, const utils::MediaInput& content);
   std::string newsletterRemovePicture(const std::string& jid);
   // no reaction = remove ours
   void newsletterReactMessage(const std::string& jid, const std::string& serverId,

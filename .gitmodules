@@ -33,3 +33,8 @@
 	path = third_party/googletest
 	url = https://github.com/google/googletest.git
 	shallow = true
+# stb (master 2c980bb) - image decode/resize/JPEG encode for thumbnails
+[submodule "third_party/stb"]
+	path = third_party/stb
+	url = https://github.com/nothings/stb.git
+	shallow = true

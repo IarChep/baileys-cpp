@@ -50,9 +50,10 @@ class ChatsSocket : public WASocket {
   // ---- profile / contacts ----
   std::optional<std::string> profilePictureUrl(const std::string& jid, const std::string& type = "preview",
                                                std::optional<std::chrono::milliseconds> timeout = std::nullopt);
-  // `jpeg`: the picture as a JPEG (Baileys resizes to 640x640 first; do it
-  // before calling). jid: ours or a group's.
-  void updateProfilePicture(const std::string& jid, const Bytes& jpeg);
+  // jid: ours or a group's. The picture (JPEG/PNG/GIF/BMP) is centre-cropped
+  // and resized to `width` x `height` (default 640x640), like Baileys.
+  void updateProfilePicture(const std::string& jid, const utils::MediaInput& content, int width = 640,
+                            int height = 640);
   void removeProfilePicture(const std::string& jid);
   void updateProfileStatus(const std::string& status);
   void updateProfileName(const std::string& name);

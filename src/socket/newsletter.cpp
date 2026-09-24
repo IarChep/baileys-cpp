@@ -5,6 +5,7 @@
 #include "binary/node_utils.h"
 #include "json.h"
 #include "socket/mex.h"
+#include "utils/image.h"
 #include "wa_error.h"
 
 namespace wa::socket {
@@ -149,9 +150,9 @@ std::string NewsletterSocket::newsletterUpdateDescription(const std::string& jid
   return newsletterUpdate(jid, u);
 }
 
-std::string NewsletterSocket::newsletterUpdatePicture(const std::string& jid, const Bytes& jpeg) {
+std::string NewsletterSocket::newsletterUpdatePicture(const std::string& jid, const utils::MediaInput& content) {
   NewsletterUpdate u;
-  u.picture = base64Encode(jpeg);
+  u.picture = base64Encode(utils::generateProfilePicture(utils::readMediaInput(content, config().tlsCaFile)));
   return newsletterUpdate(jid, u);
 }
 

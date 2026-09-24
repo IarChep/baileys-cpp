@@ -290,3 +290,107 @@ TEST(Media, PrepareMediaMessageUploadsEncryptedData) {
   EXPECT_FALSE(nm.imagemessage().has_mediakey());
   EXPECT_EQ(uploadedHash, base64Encode(crypto::sha256(Bytes(64, 3))));
 }
+
+// ---------------------------------------------------------------- thumbnails, audio duration
+
+#include "utils/audio.h"
+#include "utils/image.h"
+
+namespace {
+// A 24-bit BMP of w x h pixels.
+Bytes makeBmp(int w, int h) {
+  const int row = (w * 3 + 3) & ~3;
+  const uint32_t size = 54 + row * h;
+  Bytes b(size, 0);
+  auto le = [&](size_t off, uint32_t v, int n) {
+    for (int i = 0; i < n; ++i) b[off + i] = uint8_t(v >> (8 * i));
+  };
+  b[0] = 'B';
+  b[1] = 'M';
+  le(2, size, 4);
+  le(10, 54, 4);
+  le(14, 40, 4);
+  le(18, w, 4);
+  le(22, h, 4);
+  le(26, 1, 2);
+  le(28, 24, 2);
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x) {
+      uint8_t* p = &b[54 + y * row + x * 3];
+      p[0] = uint8_t(x);
+      p[1] = uint8_t(y);
+      p[2] = 128;
+    }
+  return b;
+}
+}  // namespace
+
+TEST(Image, ThumbnailsAndProfilePictures) {
+  const Bytes bmp = makeBmp(400, 300);
+  const utils::ImageThumb thumb = utils::extractImageThumb(bmp);
+  EXPECT_EQ(thumb.width, 400);
+  EXPECT_EQ(thumb.height, 300);
+  ASSERT_GE(thumb.jpeg.size(), 3u);
+  EXPECT_EQ(thumb.jpeg[0], 0xff);
+  EXPECT_EQ(thumb.jpeg[1], 0xd8);  // JPEG
+  const utils::ImageThumb again = utils::extractImageThumb(thumb.jpeg);  // the thumbnail itself
+  EXPECT_EQ(again.width, 32);
+  EXPECT_EQ(again.height, 24);  // aspect kept
+
+  const Bytes pic = utils::generateProfilePicture(bmp);
+  const utils::ImageThumb picInfo = utils::extractImageThumb(pic);
+  EXPECT_EQ(picInfo.width, 640);
+  EXPECT_EQ(picInfo.height, 640);
+  EXPECT_THROW(utils::extractImageThumb(Bytes{1, 2, 3}), WaError);
+}
+
+TEST(Audio, DurationFromContainers) {
+  // Ogg Opus: OpusHead (pre-skip 312) + a last page at 3 s
+  auto oggPage = [](uint64_t granule, const Bytes& packet) {
+    Bytes p{'O', 'g', 'g', 'S', 0, 0};
+    for (int i = 0; i < 8; ++i) p.push_back(uint8_t(granule >> (8 * i)));
+    p.insert(p.end(), 12, 0);  // serial, sequence, crc
+    p.push_back(1);
+    p.push_back(uint8_t(packet.size()));
+    p.insert(p.end(), packet.begin(), packet.end());
+    return p;
+  };
+  Bytes head{'O', 'p', 'u', 's', 'H', 'e', 'a', 'd', 1, 1, 0x38, 0x01, 0x80, 0xbb, 0, 0, 0, 0, 0};
+  Bytes ogg = oggPage(0, head);
+  const Bytes last = oggPage(48000 * 3 + 312, Bytes(10, 0));
+  ogg.insert(ogg.end(), last.begin(), last.end());
+  EXPECT_NEAR(*utils::getAudioDuration(ogg), 3.0, 1e-9);
+
+  // WAV: 2 s at 16000 bytes/s
+  Bytes wav{'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0,
+            1, 0, 1, 0, 0x40, 0x1f, 0, 0, 0x80, 0x3e, 0, 0, 2, 0, 16, 0, 'd', 'a', 't', 'a', 0x00, 0x7d, 0, 0};
+  wav.resize(wav.size() + 32000);
+  EXPECT_NEAR(*utils::getAudioDuration(wav), 2.0, 1e-9);
+
+  // MP4: ftyp + moov/mvhd (timescale 1000, duration 4500)
+  Bytes mp4{0, 0, 0, 16, 'f', 't', 'y', 'p', 'M', '4', 'A', ' ', 0, 0, 0, 0};
+  Bytes mvhd(8 + 100, 0);
+  mvhd[3] = uint8_t(mvhd.size());
+  std::memcpy(&mvhd[4], "mvhd", 4);
+  mvhd[8 + 12 + 2] = 0x03;  // timescale 1000 = 0x3e8
+  mvhd[8 + 12 + 3] = 0xe8;
+  mvhd[8 + 16 + 2] = 0x11;  // duration 4500 = 0x1194
+  mvhd[8 + 16 + 3] = 0x94;
+  Bytes moov{0, 0, 0, uint8_t(8 + mvhd.size()), 'm', 'o', 'o', 'v'};
+  moov.insert(moov.end(), mvhd.begin(), mvhd.end());
+  mp4.insert(mp4.end(), moov.begin(), moov.end());
+  EXPECT_NEAR(*utils::getAudioDuration(mp4), 4.5, 1e-9);
+
+  // MP3: 10 MPEG-1 layer III frames, 128 kbps, 44.1 kHz (417 bytes each, no Xing)
+  Bytes mp3;
+  for (int i = 0; i < 10; ++i) {
+    Bytes frame(417, 0);
+    frame[0] = 0xff;
+    frame[1] = 0xfb;
+    frame[2] = 0x90;
+    frame[3] = 0x44;
+    mp3.insert(mp3.end(), frame.begin(), frame.end());
+  }
+  EXPECT_NEAR(*utils::getAudioDuration(mp3), 10 * 1152.0 / 44100, 1e-9);
+  EXPECT_FALSE(utils::getAudioDuration(Bytes(100, 7)));
+}

@@ -2248,9 +2248,17 @@ TEST(E2E, ManagesNewslettersOverMex) {
   EXPECT_EQ(lastMex().first, socket::mex::QueryIds::UPDATE_METADATA);
   EXPECT_EQ(lastMex().second,
             R"({"variables":{"newsletter_id":")" + channel + R"(","updates":{"name":"Renamed","settings":null}}})");
-  sock->newsletterUpdatePicture(channel, Bytes{0xff, 0xd8, 0xff});
-  EXPECT_EQ(lastMex().second,
-            R"({"variables":{"newsletter_id":")" + channel + R"(","updates":{"picture":"/9j/","settings":null}}})");
+  {
+    // an 8x4 24-bit BMP: turned into a 640x640 JPEG
+    Bytes bmp(54 + 8 * 3 * 4, 0x40);
+    const uint8_t hdr[] = {'B', 'M', 150, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0, 8, 0, 0, 0,
+                           4, 0, 0, 0, 1, 0, 24, 0, 0, 0, 0, 0, 96, 0, 0, 0};
+    std::copy(std::begin(hdr), std::end(hdr), bmp.begin());
+    std::fill(bmp.begin() + sizeof(hdr), bmp.begin() + 54, 0);
+    sock->newsletterUpdatePicture(channel, utils::MediaInput::fromBytes(bmp));
+  }
+  EXPECT_EQ(lastMex().second.rfind(R"({"variables":{"newsletter_id":")" + channel + R"(","updates":{"picture":"/9j/)", 0), 0u);
+  EXPECT_NE(lastMex().second.find(R"(","settings":null}}})"), std::string::npos);
   sock->newsletterRemovePicture(channel);
   EXPECT_NE(lastMex().second.find(R"("picture":"")"), std::string::npos);
   EXPECT_EQ(sock->newsletterAdminCount(channel), 3);

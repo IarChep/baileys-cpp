@@ -7,6 +7,7 @@
 #include "logger.h"
 #include "utils/generics.h"
 #include "utils/history.h"
+#include "utils/image.h"
 #include "utils/media.h"
 #include "utils/proto_json.h"
 #include "utils/tc_token.h"
@@ -736,11 +737,13 @@ std::optional<std::string> ChatsSocket::profilePictureUrl(const std::string& jid
   return binary::attr(*child, "url");
 }
 
-void ChatsSocket::updateProfilePicture(const std::string& jid, const Bytes& jpeg) {
+void ChatsSocket::updateProfilePicture(const std::string& jid, const utils::MediaInput& content, int width,
+                                       int height) {
   if (jid.empty()) throw WaError("Illegal no-jid profile update. Please specify either your ID or the ID of the chat you wish to update");
+  const Bytes img = utils::generateProfilePicture(utils::readMediaInput(content, config().tlsCaFile), width, height);
   const auto me = user();
   BinaryNode iq = node("iq", {{"to", S_WHATSAPP_NET}, {"type", "set"}, {"xmlns", "w:profile:picture"}},
-                       std::vector<BinaryNode>{node("picture", {{"type", "image"}}, jpeg)});
+                       std::vector<BinaryNode>{node("picture", {{"type", "image"}}, img)});
   if (!me || jidNormalizedUser(jid) != jidNormalizedUser(me->id)) iq.attrs["target"] = jidNormalizedUser(jid);
   query(iq);
 }
