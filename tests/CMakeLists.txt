@@ -58,3 +58,9 @@ add_executable(test_auth_state test_auth_state.cpp)
 target_link_libraries(test_auth_state PRIVATE wa_auth wa_signal GTest::gtest_main)
 target_compile_definitions(test_auth_state PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
 add_test(NAME auth_state COMMAND test_auth_state)
+
+# M2b: USync, LID mapping, Signal repository (jid-level API, Baileys addressing).
+add_executable(test_repository test_repository.cpp)
+target_link_libraries(test_repository PRIVATE wa_socket GTest::gtest_main)
+target_compile_definitions(test_repository PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
+add_test(NAME repository COMMAND test_repository)

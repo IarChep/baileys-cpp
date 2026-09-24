@@ -70,6 +70,9 @@ int statusCodeFromStreamError(const BinaryNode& n) {
 WASocket::WASocket(auth::Config cfg, auth::AuthState& authState)
     : cfg_(std::move(cfg)), auth_(authState) {
   keys_ = std::make_shared<auth::TransactionalKeyStore>(auth_.keys);
+  signalRepository_ = std::make_unique<signal::SignalRepository>(
+      [this]() { return creds(); }, *keys_,
+      [this](const std::vector<std::string>& jids) { return pnFromLIDUSync(jids); });
   ephemeral_ = crypto::generateKeyPair();
   tagPrefix_ = generateMdTagPrefix();
 
@@ -515,6 +518,25 @@ void WASocket::handleSuccess(const BinaryNode& n) {
   });
   ev.emit(ConnectionUpdate{.connection = "open"});
   sendUnifiedSession();
+
+  const std::optional<auth::Me> me = user();
+  if (auto lid = attr(n, "lid"); lid && me && !me->id.empty()) {
+    // Baileys defers this with process.nextTick; queue it behind "open".
+    post([this, pn = me->id, lid = *lid]() { createOwnLidSession(pn, lid); });
+  }
+}
+
+// socket.ts CB:success tail: record our own PN<->LID mapping and device, and
+// move our own sessions to the LID address.
+void WASocket::createOwnLidSession(const std::string& myPN, const std::string& myLID) {
+  try {
+    signalRepository_->lidMapping().storeLIDPNMappings({{myPN, myLID}});
+    const binary::FullJid pn = binary::jidDecode(myPN);
+    keys_->setOne(auth::KeyType::DeviceList, pn.user, auth::encodeStringArray({std::to_string(pn.device)}));
+    signalRepository_->migrateSession(myPN, myLID);
+  } catch (const std::exception& e) {
+    logError("Failed to create own LID session", e);
+  }
 }
 
 void WASocket::handleEdgeRouting(const BinaryNode& n) {
@@ -563,6 +585,49 @@ void WASocket::logout(const std::string& msg) {
                       node("remove-companion-device", {{"jid", me->id}, {"reason", "user_initiated"}})}));
   }
   end(kLoggedOut, msg.empty() ? "Intentional Logout" : msg);
+}
+
+// ============================================================== usync
+
+std::optional<USyncQueryResult> WASocket::executeUSyncQuery(const USyncQuery& q) {
+  return q.parseResult(query(q.toNode(generateMessageTag())));
+}
+
+std::vector<WASocket::OnWhatsAppResult> WASocket::onWhatsApp(const std::vector<std::string>& phoneNumbers) {
+  USyncQuery q;
+  bool contactEnabled = false;
+  for (const std::string& jid : phoneNumbers) {
+    if (binary::isLidUser(jid)) continue;  // "LIDs are not supported with onWhatsApp"
+    if (!contactEnabled) {
+      contactEnabled = true;
+      q.withContactProtocol();
+    }
+    // `+${jid.replace('+', '').split('@')[0]?.split(':')[0]}`
+    std::string phone = jid;
+    if (auto plus = phone.find('+'); plus != std::string::npos) phone.erase(plus, 1);
+    phone = phone.substr(0, phone.find('@'));
+    phone = phone.substr(0, phone.find(':'));
+    q.withUser(USyncUser().withPhone("+" + phone));
+  }
+  if (q.users.empty()) return {};
+  std::vector<OnWhatsAppResult> out;
+  if (auto r = executeUSyncQuery(q))
+    for (const USyncResultItem& item : r->list)
+      if (item.contact.value_or(false)) out.push_back({item.id, true});
+  return out;
+}
+
+std::vector<signal::LIDMapping> WASocket::pnFromLIDUSync(const std::vector<std::string>& jids) {
+  USyncQuery q;
+  q.withLIDProtocol().withContext("background");
+  for (const std::string& jid : jids)
+    if (!binary::isLidUser(jid)) q.withUser(USyncUser().withId(jid));
+  if (q.users.empty()) return {};
+  std::vector<signal::LIDMapping> out;
+  if (auto r = executeUSyncQuery(q))
+    for (const USyncResultItem& item : r->list)
+      if (item.lid && !item.lid->empty()) out.push_back({item.id, *item.lid});
+  return out;
 }
 
 // ============================================================== pre-keys

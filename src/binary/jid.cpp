@@ -63,4 +63,35 @@ std::string serverFromDomainType(int domainType) {
   }
 }
 
+namespace {
+bool endsWith(std::string_view s, std::string_view suffix) {
+  return s.size() >= suffix.size() && s.substr(s.size() - suffix.size()) == suffix;
+}
+}  // namespace
+
+bool isPnUser(std::string_view jid) { return endsWith(jid, "@s.whatsapp.net"); }
+bool isLidUser(std::string_view jid) { return endsWith(jid, "@lid"); }
+bool isHostedPnUser(std::string_view jid) { return endsWith(jid, "@hosted"); }
+bool isHostedLidUser(std::string_view jid) { return endsWith(jid, "@hosted.lid"); }
+bool isJidGroup(std::string_view jid) { return endsWith(jid, "@g.us"); }
+bool isJidBroadcast(std::string_view jid) { return endsWith(jid, "@broadcast"); }
+bool isJidStatusBroadcast(std::string_view jid) { return jid == "status@broadcast"; }
+bool isJidNewsletter(std::string_view jid) { return endsWith(jid, "@newsletter"); }
+bool isJidMetaAI(std::string_view jid) { return endsWith(jid, "@bot"); }
+
+bool areJidsSameUser(std::string_view a, std::string_view b) {
+  return jidDecode(a).user == jidDecode(b).user;
+}
+
+std::string jidNormalizedUser(std::string_view jid) {
+  FullJid d = jidDecode(jid);
+  if (d.server.empty()) return "";
+  return jidEncode(d.user, d.server == "c.us" ? "s.whatsapp.net" : d.server);
+}
+
+std::string transferDevice(std::string_view fromJid, std::string_view toJid) {
+  FullJid from = jidDecode(fromJid), to = jidDecode(toJid);
+  return jidEncode(to.user, to.server, from.device);
+}
+
 }  // namespace wa::binary

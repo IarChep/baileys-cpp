@@ -17,9 +17,11 @@
 #include "binary/node.h"
 #include "config.h"
 #include "crypto/curve.h"
-#include "errors.h"
+#include "wa_error.h"
 #include "events.h"
 #include "noise/noise_handler.h"
+#include "signal/repository.h"
+#include "socket/usync.h"
 #include "socket/ws_client.h"
 
 namespace wa::socket {
@@ -110,6 +112,17 @@ class WASocket {
   auth::AuthCreds creds() const;
   std::optional<auth::Me> user() const;
   auth::TransactionalKeyStore& keys() { return *keys_; }
+  signal::SignalRepository& signalRepository() { return *signalRepository_; }
+
+  // USync (socket.ts executeUSyncQuery / onWhatsApp / pnFromLIDUSync).
+  std::optional<USyncQueryResult> executeUSyncQuery(const USyncQuery& query);
+  struct OnWhatsAppResult {
+    std::string jid;
+    bool exists;
+  };
+  // Phone numbers (with or without '+', or PN JIDs) -> registered accounts.
+  std::vector<OnWhatsAppResult> onWhatsApp(const std::vector<std::string>& phoneNumbers);
+  std::vector<signal::LIDMapping> pnFromLIDUSync(const std::vector<std::string>& jids);
 
   // Registers a stanza handler, keyed like Baileys' ws.on('CB:...') events:
   // "CB:<tag>", "CB:<tag>,<attr>", "CB:<tag>,<attr>:<value>",
@@ -144,6 +157,7 @@ class WASocket {
   void handleEdgeRouting(const binary::BinaryNode& node);
   void sendPassiveIq(const std::string& tag);
   void updateServerTimeOffset(const binary::BinaryNode& node);
+  void createOwnLidSession(const std::string& myPN, const std::string& myLID);
 
   void timerLoop();
   void failPendingQueries(int statusCode, const std::string& message);
@@ -152,6 +166,7 @@ class WASocket {
   auth::Config cfg_;
   auth::AuthState& auth_;
   std::shared_ptr<auth::TransactionalKeyStore> keys_;
+  std::unique_ptr<signal::SignalRepository> signalRepository_;
   crypto::KeyPair ephemeral_;
   std::string tagPrefix_;
   std::atomic<uint64_t> epoch_{1};

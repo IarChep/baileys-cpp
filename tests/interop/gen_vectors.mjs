@@ -105,4 +105,20 @@ out.group = {
   out.authFolder = Object.fromEntries(fs.readdirSync(dir).sort().map(f => [f, fs.readFileSync(path.join(dir, f), 'utf8')]))
   fs.rmSync(dir, { recursive: true })
 }
+// --- Signal addresses / sender-key names exactly as Baileys' repository builds them
+{
+  const baileys = await import('baileys')
+  const { makeLibSignalRepository } = await import('baileys/lib/Signal/libsignal.js')
+  const noop = () => {}
+  const logger = { child() { return this }, trace: noop, debug: noop, info: noop, warn: noop, error: noop, level: 'silent' }
+  const repo = makeLibSignalRepository({ creds: baileys.initAuthCreds(), keys: { get: async () => ({}), set: async () => {} } }, logger)
+  const jids = ['15551234567@s.whatsapp.net', '15551234567:12@s.whatsapp.net', '123456789@lid', '123456789:7@lid',
+    '555:99@hosted', '777:99@hosted.lid', '15551234567:0@s.whatsapp.net', '42@c.us']
+  out.signalAddresses = jids.map(jid => ({ jid, address: repo.jidToSignalProtocolAddress(jid) }))
+  const { SenderKeyName } = Group
+  out.senderKeyNames = ['123456789:7@lid', '15551234567:12@s.whatsapp.net'].map(user => {
+    const [id, dev] = repo.jidToSignalProtocolAddress(user).split('.')
+    return { group: '120363000@g.us', user, name: new SenderKeyName('120363000@g.us', { id, deviceId: +dev, toString() { return `${id}.${dev}` } }).toString() }
+  })
+}
 process.stdout.write(JSON.stringify(out, null, 1) + '\n')

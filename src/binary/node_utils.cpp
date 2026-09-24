@@ -1,6 +1,6 @@
 #include "binary/node_utils.h"
 
-#include "errors.h"
+#include "wa_error.h"
 
 namespace wa::binary {
 

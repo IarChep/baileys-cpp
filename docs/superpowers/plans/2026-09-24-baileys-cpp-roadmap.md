@@ -12,7 +12,7 @@ commits.
 | M1 | Connect, Noise, QR pairing, relogin | `Socket/socket.ts` (connect part), `Utils/noise-handler.ts`, `validate-connection.ts`, `WABinary` | done |
 | S | Signal protocol in C++ | libsignal-node, `Signal/Group` | done |
 | M2a | Socket core: worker thread, `query()`, events, Baileys-compatible key store + auth folder, pre-key upload | `Socket/socket.ts`, `Utils/auth-utils.ts`, `use-multi-file-auth-state.ts`, `Utils/signal.ts`, `Types/Auth.ts`, `Types/Events.ts` | done |
-| M2b | USync (devices, contacts, LID), `onWhatsApp`, LID mapping, Signal repository (sessions from bundles) | `WAUSync/*`, `Signal/libsignal.ts`, `Signal/lid-mapping.ts` | |
+| M2b | USync (devices, contacts, LID), `onWhatsApp`, LID mapping, Signal repository (sessions from bundles) | `WAUSync/*`, `Signal/libsignal.ts`, `Signal/lid-mapping.ts` | done |
 | M2c | Receiving messages: decrypt, acks/receipts, retries, notifications | `Socket/messages-recv.ts`, `Utils/decode-wa-message.ts`, `message-retry-manager.ts`, `process-message.ts` | |
 | M2d | Sending messages: relay to devices/groups, message content builders, read receipts | `Socket/messages-send.ts`, `Utils/messages.ts` | |
 | M3 | Media: media conn, encrypt/upload/download, media messages | `Utils/messages-media.ts` | |

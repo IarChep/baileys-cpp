@@ -112,6 +112,7 @@ and other blocking methods.
 | `jid`, `binary` | WABinary codec: tokens, nibble/hex packing, AD_JID domains (lid/hosted), zlib-compressed frames |
 | `noise` | Framing, intro header, split-frame reassembly |
 | `creds` | `initAuthCreds` shape, save/load round-trip, 0600 permissions |
+| `repository` | Signal addresses and sender-key names match Baileys, USync query/result, LID mapping store (including the USync fallback), and the repository end to end: session from a server bundle, pkmsg/msg, sessions under the LID address, identity change (TOFU), group sender keys, PN→LID migration, retry-receipt bundles |
 | `auth_state` | Auth folder written by Baileys loads, `creds.json` round-trips to Baileys' exact JSON, M1 format still reads, file key store, transactions, pre-key upload stanza, and Baileys reads a folder written from C++ |
 | `validate` | QR string format, registration and login `ClientPayload` |
 | `e2e` | **Whole login flow against a local fake WA server** (see below) |
@@ -161,11 +162,12 @@ node gen_vectors.mjs > vectors.json
 
 ```
 src/crypto/   mbedTLS primitives + X25519/XEdDSA (curve25519-js compatible)
-src/signal/   Signal protocol: sessions (X3DH, Double Ratchet), group sender keys
+src/signal/   Signal protocol: sessions (X3DH, Double Ratchet), group sender keys,
+              LID mapping store, JID-level repository (Signal/libsignal.ts)
 src/json.*    thin yyjson wrapper
 src/binary/   WABinary node codec, token dictionaries, JIDs
 src/noise/    Noise XX handshake + transport framing
 src/auth/     creds (Baileys creds.json), key store + auth folder, pre-keys, registration/login/pairing
-src/socket/   IXWebSocket client, WASocket (worker thread, query(), events), WA version fetch
+src/socket/   IXWebSocket client, WASocket (worker thread, query(), events), USync, WA version fetch
 src/main.cpp  Example app (terminal QR, reconnect loop)
 ```

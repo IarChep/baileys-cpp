@@ -59,9 +59,10 @@ target_link_libraries(wa_auth PUBLIC wa_common wa_binary wa_proto)
 add_library(wa_signal
   src/signal/signal_crypto.cpp src/signal/protocol_address.cpp src/signal/keyhelper.cpp
   src/signal/session_record.cpp src/signal/session_builder.cpp src/signal/session_cipher.cpp
-  src/signal/group/sender_key_state.cpp src/signal/group/group_cipher.cpp)
+  src/signal/group/sender_key_state.cpp src/signal/group/group_cipher.cpp
+  src/signal/lid_mapping.cpp src/signal/repository.cpp)
 target_include_directories(wa_signal PUBLIC src)
-target_link_libraries(wa_signal PUBLIC wa_common wa_proto)
+target_link_libraries(wa_signal PUBLIC wa_common wa_proto wa_binary wa_auth)
 
 # Auth registration/login/QR/pairing
 add_library(wa_validate src/auth/validate_connection.cpp)
@@ -69,9 +70,10 @@ target_include_directories(wa_validate PUBLIC src)
 target_link_libraries(wa_validate PUBLIC wa_auth wa_binary wa_proto qrcodegen)
 
 # Binary WebSocket client + WASocket orchestration
-add_library(wa_socket src/socket/ws_client.cpp src/socket/socket.cpp src/socket/version.cpp)
+add_library(wa_socket src/socket/ws_client.cpp src/socket/socket.cpp src/socket/version.cpp
+  src/socket/usync.cpp)
 target_include_directories(wa_socket PUBLIC src)
-target_link_libraries(wa_socket PUBLIC wa_common wa_binary wa_noise wa_validate
+target_link_libraries(wa_socket PUBLIC wa_common wa_binary wa_noise wa_validate wa_signal
   ixwebsocket qrcodegen)
 
 # Example app: QR pairing + relogin
