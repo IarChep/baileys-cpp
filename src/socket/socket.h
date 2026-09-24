@@ -129,6 +129,23 @@ class WASocket {
   std::string requestPairingCode(const std::string& phoneNumber,
                                  const std::optional<std::string>& customPairingCode = std::nullopt);
 
+  // ---- socket.ts odds and ends ----
+  // Sends an already-encoded binary node (Noise-framed here).
+  void sendRawMessage(const Bytes& data);
+  // Waits until the WebSocket is open (throws 428 when it closed first).
+  void waitForSocketOpen(std::optional<std::chrono::milliseconds> timeout = std::nullopt);
+  // bindWaitForConnectionUpdate: waits for a connection.update that `check`
+  // accepts and returns it; throws on timeout (408) or when the connection
+  // closes first (428). Not from an event listener (they run on the worker
+  // that delivers the update).
+  ConnectionUpdate waitForConnectionUpdate(const std::function<bool(const ConnectionUpdate&)>& check,
+                                           std::optional<std::chrono::milliseconds> timeout = std::nullopt);
+  // Called (on the worker) when the connection ends, before the close event.
+  using SocketEndHandler = std::function<void(int statusCode, const std::string& error)>;
+  void registerSocketEndHandler(SocketEndHandler handler);
+  // Uploads an encoded WAM analytics buffer (wam::encodeWAM).
+  binary::BinaryNode sendWAMBuffer(const Bytes& wamBuffer);
+
   // mex.ts executeWMexQuery: a GraphQL query over <iq xmlns="w:mex">.
   // `variablesJson` is the variables object; returns data[dataPath] (or
   // data when dataPath is empty) as JSON text. Throws WaError on GraphQL
@@ -234,6 +251,7 @@ class WASocket {
   std::optional<int> lastDisconnectReason_;
   std::chrono::steady_clock::time_point lastRecv_;
   int64_t serverTimeOffsetMs_ = 0;
+  std::vector<SocketEndHandler> endHandlers_;  // guarded by stateMtx_
   std::condition_variable stateCv_;  // finished_, handshake, registration, stop
 
   // pending query() calls by stanza id

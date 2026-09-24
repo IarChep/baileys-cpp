@@ -16,10 +16,40 @@ namespace wa::auth {
 // startup from web.whatsapp.com/sw.js via fetchLatestWaWebVersion().
 constexpr std::array<int, 3> kDefaultWaVersion{2, 3000, 1043857760};
 
-// Ported from Baileys SocketConfig (the subset M1 reads).
+// browser-utils.ts Browsers: [os, browser] presets (Baileys adds an OS
+// version that nothing reads).
+namespace Browsers {
+inline std::array<std::string, 2> ubuntu(const std::string& browser) { return {"Ubuntu", browser}; }
+inline std::array<std::string, 2> macOS(const std::string& browser) { return {"Mac OS", browser}; }
+inline std::array<std::string, 2> baileys(const std::string& browser) { return {"Baileys", browser}; }
+inline std::array<std::string, 2> windows(const std::string& browser) { return {"Windows", browser}; }
+inline std::array<std::string, 2> android(const std::string& browser) { return {browser, "Android"}; }
+// The OS this was built for.
+inline std::array<std::string, 2> appropriate(const std::string& browser) {
+#if defined(__APPLE__)
+  return {"Mac OS", browser};
+#elif defined(_WIN32)
+  return {"Windows", browser};
+#elif defined(__ANDROID__)
+  return {"Android", browser};
+#elif defined(__FreeBSD__)
+  return {"FreeBSD", browser};
+#elif defined(__OpenBSD__)
+  return {"OpenBSD", browser};
+#else
+  return {"Ubuntu", browser};
+#endif
+}
+}  // namespace Browsers
+
+// Ported from Baileys SocketConfig.
 struct Config {
   std::array<int, 3> version = kDefaultWaVersion;
-  std::array<std::string, 2> browser{"Ubuntu", "Chrome"};  // [os, browser]
+  // [os, browser]; see Browsers below. An "Android" browser logs in as the
+  // Android client (experimental in Baileys).
+  std::array<std::string, 2> browser{"Ubuntu", "Chrome"};
+  // Initial push name in the registration payload (Baileys: for mock servers).
+  std::optional<std::string> pushName;
   bool syncFullHistory = false;
   std::string countryCode = "US";
 

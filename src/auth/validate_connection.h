@@ -20,6 +20,10 @@ std::string buildPairingQRData(const std::string& ref, const std::string& noiseK
                                const std::string& identityKeyB64, const std::string& advB64,
                                const std::string& platformId);
 
+// browser-utils.ts getPlatformId: DeviceProps.PlatformType number of the
+// browser name ("chrome" -> "1"), "1" when unknown.
+std::string getPlatformId(const std::string& browser);
+
 // CompanionWebClientType enum-to-string (Chrome -> "1").
 std::string getCompanionPlatformId(const std::array<std::string, 2>& browser);
 

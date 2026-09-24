@@ -161,6 +161,18 @@ void WASocket::end(int statusCode, const std::string& error, std::optional<NextA
   // The close event is the worker's last task: everything queued before it
   // still runs (and sees the connection as closed).
   post([this, statusCode, error]() {
+    std::vector<SocketEndHandler> handlers;
+    {
+      std::lock_guard<std::mutex> lk(stateMtx_);
+      handlers = endHandlers_;
+    }
+    for (const auto& h : handlers) {
+      try {
+        h(statusCode, error);
+      } catch (const std::exception& e) {
+        logError("error in socket end handler", e);
+      }
+    }
     ev.emit(ConnectionUpdate{.connection = "close", .lastDisconnectReason = statusCode, .error = error});
     {
       std::lock_guard<std::mutex> lk(queueMtx_);
@@ -524,6 +536,55 @@ std::string WASocket::requestPairingCode(const std::string& phoneNumber,
               node("companion_platform_display", {}, bytes(display)),
               node("link_code_pairing_nonce", {}, bytes("0"))})}));
   return pairingCode;
+}
+
+// ============================================================== socket.ts odds and ends
+
+void WASocket::sendRawMessage(const Bytes& data) { sendFrame(data); }
+
+void WASocket::waitForSocketOpen(std::optional<std::chrono::milliseconds> timeout) {
+  const auto deadline = std::chrono::steady_clock::now() + timeout.value_or(std::chrono::milliseconds(cfg_.connectTimeoutMs));
+  std::unique_lock<std::mutex> lk(stateMtx_);
+  while (closed_ || !isOpen()) {  // an ended socket may not have torn its ws down yet
+    if (closed_) throw WaError("Connection Closed", kConnectionClosed);
+    if (std::chrono::steady_clock::now() >= deadline) throw WaError("Timed Out", kTimedOut);
+    stateCv_.wait_for(lk, std::chrono::milliseconds(20));  // the ws layer does not signal opening here
+  }
+}
+
+ConnectionUpdate WASocket::waitForConnectionUpdate(const std::function<bool(const ConnectionUpdate&)>& check,
+                                                   std::optional<std::chrono::milliseconds> timeout) {
+  if (onWorkerThread()) throw WaError("waitForConnectionUpdate cannot run on the socket's worker thread");
+  std::mutex m;
+  std::condition_variable cv;
+  std::optional<ConnectionUpdate> found;
+  bool closed = false;
+  const auto id = ev.on<ConnectionUpdate>([&](const ConnectionUpdate& u) {
+    std::lock_guard<std::mutex> lk(m);
+    if (found || closed) return;
+    if (check(u)) found = u;
+    else if (u.connection == "close") closed = true;
+    cv.notify_all();
+  });
+  std::unique_lock<std::mutex> lk(m);
+  const bool done = cv.wait_for(lk, timeout.value_or(std::chrono::milliseconds(cfg_.defaultQueryTimeoutMs)),
+                                [&] { return found || closed; });
+  lk.unlock();
+  ev.off(id);
+  if (!done) throw WaError("Timed Out", kTimedOut);
+  if (!found) throw WaError("Connection Closed", kConnectionClosed);
+  return *found;
+}
+
+void WASocket::registerSocketEndHandler(SocketEndHandler handler) {
+  std::lock_guard<std::mutex> lk(stateMtx_);
+  endHandlers_.push_back(std::move(handler));
+}
+
+BinaryNode WASocket::sendWAMBuffer(const Bytes& wamBuffer) {
+  const auto now = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+  return query(node("iq", {{"to", S_WHATSAPP_NET}, {"id", generateMessageTag()}, {"xmlns", "w:stats"}},
+                    std::vector<BinaryNode>{node("add", {{"t", std::to_string(static_cast<int64_t>(std::llround(now)))}}, wamBuffer)}));
 }
 
 // ============================================================== handlers

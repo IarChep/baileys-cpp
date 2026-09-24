@@ -86,7 +86,7 @@ add_library(wa_utils src/types/types.cpp src/utils/generics.cpp src/utils/proto_
   src/utils/decode_wa_message.cpp src/utils/process_message.cpp src/utils/message_retry_manager.cpp
   src/utils/group_metadata.cpp src/utils/tc_token.cpp src/utils/messages.cpp src/utils/reporting.cpp
   src/utils/media.cpp src/utils/http.cpp src/utils/chat_utils.cpp src/utils/history.cpp
-  src/utils/business.cpp)
+  src/utils/business.cpp src/wam/encode.cpp src/wam/constants.cpp)
 target_include_directories(wa_utils PUBLIC src)
 target_link_libraries(wa_utils PUBLIC wa_common wa_binary wa_proto wa_auth wa_signal ixwebsocket)
 

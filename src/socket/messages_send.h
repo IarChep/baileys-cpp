@@ -111,6 +111,7 @@ class MessagesSendSocket : public NewsletterSocket {
   void downloadMediaMessage(const WAMessage& message, const utils::MediaDecryptor::Sink& sink,
                             utils::MediaDownloadOptions opts = {});
   std::string mediaHost();
+  std::string getMediaHost() { return mediaHost(); }  // Baileys' name
 
   utils::MessageRetryManager* messageRetryManager() { return messageRetryManager_.get(); }
   utils::TtlCache<std::string, std::vector<JidWithDevice>>& userDevicesCache() { return userDevicesCache_; }

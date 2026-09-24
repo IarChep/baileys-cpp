@@ -37,6 +37,7 @@
 #include "crypto/curve.h"
 #include "socket/make_socket.h"
 #include "socket/mex.h"
+#include "wam/wam.h"
 #include "socket/socket.h"
 #include "socket/version.h"
 #include "utils/generics.h"
@@ -2639,6 +2640,69 @@ TEST(E2E, ManagesBusinessCatalogAndProfile) {
   sock->removeCoverPhoto("987654321");
   EXPECT_EQ(binary::attrOr(*binary::getChild(lastChild(), "cover_photo"), "op"), "delete");
 
+  sock.reset();
+  std::filesystem::remove_all(folder);
+}
+
+// ---------------------------------------------------------------- socket.ts odds and ends
+
+TEST(E2E, SocketUtilities) {
+  FakeWaServer server(Scenario::Normal);
+  const auto folder = tempDir("wa_e2e_socket_utils");
+  {
+    auth::MultiFileAuthState pairingAuth(folder);
+    runPairing(server, pairingAuth);
+  }
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    server.stanzaHook = [](const BinaryNode& n) -> std::optional<BinaryNode> {  // w:stats iqs carry no type
+      if (binary::attrOr(n, "xmlns") != "w:stats") return std::nullopt;
+      return binary::node("iq", {{"from", "s.whatsapp.net"}, {"type", "result"}, {"id", binary::attrOr(n, "id")}});
+    };
+  }
+  auth::MultiFileAuthState auth(folder);
+  auto sock = socket::makeWASocket(testConfig(server), auth.state());
+  std::mutex m;
+  std::vector<std::string> order;  // end handler vs close event
+  sock->registerSocketEndHandler([&](int code, const std::string&) {
+    std::lock_guard<std::mutex> lk(m);
+    order.push_back("end:" + std::to_string(code));
+  });
+  sock->ev.on<socket::ConnectionUpdate>([&](const socket::ConnectionUpdate& u) {
+    std::lock_guard<std::mutex> lk(m);
+    if (u.connection == "close") order.push_back("close");
+  });
+  sock->connect();
+  const auto open = sock->waitForConnectionUpdate([](const socket::ConnectionUpdate& u) { return u.connection == "open"; },
+                                                  std::chrono::seconds(10));
+  EXPECT_EQ(open.connection, std::optional<std::string>("open"));
+  sock->waitForSocketOpen();
+
+  wam::BinaryInfo info;
+  info.events.push_back({"WamDroppedEvent", {{"droppedEventCode", int64_t(1)}}, {}});
+  const Bytes wamBuf = wam::encodeWAM(info);
+  sock->sendWAMBuffer(wamBuf);
+  auto stats = server.waitForNode([](const BinaryNode& n) { return binary::attrOr(n, "xmlns") == "w:stats"; });
+  ASSERT_TRUE(stats);
+  const BinaryNode* add = binary::getChild(*stats, "add");
+  ASSERT_TRUE(add);
+  EXPECT_EQ(std::get<Bytes>(add->content), wamBuf);
+  EXPECT_FALSE(binary::attrOr(*add, "t").empty());
+
+  sock->sendRawMessage(binary::encodeBinaryNode(binary::node("presence", {{"type", "raw-test"}})));
+  ASSERT_TRUE(server.waitForNode([](const BinaryNode& n) { return binary::attrOr(n, "type") == "raw-test"; }));
+
+  // an update that never comes times out
+  EXPECT_THROW(sock->waitForConnectionUpdate([](const socket::ConnectionUpdate& u) { return u.qr.has_value(); },
+                                             std::chrono::milliseconds(200)),
+               WaError);
+  sock->end(socket::kConnectionClosed, "bye");
+  sock->waitForClose();
+  {
+    std::lock_guard<std::mutex> lk(m);
+    EXPECT_EQ(order, (std::vector<std::string>{"end:428", "close"}));
+  }
+  EXPECT_THROW(sock->waitForSocketOpen(std::chrono::milliseconds(100)), WaError);
   sock.reset();
   std::filesystem::remove_all(folder);
 }

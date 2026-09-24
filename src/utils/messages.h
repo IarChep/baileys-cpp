@@ -183,6 +183,37 @@ std::string generateMessageIDV2(const std::string& userId = "");
 std::string generateMessageID();
 std::string generateParticipantHashV2(std::vector<std::string> participants);
 
+// messages.ts: the first https URL in `text` (URL_REGEX), if any.
+std::optional<std::string> extractUrlFromText(const std::string& text);
+// messages.ts getDevice: which client made a message id (ios | web | android | desktop | unknown).
+std::string getDevice(const std::string& messageId);
+
+// messages.ts: fold receipts / reactions / poll votes / event responses into
+// a stored message (WebMessageInfo fields), one entry per author.
+void updateMessageWithReceipt(proto::WebMessageInfo& msg, const proto::UserReceipt& receipt);
+void updateMessageWithReaction(proto::WebMessageInfo& msg, proto::Reaction reaction);
+void updateMessageWithPollUpdate(proto::WebMessageInfo& msg, const proto::PollUpdate& update);
+void updateMessageWithEventResponse(proto::WebMessageInfo& msg, const proto::EventResponse& update);
+
+// getAggregateVotesInPollMessage: each option with who voted for it (votes
+// for unknown options land under "Unknown"). `msg` holds the poll creation
+// message and its pollUpdates.
+struct PollVoteAggregation {
+  std::string name;
+  std::vector<std::string> voters;
+};
+std::vector<PollVoteAggregation> getAggregateVotesInPollMessage(const proto::WebMessageInfo& msg,
+                                                                const std::string& meId = "me");
+// getAggregateResponsesInEventMessage: GOING / NOT_GOING / MAYBE with their
+// responders. (Baileys reads a field its responses never carry and so always
+// returns empty lists; this reads eventResponseMessage.response.)
+struct EventResponseAggregation {
+  std::string response;
+  std::vector<std::string> responders;
+};
+std::vector<EventResponseAggregation> getAggregateResponsesInEventMessage(const proto::WebMessageInfo& msg,
+                                                                          const std::string& meId = "me");
+
 // reporting-utils.ts
 bool shouldIncludeReportingToken(const proto::Message& message);
 // <reporting><reporting_token v="2">..</reporting_token></reporting> for the

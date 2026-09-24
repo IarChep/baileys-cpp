@@ -1,5 +1,6 @@
 #include "auth/validate_connection.h"
 
+#include <cctype>
 #include <stdexcept>
 
 #include "binary/jid.h"
@@ -35,13 +36,20 @@ Bytes concat(std::initializer_list<Bytes> parts) {
   return out;
 }
 
+bool isAndroidBrowser(const Config& cfg) {  // browser[1].toLocaleLowerCase().includes('android')
+  std::string b = cfg.browser[1];
+  for (char& c : b) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return b.find("android") != std::string::npos;
+}
+
 // validate-connection.ts:16 getUserAgent — the config subset the pairing path needs.
 void fillUserAgent(proto::ClientPayload_UserAgent* ua, const Config& cfg) {
   auto* v = ua->mutable_appversion();
   v->set_primary(cfg.version[0]);
   v->set_secondary(cfg.version[1]);
   v->set_tertiary(cfg.version[2]);
-  ua->set_platform(proto::ClientPayload_UserAgent_Platform_WEB);
+  ua->set_platform(isAndroidBrowser(cfg) ? proto::ClientPayload_UserAgent_Platform_ANDROID
+                                         : proto::ClientPayload_UserAgent_Platform_WEB);
   ua->set_releasechannel(proto::ClientPayload_UserAgent_ReleaseChannel_RELEASE);
   ua->set_osversion("0.1");
   ua->set_device("Desktop");
@@ -58,13 +66,16 @@ proto::ClientPayload baseClientPayload(const Config& cfg) {
   p.set_connecttype(proto::ClientPayload_ConnectType_WIFI_UNKNOWN);
   p.set_connectreason(proto::ClientPayload_ConnectReason_USER_ACTIVATED);
   fillUserAgent(p.mutable_useragent(), cfg);
-  // validate-connection.ts getWebInfo (PLATFORM_MAP).
-  auto sub = proto::ClientPayload_WebInfo_WebSubPlatform_WEB_BROWSER;
-  if (cfg.syncFullHistory && cfg.browser[1] == "Desktop") {
-    if (cfg.browser[0] == "Mac OS") sub = proto::ClientPayload_WebInfo_WebSubPlatform_DARWIN;
-    if (cfg.browser[0] == "Windows") sub = proto::ClientPayload_WebInfo_WebSubPlatform_WIN_HYBRID;
+  // validate-connection.ts getWebInfo (PLATFORM_MAP); none for Android.
+  if (!isAndroidBrowser(cfg)) {
+    auto sub = proto::ClientPayload_WebInfo_WebSubPlatform_WEB_BROWSER;
+    if (cfg.syncFullHistory && cfg.browser[1] == "Desktop") {
+      if (cfg.browser[0] == "Mac OS") sub = proto::ClientPayload_WebInfo_WebSubPlatform_DARWIN;
+      if (cfg.browser[0] == "Windows") sub = proto::ClientPayload_WebInfo_WebSubPlatform_WIN_HYBRID;
+    }
+    p.mutable_webinfo()->set_websubplatform(sub);
   }
-  p.mutable_webinfo()->set_websubplatform(sub);
+  if (cfg.pushName && !cfg.pushName->empty()) p.set_pushname(*cfg.pushName);
   return p;
 }
 
@@ -138,6 +149,14 @@ proto::ClientPayload generateRegistrationNode(const AuthCreds& creds, const Conf
 }
 
 // companion-reg-client-utils.ts — CompanionWebClientType mapping.
+std::string getPlatformId(const std::string& browser) {
+  std::string up = browser;
+  for (char& c : up) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  proto::DeviceProps_PlatformType t;
+  if (proto::DeviceProps_PlatformType_Parse(up, &t) && t != 0) return std::to_string(static_cast<int>(t));
+  return "1";  // chrome
+}
+
 std::string getCompanionPlatformId(const std::array<std::string, 2>& browser) {
   const std::string& os = browser[0];
   const std::string& name = browser[1];

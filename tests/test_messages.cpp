@@ -640,3 +640,120 @@ TEST(Send, ReportingTokenMatchesBaileys) {
     }
   });
 }
+
+// ---------------------------------------------------------------- messages.ts helpers
+
+TEST(MessageHelpers, DeviceAndUrlMatchBaileys) {
+  // expectations produced by baileys@7.0.0-rc14
+  const std::vector<std::pair<std::string, std::string>> devices = {
+      {"3A1234567890ABCDEF12", "ios"},           {"3EB0123456789ABCDEF0123", "unknown"},
+      {"ABCDEFGHIJKLMNOPQRSTU", "android"},      {"0123456789abcdef0123456789abcdef", "android"},
+      {"3F12", "desktop"},                       {"ABCDEFGHIJKLMNOPQR", "desktop"},
+      {"XYZ", "unknown"},                        {"3EB0123456789ABCDEF012", "web"}};
+  for (const auto& [id, dev] : devices) EXPECT_EQ(utils::getDevice(id), dev) << id;
+  EXPECT_EQ(utils::extractUrlFromText("see https://example.com/a?b=1 now"),
+            std::optional<std::string>("https://example.com/a?b=1"));
+  EXPECT_EQ(utils::extractUrlFromText("http://no.tls"), std::nullopt);
+  EXPECT_EQ(utils::extractUrlFromText("x https://user:pw@evil.com/ y https://ok.org"),
+            std::optional<std::string>("https://ok.org"));
+}
+
+TEST(MessageHelpers, AggregatesPollVotesAndEventResponses) {
+  proto::WebMessageInfo poll;
+  auto* pc = poll.mutable_message()->mutable_pollcreationmessagev3();
+  pc->set_name("Lunch?");
+  pc->add_options()->set_optionname("Pizza");
+  pc->add_options()->set_optionname("Sushi");
+  auto hash = [](const std::string& s) {
+    const Bytes h = crypto::sha256(Bytes(s.begin(), s.end()));
+    return std::string(h.begin(), h.end());
+  };
+  auto vote = [&](const std::string& voter, bool fromMe, std::vector<std::string> options) {
+    proto::PollUpdate u;
+    u.mutable_pollupdatemessagekey()->set_remotejid(voter);
+    u.mutable_pollupdatemessagekey()->set_fromme(fromMe);
+    for (const auto& o : options) u.mutable_vote()->add_selectedoptions(o);
+    return u;
+  };
+  utils::updateMessageWithPollUpdate(poll, vote("a@s.whatsapp.net", false, {hash("Pizza")}));
+  utils::updateMessageWithPollUpdate(poll, vote("b@s.whatsapp.net", false, {hash("Pizza"), hash("Sushi")}));
+  utils::updateMessageWithPollUpdate(poll, vote("", true, {hash("Other")}));
+  utils::updateMessageWithPollUpdate(poll, vote("a@s.whatsapp.net", false, {hash("Sushi")}));  // a changes the vote
+  utils::updateMessageWithPollUpdate(poll, vote("b@s.whatsapp.net", false, {}));               // b retracts
+  const auto votes = utils::getAggregateVotesInPollMessage(poll, "me@s.whatsapp.net");
+  ASSERT_EQ(votes.size(), 3u);
+  EXPECT_EQ(votes[0].name, "Pizza");
+  EXPECT_TRUE(votes[0].voters.empty());
+  EXPECT_EQ(votes[1].name, "Sushi");
+  EXPECT_EQ(votes[1].voters, std::vector<std::string>{"a@s.whatsapp.net"});
+  EXPECT_EQ(votes[2].name, "Unknown");
+  EXPECT_EQ(votes[2].voters, std::vector<std::string>{"me@s.whatsapp.net"});
+
+  proto::WebMessageInfo event;
+  auto respond = [&](const std::string& who, proto::Message_EventResponseMessage_EventResponseType t) {
+    proto::EventResponse r;
+    r.mutable_eventresponsemessagekey()->set_remotejid(who);
+    r.mutable_eventresponsemessage()->set_response(t);
+    utils::updateMessageWithEventResponse(event, r);
+  };
+  respond("a@s.whatsapp.net", proto::Message_EventResponseMessage_EventResponseType_GOING);
+  respond("b@s.whatsapp.net", proto::Message_EventResponseMessage_EventResponseType_MAYBE);
+  respond("a@s.whatsapp.net", proto::Message_EventResponseMessage_EventResponseType_NOT_GOING);
+  const auto responses = utils::getAggregateResponsesInEventMessage(event);
+  ASSERT_EQ(responses.size(), 3u);
+  EXPECT_TRUE(responses[0].responders.empty());
+  EXPECT_EQ(responses[1].responders, std::vector<std::string>{"a@s.whatsapp.net"});
+  EXPECT_EQ(responses[2].responders, std::vector<std::string>{"b@s.whatsapp.net"});
+
+  proto::WebMessageInfo msg;
+  proto::Reaction r;
+  r.mutable_key()->set_remotejid("a@s.whatsapp.net");
+  r.set_text("👍");
+  utils::updateMessageWithReaction(msg, r);
+  r.set_text("❤️");
+  utils::updateMessageWithReaction(msg, r);
+  ASSERT_EQ(msg.reactions_size(), 1);
+  EXPECT_EQ(msg.reactions(0).text(), "❤️");
+  proto::UserReceipt rc;
+  rc.set_userjid("a@s.whatsapp.net");
+  rc.set_receipttimestamp(1);
+  utils::updateMessageWithReceipt(msg, rc);
+  rc.clear_receipttimestamp();
+  rc.set_readtimestamp(2);
+  utils::updateMessageWithReceipt(msg, rc);
+  ASSERT_EQ(msg.userreceipt_size(), 1);
+  EXPECT_EQ(msg.userreceipt(0).receipttimestamp(), 1);
+  EXPECT_EQ(msg.userreceipt(0).readtimestamp(), 2);
+}
+
+// ---------------------------------------------------------------- WAM
+
+#include "wam/wam.h"
+
+TEST(Wam, EncodesLikeBaileys) {
+  wam::BinaryInfo info;
+  info.sequence = 300;
+  info.events.push_back({"WamDroppedEvent",
+                         {{"droppedEventCode", int64_t(5)}, {"droppedEventCount", int64_t(70000)}, {"isFromWamsys", true}},
+                         {}});
+  info.events.push_back({"MetaVerifiedInteraction",
+                         {{"businessOwnerJid", std::string("x@s.whatsapp.net")},
+                          {"businessOwnerPlatform", int64_t(2)},
+                          {"metaVerifiedInteractionAction", int64_t(300)}},
+                         {{"appVersion", std::string("2.3000.1")}, {"appIsBetaRelease", false}}});
+  info.events.push_back({"WamDroppedEvent",
+                         {{"droppedEventCode", 1.5}, {"droppedEventCount", int64_t(-40000)}},
+                         {{"appVersion", std::string(300, 'a')}}});
+  info.events.push_back({"WamDroppedEvent", {{"droppedEventCode", int64_t(5000000000)}}, {}});
+  // baileys@7.0.0-rc14 encodeWAM of the same events
+  const std::string expected =
+      "V0FNBQEBLAA5BhH/MQEFUQJwEQEAJgOAEQgyLjMwMDAuMRAVOQYT/4EBEHhAcy53aGF0c2FwcC5uZXQxAgJGAywBkBEsAWFhYWFhYWFhYWFhYW"
+      "FhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh"
+      "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYW"
+      "FhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh"
+      "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYTkGEf9xAQAAAAAAAPg/VgLAY///OQYR/3YBAAAAIF+g8kE=";
+  EXPECT_EQ(base64Encode(wam::encodeWAM(info)), expected);
+  wam::BinaryInfo bad;
+  bad.events.push_back({"WamDroppedEvent", {{"droppedEventCode", std::monostate{}}}, {}});
+  EXPECT_THROW(wam::encodeWAM(bad), std::invalid_argument);
+}

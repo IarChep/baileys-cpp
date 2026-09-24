@@ -1,6 +1,7 @@
 #include "utils/messages.h"
 
 #include <algorithm>
+#include <regex>
 
 #include "binary/jid.h"
 #include "crypto/cipher.h"
@@ -487,6 +488,113 @@ std::string generateParticipantHashV2(std::vector<std::string> participants) {
   std::string joined;
   for (const auto& p : participants) joined += p;
   return "2:" + base64Encode(crypto::sha256(toBytes(joined))).substr(0, 6);
+}
+
+
+// ---------------------------------------------------------------- messages.ts helpers
+
+std::optional<std::string> extractUrlFromText(const std::string& text) {
+  static const std::regex kUrl(R"(https:\/\/(?![^:@\/\s]+:[^:@\/\s]+@)[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}(:\d+)?(\/[^\s]*)?)");
+  std::smatch m;
+  if (!std::regex_search(text, m, kUrl)) return std::nullopt;
+  return m.str(0);
+}
+
+std::string getDevice(const std::string& id) {
+  static const std::regex ios("^3A.{18}$"), web("^3E.{20}$"), android("^(.{21}|.{32})$"), desktop("^(3F|.{18}$)");
+  if (std::regex_search(id, ios)) return "ios";
+  if (std::regex_search(id, web)) return "web";
+  if (std::regex_search(id, android)) return "android";
+  if (std::regex_search(id, desktop)) return "desktop";
+  return "unknown";
+}
+
+namespace {
+std::string author(const proto::MessageKey& k, const std::string& meId = "me") {
+  return getKeyAuthor(WAMessageKey::fromProto(k), meId);
+}
+// Keeps the entries whose author differs from `authorId` (in order).
+template <class Repeated, class KeyOf>
+void dropAuthor(Repeated* list, const std::string& authorId, KeyOf keyOf) {
+  Repeated kept;
+  for (const auto& e : *list)
+    if (author(keyOf(e)) != authorId) *kept.Add() = e;
+  list->Swap(&kept);
+}
+}  // namespace
+
+void updateMessageWithReceipt(proto::WebMessageInfo& msg, const proto::UserReceipt& receipt) {
+  for (auto& r : *msg.mutable_userreceipt()) {
+    if (r.userjid() == receipt.userjid()) {
+      r.MergeFrom(receipt);  // Object.assign
+      return;
+    }
+  }
+  *msg.add_userreceipt() = receipt;
+}
+
+void updateMessageWithReaction(proto::WebMessageInfo& msg, proto::Reaction reaction) {
+  const std::string authorId = author(reaction.key());
+  dropAuthor(msg.mutable_reactions(), authorId, [](const proto::Reaction& r) -> const proto::MessageKey& { return r.key(); });
+  if (!reaction.has_text()) reaction.set_text("");
+  *msg.add_reactions() = std::move(reaction);
+}
+
+void updateMessageWithPollUpdate(proto::WebMessageInfo& msg, const proto::PollUpdate& update) {
+  const std::string authorId = author(update.pollupdatemessagekey());
+  dropAuthor(msg.mutable_pollupdates(), authorId,
+             [](const proto::PollUpdate& u) -> const proto::MessageKey& { return u.pollupdatemessagekey(); });
+  if (update.vote().selectedoptions_size()) *msg.add_pollupdates() = update;
+}
+
+void updateMessageWithEventResponse(proto::WebMessageInfo& msg, const proto::EventResponse& update) {
+  const std::string authorId = author(update.eventresponsemessagekey());
+  dropAuthor(msg.mutable_eventresponses(), authorId,
+             [](const proto::EventResponse& u) -> const proto::MessageKey& { return u.eventresponsemessagekey(); });
+  *msg.add_eventresponses() = update;
+}
+
+std::vector<PollVoteAggregation> getAggregateVotesInPollMessage(const proto::WebMessageInfo& msg,
+                                                                const std::string& meId) {
+  const proto::Message& m = msg.message();
+  const auto& opts = m.pollcreationmessage().options_size()     ? m.pollcreationmessage().options()
+                     : m.pollcreationmessagev2().options_size() ? m.pollcreationmessagev2().options()
+                                                                : m.pollcreationmessagev3().options();
+  std::vector<std::string> order;  // option hashes, in insertion order
+  std::map<std::string, PollVoteAggregation> byHash;
+  for (const auto& opt : opts) {
+    const std::string& name = opt.optionname();
+    const Bytes h = crypto::sha256(Bytes(name.begin(), name.end()));
+    const std::string hash(h.begin(), h.end());
+    if (!byHash.count(hash)) order.push_back(hash);
+    byHash[hash] = {name, {}};
+  }
+  for (const auto& update : msg.pollupdates()) {
+    if (!update.has_vote()) continue;
+    for (const std::string& option : update.vote().selectedoptions()) {
+      auto it = byHash.find(option);
+      if (it == byHash.end()) {
+        order.push_back(option);
+        it = byHash.emplace(option, PollVoteAggregation{"Unknown", {}}).first;
+      }
+      it->second.voters.push_back(author(update.pollupdatemessagekey(), meId));
+    }
+  }
+  std::vector<PollVoteAggregation> out;
+  for (const auto& h : order) out.push_back(byHash[h]);
+  return out;
+}
+
+std::vector<EventResponseAggregation> getAggregateResponsesInEventMessage(const proto::WebMessageInfo& msg,
+                                                                          const std::string& meId) {
+  std::vector<EventResponseAggregation> out{{"GOING", {}}, {"NOT_GOING", {}}, {"MAYBE", {}}};
+  for (const auto& update : msg.eventresponses()) {
+    if (!update.eventresponsemessage().has_response()) continue;
+    const std::string type = proto::Message_EventResponseMessage_EventResponseType_Name(update.eventresponsemessage().response());
+    for (auto& agg : out)
+      if (agg.response == type) agg.responders.push_back(author(update.eventresponsemessagekey(), meId));
+  }
+  return out;
 }
 
 }  // namespace wa::utils
