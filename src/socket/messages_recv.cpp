@@ -762,7 +762,11 @@ bool MessagesRecvSocket::processNotification(const BinaryNode& n, WAMessage& msg
 }
 
 void MessagesRecvSocket::onServerSync(const std::string& collection) {
-  log::debug("server_sync for " + collection + " (app-state sync not implemented yet)");
+  try {
+    resyncAppState({collection}, false);
+  } catch (const std::exception& e) {
+    log::warn("failed to resync app state '" + collection + "': " + e.what());
+  }
 }
 
 void MessagesRecvSocket::onLinkCodeCompanionReg(const BinaryNode&) {

@@ -54,7 +54,9 @@ struct ProcessMessageContext {
   std::function<std::optional<proto::Message>(const WAMessageKey&)> getMessage;
   // Downloads + processes a history sync notification and emits
   // messaging-history.set (chats layer, M4). Unset: history is skipped.
-  std::function<void(const proto::Message_HistorySyncNotification&, const WAMessage&)> processHistorySync;
+  // isLatest: no history was processed before this one (creds snapshot).
+  std::function<void(const proto::Message_HistorySyncNotification&, const WAMessage&, bool isLatest)>
+      processHistorySync;
 };
 
 void processMessage(const WAMessage& message, ProcessMessageContext& ctx);

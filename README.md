@@ -31,7 +31,16 @@ media is re-requested from the phone automatically. Thumbnails, durations and
 waveforms are not generated (Baileys uses sharp/ffmpeg): pass them in if you
 have them.
 
-History/app-state sync, the groups API and newsletters follow; see
+**Chats work (M4).** History sync (`MessagingHistorySet`, inline bootstrap
+payloads and downloaded blobs, LID mappings, tc-tokens), app-state sync
+(LTHash, snapshots, patches, MAC checks, collections parked until their key
+arrives) and chat modifications via `chatModify`/`appPatch`: archive, mute,
+pin, mark read, clear, delete, star, contacts, labels, quick replies, push
+name, link previews. Also presence (`sendPresenceUpdate`, `presenceSubscribe`,
+`PresenceUpdate`), privacy settings, profile picture/status/name, blocklist,
+business profiles, call links, AB props and dirty bits.
+
+The groups API and newsletters follow; see
 [the roadmap](docs/superpowers/plans/2026-09-24-baileys-cpp-roadmap.md).
 
 ## Dependencies

@@ -179,7 +179,9 @@ void processMessage(const WAMessage& message, ProcessMessageContext& ctx) {
               else arr = arr.substr(0, arr.rfind(']')) + "," + entry + "]";
             });
           }
-          if (ctx.processHistorySync) ctx.processHistorySync(hist, message);
+          const std::string& processed = ctx.creds.processedHistoryMessagesJson;
+          const bool isLatest = processed.empty() || processed == "[]";
+          if (ctx.processHistorySync) ctx.processHistorySync(hist, message, isLatest);
         }
         break;
       }

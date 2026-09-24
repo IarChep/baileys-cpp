@@ -169,6 +169,26 @@ int main(int argc, char** argv) {
       for (const auto& c : u.calls) std::cout << "call " << c.status << " from " << c.from << "\n";
     });
 
+    // History + app-state sync (Baileys example: messaging-history.set, chats.update).
+    sock.ev.on<wa::MessagingHistorySet>([](const wa::MessagingHistorySet& h) {
+      std::cout << "history sync (type " << h.syncType.value_or(-1) << ", progress " << h.progress.value_or(0)
+                << "%): " << h.chats.size() << " chats, " << h.contacts.size() << " contacts, "
+                << h.messages.size() << " messages\n";
+    });
+    sock.ev.on<wa::ChatsUpdate>([](const wa::ChatsUpdate& u) {
+      for (const auto& c : u.updates) {
+        std::cout << "chat update " << c.id();
+        if (c.has_archived()) std::cout << " archived=" << c.archived();
+        if (c.has_muteendtime()) std::cout << " muteEnd=" << c.muteendtime();
+        if (c.has_pinned()) std::cout << " pinned=" << c.pinned();
+        if (c.has_unreadcount()) std::cout << " unread=" << static_cast<int32_t>(c.unreadcount());
+        std::cout << "\n";
+      }
+    });
+    sock.ev.on<wa::PresenceUpdate>([](const wa::PresenceUpdate& p) {
+      for (const auto& [who, d] : p.presences) std::cout << "presence " << who << ": " << d.lastKnownPresence << "\n";
+    });
+
     if (echo) std::cout << "echo bot: on\n";
     sock.connect();
     wa::socket::NextAction next = sock.waitForClose();

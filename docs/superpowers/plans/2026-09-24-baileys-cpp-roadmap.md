@@ -16,7 +16,7 @@ commits.
 | M2c | Receiving messages: decrypt, acks/receipts, retries, notifications | `Socket/messages-recv.ts`, `Utils/decode-wa-message.ts`, `message-retry-manager.ts`, `process-message.ts` | done |
 | M2d | Sending messages: relay to devices/groups, message content builders, read receipts | `Socket/messages-send.ts`, `Utils/messages.ts` | done (media content: M3) |
 | M3 | Media: media conn, encrypt/upload/download, media messages | `Utils/messages-media.ts` | done (no thumbnail/duration/waveform generation) |
-| M4 | Chats: history sync, app-state sync (LTHash), chat modify, presence, profile, privacy, blocklist | `Socket/chats.ts`, `Utils/chat-utils.ts`, `history.ts`, `lt-hash.ts`, `sync-action-utils.ts` | |
+| M4 | Chats: history sync, app-state sync (LTHash), chat modify, presence, profile, privacy, blocklist | `Socket/chats.ts`, `Utils/chat-utils.ts`, `history.ts`, `lt-hash.ts`, `sync-action-utils.ts` | done (profile pictures are not resized: pass a 640x640 JPEG) |
 | M5 | Groups and communities | `Socket/groups.ts`, `Socket/communities.ts` | |
 | M6 | Newsletters (channels), MEX GraphQL queries | `Socket/newsletter.ts`, `Socket/mex.ts` | |
 | M7 | Business, calls, bots, pairing code, remaining utilities | `Socket/business.ts`, `Utils/business.ts`, the remainder of `socket.ts` | |
@@ -45,15 +45,18 @@ kinds of tests:
   notification) and its offline-node queue. `schedule()` replaces
   `setTimeout` (placeholder resends, phone requests, tc-token index saves).
 - Baileys' event buffer (`ev.buffer()/flush()`) is not ported: events are
-  emitted as they happen. History sync (M4) will revisit this.
+  emitted as they happen, including during history and app-state sync, so a
+  store sees many small updates instead of one merged batch.
+- The sync state machine (`ChatsSocket::syncState()`: Connecting →
+  AwaitingInitialSync → Syncing → Online) and its timers (20 s initial-sync
+  wait, 120 s history "paused") follow `chats.ts`.
 - Media is held in memory for upload (IXWebSocket's HTTP client posts a
   string); downloads stream through `MediaDecryptor` to a sink. Automatic
   thumbnails, audio durations and waveforms are not ported (they need image
   and audio codecs); link previews are not fetched.
 - Parts of the message path that need later milestones are hooks for now:
-  `server_sync`, history processing
-  and `fetchProps` (server AB props) need M4, `link_code_companion_reg`
-  needs pairing codes (M7). Link previews are taken from the caller
+  `link_code_companion_reg` needs pairing codes (M7), and `dirty` bits of
+  type `groups` need the groups API (M5). Link previews are taken from the caller
   (`AnyMessageContent::linkPreview`); nothing fetches web pages.
 - `GroupsSocket` holds only what sending needs (`groupMetadata`,
   `groupToggleEphemeral`); M5 fills in the rest of `groups.ts`.

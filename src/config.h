@@ -52,6 +52,14 @@ struct Config {
   // Transforms a message just before it is encrypted (recipient JIDs given).
   std::function<proto::Message(const proto::Message& msg, const std::vector<std::string>& jids)>
       patchMessageBeforeSending;
+  // ---- chats / history (SocketConfig) ----
+  // Whether to download + process a history sync chunk (default: all but FULL).
+  std::function<bool(const proto::Message_HistorySyncNotification&)> shouldSyncHistoryMessage;
+  struct AppStateMacVerification {
+    bool patch = false;
+    bool snapshot = false;
+  } appStateMacVerification;
+
   // ---- media ----
   std::vector<std::string> customUploadHosts;  // tried before media_conn's hosts
   int mediaUploadTimeoutMs = 0;                // 0 = default (60s)

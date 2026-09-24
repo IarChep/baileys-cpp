@@ -11,6 +11,7 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <zlib.h>
 #include <ixwebsocket/IXHttpServer.h>
 #include <ixwebsocket/IXWebSocketServer.h>
 
@@ -37,6 +38,7 @@
 #include "socket/socket.h"
 #include "socket/version.h"
 #include "utils/generics.h"
+#include "utils/chat_utils.h"
 #include "utils/media.h"
 #include "utils/messages.h"
 
@@ -228,6 +230,9 @@ class FakeWaServer {
   // Called for every stanza from the logged-in client (under mtx_); a
   // returned node is sent back to it.
   std::function<std::optional<BinaryNode>(const BinaryNode&)> stanzaHook;
+  // Answers an <iq> get/set itself (under mtx_): the returned children form
+  // the result, skipping the built-in handlers.
+  std::function<std::optional<std::vector<BinaryNode>>(const BinaryNode&)> iqHook;
 
   // Sends a stanza to the logged-in client.
   void deliver(const BinaryNode& n) {
@@ -354,6 +359,12 @@ class FakeWaServer {
       auto it = node.attrs.find(k);
       return it == node.attrs.end() ? std::string() : it->second;
     };
+    if (iqHook && node.tag == "iq" && (attr("type") == "get" || attr("type") == "set")) {
+      if (auto children = iqHook(node)) {
+        reply(ws, node, std::move(*children));
+        return;
+      }
+    }
     if (node.tag == "iq" && attr("id") == "pd-1" && attr("type") == "result") {
       pairDeviceAcked = true;
     } else if (node.tag == "iq" && attr("id") == "pair-1" && attr("type") == "result") {
@@ -1425,6 +1436,405 @@ TEST(E2E, SendsDownloadsAndReuploadsMedia) {
     std::lock_guard<std::mutex> lk(server.mtx_);
     server.stanzaHook = nullptr;
   }
+
+  sock.reset();
+  std::filesystem::remove_all(folder);
+}
+
+// ---------------------------------------------------------------- M4: chats
+
+namespace {
+
+// The server's side of app-state sync: stored patches per collection, encoded
+// / checked with the same sync key the client got via APP_STATE_SYNC_KEY_SHARE.
+struct FakeAppState {
+  std::string keyIdB64;
+  proto::Message_AppStateSyncKeyData keyData;
+  std::map<std::string, std::vector<std::string>> patches;  // collection -> serialized SyncdPatch (v1..vN)
+  std::map<std::string, utils::LTHashState> states;
+  std::vector<std::string> received;  // collections the client pushed patches to
+
+  utils::AppStateKeyFetcher fetcher() const {
+    return [this](const std::string& id) -> std::optional<proto::Message_AppStateSyncKeyData> {
+      if (id != keyIdB64) return std::nullopt;
+      return keyData;
+    };
+  }
+  // A patch "another device" made.
+  void add(const utils::WAPatchCreate& create) {
+    auto enc = utils::encodeSyncdPatch(create, keyIdB64, states[create.type], fetcher());
+    states[create.type] = enc.state;
+    enc.patch.mutable_version()->set_version(uint64_t(enc.state.version));  // as the server stores it
+    patches[create.type].push_back(enc.patch.SerializeAsString());
+  }
+  // w:sync:app:state: stores pushed patches, returns the ones after `version`.
+  std::vector<BinaryNode> handle(const BinaryNode& iq) {
+    std::vector<BinaryNode> out;
+    const BinaryNode* sync = binary::getChild(iq, "sync");
+    if (!sync) return out;
+    for (const BinaryNode* c : binary::getChildren(*sync, "collection")) {
+      const std::string name = binary::attrOr(*c, "name");
+      const int64_t version = std::stoll(binary::attrOr(*c, "version", "0"));
+      auto& list = patches[name];
+      if (const BinaryNode* p = binary::getChild(*c, "patch")) {
+        const Bytes& b = std::get<Bytes>(p->content);
+        proto::SyncdPatch patch;
+        EXPECT_TRUE(patch.ParseFromArray(b.data(), int(b.size())));
+        EXPECT_EQ(version, int64_t(list.size())) << "patch not based on the latest version";
+        patch.mutable_version()->set_version(list.size() + 1);
+        // validate every MAC against our copy of the collection state
+        states[name] = [&] {
+          utils::LTHashState s = states[name];
+          auto r = utils::decodeSyncdPatch(patch, name, s, fetcher(), nullptr, true);
+          const auto keys = utils::mutationKeys(toBytes(keyData.keydata()));
+          EXPECT_EQ(toBytes(patch.snapshotmac()),
+                    utils::generateSnapshotMac(r.hash, int64_t(list.size() + 1), name, keys.snapshotMacKey));
+          s.version = int64_t(list.size() + 1);
+          s.hash = r.hash;
+          s.indexValueMap = r.indexValueMap;
+          return s;
+        }();
+        list.push_back(patch.SerializeAsString());
+        received.push_back(name);
+        continue;
+      }
+      std::vector<BinaryNode> ps;
+      for (size_t v = size_t(version); v < list.size(); ++v)
+        ps.push_back(binary::node("patch", {}, Bytes(list[v].begin(), list[v].end())));
+      BinaryNode coll = binary::node("collection", {{"name", name}, {"version", std::to_string(list.size())}});
+      if (!ps.empty()) coll.content = std::vector<BinaryNode>{binary::node("patches", {}, std::move(ps))};
+      out.push_back(std::move(coll));
+    }
+    return {binary::node("sync", {}, std::move(out))};
+  }
+};
+
+Bytes zlibCompress(const std::string& in) {
+  uLongf n = compressBound(uLong(in.size()));
+  Bytes out(n);
+  EXPECT_EQ(compress(out.data(), &n, reinterpret_cast<const Bytef*>(in.data()), uLong(in.size())), Z_OK);
+  out.resize(n);
+  return out;
+}
+
+}  // namespace
+
+TEST(E2E, SyncsAppStateHistoryPresenceAndSettings) {
+  FakeWaServer server(Scenario::Normal);
+  const auto folder = tempDir("wa_e2e_chats");
+  {
+    auth::MultiFileAuthState pairingAuth(folder);
+    runPairing(server, pairingAuth);
+  }
+  const std::string peerJid = "15550009999@s.whatsapp.net";
+  const std::string peerLid = "88880009999@lid";
+  const std::string ownDevice = "123456789:3@lid";  // our phone
+
+  FakeAppState appState;
+  const Bytes keyId = crypto::randomBytes(6);
+  appState.keyIdB64 = wa::base64Encode(keyId);
+  appState.keyData.set_keydata(toStr(crypto::randomBytes(32)));
+  appState.keyData.set_timestamp(1700000000);
+  appState.keyData.mutable_fingerprint()->set_rawid(1);
+
+  std::vector<BinaryNode> blocklistSets;
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    server.usyncDevices[peerJid] = {0};
+    server.usyncLids[peerJid] = peerLid;
+    server.iqHook = [&](const BinaryNode& n) -> std::optional<std::vector<BinaryNode>> {
+      const std::string xmlns = binary::attrOr(n, "xmlns"), type = binary::attrOr(n, "type");
+      if (xmlns == "w:sync:app:state") return appState.handle(n);
+      if (xmlns == "blocklist" && type == "get")
+        return std::vector<BinaryNode>{binary::node(
+            "list", {}, std::vector<BinaryNode>{binary::node("item", {{"jid", "15550001111@s.whatsapp.net"}})})};
+      if (xmlns == "blocklist" && type == "set") {
+        blocklistSets.push_back(n);
+        return std::vector<BinaryNode>{};
+      }
+      if (xmlns == "privacy" && type == "get")
+        return std::vector<BinaryNode>{binary::node(
+            "privacy", {},
+            std::vector<BinaryNode>{binary::node("category", {{"name", "readreceipts"}, {"value", "all"}}),
+                                    binary::node("category", {{"name", "last"}, {"value", "contacts"}})})};
+      if (xmlns == "w:profile:picture" && type == "get")
+        return std::vector<BinaryNode>{binary::node("picture", {{"url", "https://pps.example/p.jpg"}, {"id", "1"}})};
+      return std::nullopt;
+    };
+  }
+
+  auth::MultiFileAuthState auth(folder);
+  auto sock = socket::makeWASocket(testConfig(server), auth.state());
+  sock->ev.on<socket::CredsUpdate>([&](const socket::CredsUpdate&) { auth.saveCreds(); });
+  MessageEvents events;
+  events.attach(*sock);
+  std::vector<ChatsUpdate> chats;
+  std::vector<ContactsUpsert> contacts;
+  std::vector<MessagingHistorySet> history;
+  std::vector<MessagingHistoryStatus> historyStatus;
+  std::vector<PresenceUpdate> presences;
+  sock->ev.on<ChatsUpdate>([&](const ChatsUpdate& e) { events.add(chats, e); });
+  sock->ev.on<ContactsUpsert>([&](const ContactsUpsert& e) { events.add(contacts, e); });
+  sock->ev.on<MessagingHistorySet>([&](const MessagingHistorySet& e) { events.add(history, e); });
+  sock->ev.on<MessagingHistoryStatus>([&](const MessagingHistoryStatus& e) { events.add(historyStatus, e); });
+  sock->ev.on<PresenceUpdate>([&](const PresenceUpdate& e) { events.add(presences, e); });
+  sock->connect();
+  ASSERT_TRUE(events.waitFor([&] { return events.open; }));
+
+  // init queries on open: props, blocklist, privacy
+  ASSERT_TRUE(server.waitForNode([](const BinaryNode& n) { return binary::attrOr(n, "xmlns") == "abt"; }));
+  ASSERT_TRUE(server.waitForNode([](const BinaryNode& n) {
+    return binary::attrOr(n, "xmlns") == "blocklist" && binary::attrOr(n, "type") == "get";
+  }));
+  ASSERT_TRUE(server.waitForNode([](const BinaryNode& n) { return binary::attrOr(n, "xmlns") == "privacy"; }));
+
+  std::optional<signal::PreKeyBundle> bundle;
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    bundle = server.clientBundle;
+  }
+  ASSERT_TRUE(bundle.has_value());
+  Peer phone;
+  phone.repo.injectE2ESession(FakeWaServer::kJid, *bundle);
+  int msgNo = 0;
+  auto fromPhone = [&](const proto::Message& m) {
+    const std::string id = "SELF" + std::to_string(++msgNo);
+    auto enc = phone.repo.encryptMessage(FakeWaServer::kJid, phone.encode(m));
+    server.deliver({"message",
+                    {{"from", ownDevice}, {"id", id}, {"t", "1700000100"}, {"type", "text"}, {"category", "peer"}},
+                    std::vector<BinaryNode>{encNode(enc.type, enc.ciphertext)}});
+    return id;
+  };
+
+  auto serverSync = [&](const std::string& collection, int version) {
+    server.deliver({"notification",
+                    {{"from", "s.whatsapp.net"}, {"type", "server_sync"}, {"id", "sync-" + collection}, {"t", "1700000200"}},
+                    std::vector<BinaryNode>{binary::node("collection", {{"name", collection}, {"version", std::to_string(version)}})}});
+  };
+  auto waitCreds = [&](auto pred) {
+    for (int i = 0; i < 100; ++i) {
+      if (pred(sock->creds())) return true;
+      std::this_thread::sleep_for(50ms);
+    }
+    return false;
+  };
+
+  // ---- a collection synced before we have its key waits for the key ----
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    utils::ChatModification pushName;
+    pushName.pushNameSetting = "Synced Name";
+    appState.add(utils::chatModificationToAppPatch(pushName, ""));
+  }
+  serverSync("critical_block", 1);
+  auto syncQueries = [&](const std::string& collection) {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    return std::count_if(server.received.begin(), server.received.end(), [&](const BinaryNode& n) {
+      if (binary::attrOr(n, "xmlns") != "w:sync:app:state") return false;
+      const BinaryNode* sync = binary::getChild(n, "sync");
+      const BinaryNode* c = sync ? binary::getChild(*sync, "collection") : nullptr;
+      return c && binary::attrOr(*c, "name") == collection;
+    });
+  };
+  ASSERT_TRUE(server.waitForNode([](const BinaryNode& n) { return isAckFor(n, "notification", "sync-critical_block"); }));
+  EXPECT_EQ(syncQueries("critical_block"), 2);  // one retry (with a snapshot), then parked
+  EXPECT_FALSE(sock->creds().me->name.has_value());
+
+  // ---- the phone shares the app-state sync key ----
+  proto::Message share;
+  share.mutable_protocolmessage()->set_type(proto::Message_ProtocolMessage_Type_APP_STATE_SYNC_KEY_SHARE);
+  auto* k = share.mutable_protocolmessage()->mutable_appstatesynckeyshare()->add_keys();
+  k->mutable_keyid()->set_keyid(toStr(keyId));
+  *k->mutable_keydata() = appState.keyData;
+  fromPhone(share);
+  ASSERT_TRUE(waitCreds([&](const auth::AuthCreds& c) { return c.myAppStateKeyId == appState.keyIdB64; }));
+  // ... which re-syncs the parked collection
+  ASSERT_TRUE(waitCreds([](const auth::AuthCreds& c) { return c.me->name == std::optional<std::string>("Synced Name"); }));
+  EXPECT_EQ(syncQueries("critical_block"), 3);
+
+  // ---- another device mutes a chat / edits a contact; server_sync ----
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    utils::ChatModification mute;
+    mute.mute = 1800000000000;
+    appState.add(utils::chatModificationToAppPatch(mute, peerJid));
+    utils::ChatModification contact;
+    proto::SyncActionValue_ContactAction ca;
+    ca.set_fullname("Peer Person");
+    ca.set_lidjid(peerLid);
+    contact.contact = ca;
+    appState.add(utils::chatModificationToAppPatch(contact, peerJid));
+  }
+  serverSync("regular_high", 1);
+  serverSync("critical_unblock_low", 1);
+  ASSERT_TRUE(events.waitFor([&] {
+    for (const auto& u : chats)
+      for (const auto& c : u.updates)
+        if (c.id() == peerJid && c.muteendtime() == 1800000000000ull) return true;
+    return false;
+  })) << "mute not synced";
+  ASSERT_TRUE(events.waitFor([&] {
+    for (const auto& u : contacts)
+      for (const auto& c : u.contacts)
+        if (c.id == peerJid && c.name == std::optional<std::string>("Peer Person")) return true;
+    return false;
+  })) << "contact not synced";
+  {
+    auto v = auth.state().keys->getOne(auth::KeyType::AppStateSyncVersion, "regular_high");
+    ASSERT_TRUE(v);
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    const auto st = utils::LTHashState::fromJson(*v);
+    EXPECT_EQ(st.version, 1);
+    EXPECT_EQ(st.hash, appState.states["regular_high"].hash);  // same LTHash as the server's copy
+  }
+
+  // ---- we archive the chat: a patch based on v1, MACs valid, event emitted ----
+  utils::ChatModification archive;
+  archive.archive = true;
+  utils::LastMessage last;
+  last.key.remoteJid = peerJid;
+  last.key.id = "LASTMSG";
+  last.key.fromMe = false;
+  last.messageTimestamp = 1700000100;
+  archive.lastMessages.push_back(last);
+  sock->chatModify(archive, peerJid);
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    ASSERT_EQ(appState.received, std::vector<std::string>{"regular_low"});
+    ASSERT_EQ(appState.patches["regular_low"].size(), 1u);
+    proto::SyncdPatch p;
+    ASSERT_TRUE(p.ParseFromString(appState.patches["regular_low"][0]));
+    bool sawArchive = false;
+    utils::decodeSyncdPatch(p, "regular_low", utils::LTHashState{}, appState.fetcher(),
+                            [&](const utils::ChatMutation& m) {
+                              EXPECT_EQ(m.index, (std::vector<std::string>{"archive", peerJid}));
+                              EXPECT_TRUE(m.syncAction.value().archivechataction().archived());
+                              sawArchive = true;
+                            },
+                            true);
+    EXPECT_TRUE(sawArchive);
+  }
+  ASSERT_TRUE(events.waitFor([&] {
+    for (const auto& u : chats)
+      for (const auto& c : u.updates)
+        if (c.id() == peerJid && c.archived()) return true;
+    return false;
+  })) << "own archive not emitted";
+  {
+    auto v = auth.state().keys->getOne(auth::KeyType::AppStateSyncVersion, "regular_low");
+    ASSERT_TRUE(v);
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    EXPECT_EQ(utils::LTHashState::fromJson(*v).version, 1);
+    EXPECT_EQ(utils::LTHashState::fromJson(*v).hash, appState.states["regular_low"].hash);
+  }
+
+  // ---- history sync with an inline bootstrap payload ----
+  proto::HistorySync hs;
+  hs.set_synctype(proto::HistorySync_HistorySyncType_INITIAL_BOOTSTRAP);
+  hs.set_progress(100);
+  auto* conv = hs.add_conversations();
+  conv->set_id(peerJid);
+  conv->set_name("Peer Person");
+  conv->set_unreadcount(2);
+  auto* hm = conv->add_messages()->mutable_message();
+  hm->mutable_key()->set_remotejid(peerJid);
+  hm->mutable_key()->set_id("OLDMSG1");
+  hm->mutable_key()->set_fromme(false);
+  hm->set_messagetimestamp(1690000000);
+  hm->mutable_message()->set_conversation("old message");
+  auto* map = hs.add_phonenumbertolidmappings();
+  map->set_pnjid("15550002222@s.whatsapp.net");
+  map->set_lidjid("88880002222@lid");
+  proto::Message histMsg;
+  auto* hn = histMsg.mutable_protocolmessage();
+  hn->set_type(proto::Message_ProtocolMessage_Type_HISTORY_SYNC_NOTIFICATION);
+  hn->mutable_historysyncnotification()->set_synctype(proto::Message_HistorySyncType_INITIAL_BOOTSTRAP);
+  hn->mutable_historysyncnotification()->set_progress(100);
+  hn->mutable_historysyncnotification()->set_initialhistbootstrapinlinepayload(toStr(zlibCompress(hs.SerializeAsString())));
+  fromPhone(histMsg);
+  ASSERT_TRUE(events.waitFor([&] { return !history.empty(); })) << "no messaging-history.set";
+  {
+    std::lock_guard<std::mutex> lk(events.m);
+    const auto& h = history.front();
+    ASSERT_EQ(h.chats.size(), 1u);
+    EXPECT_EQ(h.chats[0].id(), peerJid);
+    EXPECT_EQ(h.chats[0].name(), "Peer Person");
+    ASSERT_EQ(h.messages.size(), 1u);
+    EXPECT_EQ(h.messages[0].key.id, "OLDMSG1");
+    EXPECT_EQ(h.messages[0].message().conversation(), "old message");
+    EXPECT_EQ(h.syncType, std::optional<int>(proto::HistorySync_HistorySyncType_INITIAL_BOOTSTRAP));
+    EXPECT_EQ(h.isLatest, std::optional<bool>(true));
+    EXPECT_TRUE(std::any_of(h.contacts.begin(), h.contacts.end(), [&](const Contact& c) {
+      return c.id == peerJid && c.name == std::optional<std::string>("Peer Person");
+    }));
+    ASSERT_FALSE(historyStatus.empty());
+    EXPECT_EQ(historyStatus.front().status, "complete");
+  }
+  EXPECT_EQ(sock->signalRepository().lidMapping().getLIDForPN("15550002222@s.whatsapp.net"),
+            std::optional<std::string>("88880002222@lid"));
+  ASSERT_TRUE(waitCreds([](const auth::AuthCreds& c) { return c.processedHistoryMessagesJson.find("SELF") != std::string::npos; }));
+
+  // ---- presence ----
+  server.deliver({"presence", {{"from", peerJid}, {"type", "unavailable"}, {"last", "1700000500"}}, std::monostate{}});
+  server.deliver({"chatstate", {{"from", peerJid}},
+                  std::vector<BinaryNode>{binary::node("composing", {{"media", "audio"}})}});
+  ASSERT_TRUE(events.waitFor([&] { return presences.size() >= 2; }));
+  {
+    std::lock_guard<std::mutex> lk(events.m);
+    const PresenceData& a = presences[0].presences.at(peerJid);
+    EXPECT_EQ(a.lastKnownPresence, "unavailable");
+    EXPECT_EQ(a.lastSeen, std::optional<int64_t>(1700000500));
+    EXPECT_EQ(presences[1].presences.at(peerJid).lastKnownPresence, "recording");
+  }
+  sock->sendPresenceUpdate("composing", peerJid);
+  auto chatstate = server.waitForNode([&](const BinaryNode& n) { return n.tag == "chatstate"; });
+  ASSERT_TRUE(chatstate);
+  EXPECT_EQ(binary::attrOr(*chatstate, "to"), peerJid);
+  EXPECT_EQ(binary::attrOr(*chatstate, "from"), FakeWaServer::kJid);
+  EXPECT_TRUE(binary::getChild(*chatstate, "composing"));
+  sock->presenceSubscribe(peerJid);
+  ASSERT_TRUE(server.waitForNode([&](const BinaryNode& n) {
+    return n.tag == "presence" && binary::attrOr(n, "type") == "subscribe" && binary::attrOr(n, "to") == peerJid;
+  }));
+
+  // ---- privacy, blocklist, profile ----
+  const auto privacy = sock->fetchPrivacySettings(true);
+  EXPECT_EQ(privacy.at("readreceipts"), "all");
+  EXPECT_EQ(privacy.at("last"), "contacts");
+  EXPECT_EQ(sock->fetchBlocklist(), std::vector<std::string>{"15550001111@s.whatsapp.net"});
+  sock->updateBlockStatus(peerJid, "block");
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    ASSERT_EQ(blocklistSets.size(), 1u);
+    const BinaryNode* item = binary::getChild(blocklistSets[0], "item");
+    ASSERT_TRUE(item);
+    EXPECT_EQ(binary::attrOr(*item, "action"), "block");
+    EXPECT_EQ(binary::attrOr(*item, "jid"), peerLid);
+    EXPECT_EQ(binary::attrOr(*item, "pn_jid"), peerJid);
+  }
+  sock->updateReadReceiptsPrivacy("none");
+  ASSERT_TRUE(server.waitForNode([](const BinaryNode& n) {
+    const BinaryNode* p = binary::getChild(n, "privacy");
+    const BinaryNode* c = p ? binary::getChild(*p, "category") : nullptr;
+    return c && binary::attrOr(*c, "name") == "readreceipts" && binary::attrOr(*c, "value") == "none";
+  }));
+  EXPECT_EQ(sock->profilePictureUrl(peerJid), std::optional<std::string>("https://pps.example/p.jpg"));
+  sock->updateProfileStatus("busy");
+  auto status = server.waitForNode([](const BinaryNode& n) { return binary::attrOr(n, "xmlns") == "status"; });
+  ASSERT_TRUE(status);
+  EXPECT_EQ(binary::getChildBuffer(*status, "status"), std::optional<Bytes>(toBytes("busy")));
+
+  // ---- dirty bits: the second account_sync cleans the first timestamp ----
+  auto dirty = [&](const std::string& ts) {
+    server.deliver({"ib", {{"from", "s.whatsapp.net"}},
+                    std::vector<BinaryNode>{binary::node("dirty", {{"type", "account_sync"}, {"timestamp", ts}})}});
+  };
+  dirty("1700000600");
+  ASSERT_TRUE(waitCreds([](const auth::AuthCreds& c) { return c.lastAccountSyncTimestamp == 1700000600; }));
+  dirty("1700000700");
+  auto clean = server.waitForNode([](const BinaryNode& n) { return binary::attrOr(n, "xmlns") == "urn:xmpp:whatsapp:dirty"; });
+  ASSERT_TRUE(clean);
+  EXPECT_EQ(binary::attrOr(*binary::getChild(*clean, "clean"), "timestamp"), "1700000600");
 
   sock.reset();
   std::filesystem::remove_all(folder);

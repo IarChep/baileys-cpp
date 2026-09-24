@@ -30,7 +30,7 @@ std::string str(yyjson_val* o, const char* k) {
 }
 Bytes b64(const std::string& s) { return base64Decode(s); }
 
-std::vector<std::string> strings(yyjson_val* arr) {
+std::vector<std::string> jsonStrings(yyjson_val* arr) {
   std::vector<std::string> out;
   json::forEachElement(arr, [&](yyjson_val* v) { out.push_back(json::getString(v)); });
   return out;
@@ -61,8 +61,8 @@ utils::AppStateKeyFetcher keyFetcher() {
 TEST(AppState, LtHashMatchesRustBridge) {
   json::forEachElement(V("ltHash"), [&](yyjson_val* c) {
     std::vector<Bytes> sub, add;
-    for (const auto& s : strings(json::get(c, "sub"))) sub.push_back(b64(s));
-    for (const auto& s : strings(json::get(c, "add"))) add.push_back(b64(s));
+    for (const auto& s : jsonStrings(json::get(c, "sub"))) sub.push_back(b64(s));
+    for (const auto& s : jsonStrings(json::get(c, "add"))) add.push_back(b64(s));
     EXPECT_EQ(base64Encode(utils::ltHashSubtractThenAdd(b64(str(c, "base")), sub, add)), str(c, "result"));
   });
   // add then subtract the same value is the identity
@@ -145,7 +145,7 @@ TEST(AppState, ChatModificationsMatchBaileys) {
     SCOPED_TRACE(name);
     ASSERT_TRUE(mods.count(name));
     const auto p = utils::chatModificationToAppPatch(mods[name].first, mods[name].second);
-    EXPECT_EQ(p.index, strings(json::get(c, "index")));
+    EXPECT_EQ(p.index, jsonStrings(json::get(c, "index")));
     EXPECT_EQ(p.type, str(c, "type"));
     EXPECT_EQ(p.apiVersion, json::getInt(json::get(c, "apiVersion")));
     EXPECT_EQ(static_cast<int>(p.operation), json::getInt(json::get(c, "operation")));
@@ -178,7 +178,7 @@ TEST(AppState, DecodesBaileysPatchesToTheSameState) {
     EXPECT_EQ(got, expected);
     std::vector<std::string> indexes;
     decoded.mutationMap.forEach([&](const utils::ChatMutation& m) { indexes.push_back(m.syncAction.index()); });
-    EXPECT_EQ(indexes, strings(json::get(coll, "mutationIndexes")));
+    EXPECT_EQ(indexes, jsonStrings(json::get(coll, "mutationIndexes")));
 
     // a corrupted patch MAC is rejected (the patch is skipped); in regular_low
     // every patch has its own index, so the hash has to differ
@@ -235,7 +235,7 @@ TEST(AppState, SnapshotMatchesBaileys) {
   EXPECT_EQ(base64Encode(decoded.state.hash), str(s, "hash"));
   std::vector<std::string> indexes;
   decoded.mutationMap.forEach([&](const utils::ChatMutation& m) { indexes.push_back(m.syncAction.index()); });
-  EXPECT_EQ(indexes, strings(json::get(s, "mutationIndexes")));
+  EXPECT_EQ(indexes, jsonStrings(json::get(s, "mutationIndexes")));
   // below the minimum version: state only, no mutations
   EXPECT_EQ(utils::decodeSyncdSnapshot(str(s, "name"), snap, keyFetcher(), 100, true).mutationMap.size(), 0u);
 }
@@ -254,7 +254,7 @@ TEST(AppState, SyncActionsEmitTheSameEvents) {
 
   int checked = 0;
   json::forEachElement(V("syncActions"), [&](yyjson_val* c) {
-    const std::vector<std::string> index = strings(json::get(c, "index"));
+    const std::vector<std::string> index = jsonStrings(json::get(c, "index"));
     json::Writer w;
     auto* arr = w.array();
     for (const auto& i : index) w.push(arr, w.str(i));
