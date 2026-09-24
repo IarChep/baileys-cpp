@@ -724,6 +724,11 @@ TEST(Version, ParsesSwJsClientRevision) {
   EXPECT_EQ(socket::parseWaWebVersion(R"(x={\"client_revision\": 1012345678})"),
             (std::array<int, 3>{2, 3000, 1012345678}));
   EXPECT_FALSE(socket::parseWaWebVersion("no revision here").has_value());
+  EXPECT_EQ(socket::parseBaileysDefaultsVersion("import x\n\nconst version = [2, 3000, 1027934701]\n"),
+            (std::array<int, 3>{2, 3000, 1027934701}));
+  EXPECT_FALSE(socket::parseBaileysDefaultsVersion("nothing").has_value());
+  EXPECT_TRUE(socket::isWABusinessPlatform("smba"));
+  EXPECT_FALSE(socket::isWABusinessPlatform("android"));
 }
 
 // ---------------------------------------------------------------- M2c: receiving

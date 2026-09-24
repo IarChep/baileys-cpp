@@ -48,5 +48,9 @@ std::string jidNormalizedUser(std::string_view jid);
 std::string transferDevice(std::string_view fromJid, std::string_view toJid);
 
 constexpr const char* STORIES_JID = "status@broadcast";
+constexpr const char* OFFICIAL_BIZ_JID = "16505361212@c.us";
+constexpr const char* SERVER_JID = "server@c.us";
+constexpr const char* PSA_WID = "0@c.us";
+constexpr const char* META_AI_JID = "13135550002@c.us";
 
 }  // namespace wa::binary

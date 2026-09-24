@@ -40,4 +40,30 @@ std::optional<std::array<int, 3>> fetchLatestWaWebVersion(const std::string& caF
   return parseWaWebVersion(res->body);
 }
 
+std::optional<std::array<int, 3>> parseBaileysDefaultsVersion(const std::string& defaultsTs) {
+  static const std::regex re(R"(const version = \[(\d+),\s*(\d+),\s*(\d+)\])");
+  std::smatch m;
+  if (!std::regex_search(defaultsTs, m, re)) return std::nullopt;
+  try {
+    return std::array<int, 3>{std::stoi(m[1]), std::stoi(m[2]), std::stoi(m[3])};
+  } catch (...) {
+    return std::nullopt;
+  }
+}
+
+std::optional<std::array<int, 3>> fetchLatestBaileysVersion(const std::string& caFile, int timeoutSecs) {
+  ix::HttpClient client;
+  ix::SocketTLSOptions tls;
+  tls.caFile = caFile;
+  client.setTLSOptions(tls);
+  ix::HttpRequestArgsPtr args = client.createRequest();
+  args->connectTimeout = timeoutSecs;
+  args->transferTimeout = timeoutSecs;
+  args->followRedirects = true;
+  ix::HttpResponsePtr res =
+      client.get("https://raw.githubusercontent.com/WhiskeySockets/Baileys/master/src/Defaults/index.ts", args);
+  if (!res || res->statusCode != 200) return std::nullopt;
+  return parseBaileysDefaultsVersion(res->body);
+}
+
 }  // namespace wa::socket
