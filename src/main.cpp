@@ -171,8 +171,9 @@ int main(int argc, char** argv) {
 
     // History + app-state sync (Baileys example: messaging-history.set, chats.update).
     sock.ev.on<wa::MessagingHistorySet>([](const wa::MessagingHistorySet& h) {
-      std::cout << "history sync (type " << h.syncType.value_or(-1) << ", progress " << h.progress.value_or(0)
-                << "%): " << h.chats.size() << " chats, " << h.contacts.size() << " contacts, "
+      std::cout << "history sync (type " << h.syncType.value_or(-1);
+      if (h.progress) std::cout << ", progress " << *h.progress << "%";
+      std::cout << "): " << h.chats.size() << " chats, " << h.contacts.size() << " contacts, "
                 << h.messages.size() << " messages\n";
     });
     sock.ev.on<wa::ChatsUpdate>([](const wa::ChatsUpdate& u) {
@@ -184,6 +185,9 @@ int main(int argc, char** argv) {
         if (c.has_unreadcount()) std::cout << " unread=" << static_cast<int32_t>(c.unreadcount());
         std::cout << "\n";
       }
+    });
+    sock.ev.on<wa::ContactsUpsert>([](const wa::ContactsUpsert& u) {
+      std::cout << "contacts upsert: " << u.contacts.size() << "\n";
     });
     sock.ev.on<wa::PresenceUpdate>([](const wa::PresenceUpdate& p) {
       for (const auto& [who, d] : p.presences) std::cout << "presence " << who << ": " << d.lastKnownPresence << "\n";

@@ -669,7 +669,18 @@ void processSyncAction(const ChatMutation& mutation, SyncActionContext& ctx) {
     ev.emit(SettingsUpdate{"channelsPersonalisedRecommendation",
                            protoToJson(action.privacysettingchannelspersonalisedrecommendationaction())});
   } else {
-    log::debug("unprocessable sync action for " + id);
+    // Baileys logs the whole action; name the action and its fields instead
+    std::string fields;
+    if (hasValue) {
+      const auto* refl = action.GetReflection();
+      std::vector<const google::protobuf::FieldDescriptor*> set;
+      refl->ListFields(action, &set);
+      for (const auto* f : set)
+        if (f->name() != "timestamp") fields += (fields.empty() ? "" : ",") + std::string(f->name());
+      if (!refl->GetUnknownFields(action).empty()) fields += fields.empty() ? "<unknown>" : ",<unknown>";
+    }
+    log::debug("unprocessable sync action '" + type + "' for " + (id.empty() ? "-" : id) + " (" +
+               (hasValue ? (fields.empty() ? "empty value" : fields) : "no value") + ")");
   }
 }
 
