@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
+#include <chrono>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -109,6 +111,17 @@ struct MediaUploadResult {
 using MediaUploadFn = std::function<MediaUploadResult(const Bytes& data, const MediaType& type,
                                                       const std::string& fileEncSha256B64)>;
 
+// SocketConfig.mediaCache (CacheStore): prepared media protos by
+// "<type>:<url>", so media sent from a URL is uploaded once.
+class MediaCache {
+ public:
+  virtual ~MediaCache() = default;
+  virtual std::optional<Bytes> get(const std::string& key) = 0;
+  virtual void set(const std::string& key, const Bytes& encodedMessage) = 0;
+};
+// In-memory MediaCache with a TTL.
+std::shared_ptr<MediaCache> makeMemoryMediaCache(std::chrono::milliseconds ttl = std::chrono::hours(1));
+
 // Types/Message.ts AnyMessageContent: set exactly one content field, plus
 // optional modifiers. `raw` sends a prepared proto.Message as-is.
 struct AnyMessageContent {
@@ -165,6 +178,7 @@ struct MessageGenerationOptions {
   std::string tlsCaFile;  // for MediaInput::url
   // Media encrypted with another type's keys (e.g. "thumbnail-link").
   std::string mediaTypeOverride;
+  std::shared_ptr<MediaCache> mediaCache;  // the socket passes Config::mediaCache
   // Builds link previews for texts with a URL and no linkPreview (the
   // socket sets it to getUrlInfo unless Config::linkPreviews is off).
   std::function<std::optional<UrlInfo>(const std::string& url)> getUrlInfo;

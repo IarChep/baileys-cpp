@@ -674,6 +674,7 @@ WAMessage MessagesSendSocket::sendMessage(const std::string& jid, const utils::A
   gen.userJid = me->id;
   gen.jid = jid;
   gen.tlsCaFile = config().tlsCaFile;
+  if (!gen.mediaCache) gen.mediaCache = config().mediaCache;
   if (!gen.upload)
     gen.upload = [this](const Bytes& data, const utils::MediaType& type, const std::string& sha) {
       return waUploadToServer(data, type, sha);

@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -8,6 +9,10 @@
 #include "common.h"
 #include "types/contact.h"
 #include "types/message.h"
+
+namespace wa::utils {
+class MediaCache;
+}
 
 namespace wa::auth {
 
@@ -98,6 +103,9 @@ struct Config {
   std::string mediaUrlScheme = "https";
   // Link previews for outgoing texts with a URL (getUrlInfo). Off by default:
   // Baileys only builds them when the optional link-preview-js is installed.
+  // SocketConfig.mediaCache: set (e.g. utils::makeMemoryMediaCache()) to
+  // upload media sent from the same URL only once. Unset by default.
+  std::shared_ptr<utils::MediaCache> mediaCache;
   bool linkPreviews = false;
   bool generateHighQualityLinkPreview = false;  // also upload the full image
   int linkPreviewImageThumbnailWidth = 192;

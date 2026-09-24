@@ -2821,3 +2821,42 @@ TEST(E2E, BuildsLinkPreviews) {
   EXPECT_FALSE(utils::generateWAMessageContent(text, gen).extendedtextmessage().has_title());
   EXPECT_TRUE(asked.empty());
 }
+
+TEST(E2E, MediaCacheUploadsUrlMediaOnce) {
+  FakeMediaServer web;
+  Bytes bmp(54 + 16 * 16 * 3, 0x30);
+  const uint8_t hdr[] = {'B', 'M', 0, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0, 16, 0, 0, 0,
+                         16, 0, 0, 0, 1, 0, 24, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+  std::copy(std::begin(hdr), std::end(hdr), bmp.begin());
+  std::fill(bmp.begin() + sizeof(hdr), bmp.begin() + 54, 0);
+  {
+    std::lock_guard<std::mutex> lk(web.mtx);
+    web.blobs["/cat.bmp"] = toStr(bmp);
+  }
+  int uploads = 0;
+  utils::MessageGenerationOptions opts;
+  opts.mediaCache = utils::makeMemoryMediaCache();
+  opts.upload = [&](const Bytes&, const utils::MediaType&, const std::string&) {
+    ++uploads;
+    utils::MediaUploadResult r;
+    r.directPath = "/v/t62/cat" + std::to_string(uploads);
+    r.mediaUrl = "https://mmg.whatsapp.net" + r.directPath;
+    return r;
+  };
+  utils::MediaMessageInput img;
+  img.media = utils::MediaInput::fromUrl("http://" + web.host() + "/cat.bmp");
+  img.caption = "first";
+  const proto::Message a = utils::prepareWAMessageMedia(img, "image", opts);
+  img.caption = "second";
+  const proto::Message b = utils::prepareWAMessageMedia(img, "image", opts);
+  EXPECT_EQ(uploads, 1);
+  EXPECT_EQ(a.imagemessage().directpath(), b.imagemessage().directpath());
+  EXPECT_EQ(a.imagemessage().mediakey(), b.imagemessage().mediakey());
+  EXPECT_EQ(b.imagemessage().caption(), "second");
+  EXPECT_EQ(b.imagemessage().width(), 16u);
+  utils::MediaMessageInput local;
+  local.media = utils::MediaInput::fromBytes(bmp);  // not from a URL: not cached
+  utils::prepareWAMessageMedia(local, "image", opts);
+  utils::prepareWAMessageMedia(local, "image", opts);
+  EXPECT_EQ(uploads, 3);
+}

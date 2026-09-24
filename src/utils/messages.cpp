@@ -7,6 +7,7 @@
 #include "crypto/cipher.h"
 #include "logger.h"
 #include "utils/audio.h"
+#include "utils/cache.h"
 #include "utils/generics.h"
 #include "utils/image.h"
 #include "wa_error.h"
@@ -139,17 +140,43 @@ std::string defaultMimetype(const MediaType& t) {
 }
 }  // namespace
 
+std::shared_ptr<MediaCache> makeMemoryMediaCache(std::chrono::milliseconds ttl) {
+  class Memory : public MediaCache {
+   public:
+    explicit Memory(std::chrono::milliseconds t) : cache_(t) {}
+    std::optional<Bytes> get(const std::string& key) override { return cache_.get(key); }
+    void set(const std::string& key, const Bytes& v) override { cache_.set(key, v); }
+
+   private:
+    TtlCache<std::string, Bytes> cache_;
+  };
+  return std::make_shared<Memory>(ttl);
+}
+
 proto::Message prepareWAMessageMedia(const MediaMessageInput& in, const MediaType& mediaType,
                                      const MessageGenerationOptions& opts) {
   if (!opts.upload) throw WaError("no upload function for media messages", 400);
-  const Bytes plain = readMediaInput(in.media, opts.tlsCaFile);
-
   proto::Message m;
   const FieldDescriptor* field = fieldByJsonName(m, mediaType + "Message");
   if (!field) throw WaError("Invalid media type: " + mediaType, 400);
-  google::protobuf::Message& media = *m.GetReflection()->MutableMessage(&m, field);
 
-  if (binary::isJidNewsletter(opts.jid)) {
+  // media from a URL is uploaded once per cache lifetime (mediaCache)
+  const std::string cacheKey = !in.media.url.empty() && opts.mediaCache ? mediaType + ":" + in.media.url : "";
+  bool cacheHit = false;
+  if (!cacheKey.empty()) {
+    if (auto cached = opts.mediaCache->get(cacheKey); cached && m.ParseFromArray(cached->data(), static_cast<int>(cached->size()))) {
+      log::debug("got media cache hit for " + cacheKey);
+      cacheHit = true;
+    } else {
+      m.Clear();
+    }
+  }
+  google::protobuf::Message& media = *m.GetReflection()->MutableMessage(&m, field);
+  const Bytes plain = cacheHit ? Bytes{} : readMediaInput(in.media, opts.tlsCaFile);
+
+  if (cacheHit) {
+    // the stored upload, with this call's fields applied below
+  } else if (binary::isJidNewsletter(opts.jid)) {
     // newsletters are not end-to-end encrypted: raw upload, keyed by its hash
     const Bytes sha = crypto::sha256(plain);
     const MediaUploadResult up = opts.upload(plain, mediaType, base64Encode(sha));
@@ -172,7 +199,7 @@ proto::Message prepareWAMessageMedia(const MediaMessageInput& in, const MediaTyp
   // extra info Baileys computes from the original (failures only logged)
   std::optional<Bytes> jpegThumbnail = in.jpegThumbnail;
   std::optional<uint32_t> width = in.width, height = in.height, seconds = in.seconds;
-  if (!binary::isJidNewsletter(opts.jid)) {
+  if (!cacheHit && !binary::isJidNewsletter(opts.jid)) {
     try {
       if (mediaType == "image" && !jpegThumbnail) {
         const ImageThumb thumb = extractImageThumb(plain);
@@ -201,6 +228,11 @@ proto::Message prepareWAMessageMedia(const MediaMessageInput& in, const MediaTyp
   if (in.gifPlayback) setBool(media, "gifPlayback", true);
   if (in.waveform) setField(media, "waveform", toStr(*in.waveform));
   if (in.isAnimated) setBool(media, "isAnimated", true);
+  if (!cacheKey.empty() && !cacheHit) {
+    log::debug("set media cache " + cacheKey);
+    const std::string encoded = m.SerializeAsString();
+    opts.mediaCache->set(cacheKey, Bytes(encoded.begin(), encoded.end()));
+  }
   return m;
 }
 
