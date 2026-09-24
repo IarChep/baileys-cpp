@@ -56,20 +56,23 @@ int main(int argc, char** argv) {
   // usage: baileys_cpp [--echo] [auth-folder]
   bool echo = std::getenv("WA_ECHO") != nullptr;
   bool download = false;
+  bool listGroups = false;
   std::string authFolder = "auth_info";
   for (int i = 1; i < argc; i++) {
     const std::string arg = argv[i];
     if (arg == "--echo") echo = true;
     else if (arg == "--download") download = true;
+    else if (arg == "--groups") listGroups = true;
     else authFolder = arg;
   }
   wa::auth::Config cfg;
 
   if (!std::getenv("WA_INTEGRATION")) {
     std::cout << "baileys_cpp: set WA_INTEGRATION=1 to connect to WhatsApp.\n"
-                 "usage: WA_INTEGRATION=1 baileys_cpp [--echo] [--download] [auth-folder]\n"
+                 "usage: WA_INTEGRATION=1 baileys_cpp [--echo] [--download] [--groups] [auth-folder]\n"
                  "  --echo      answer every new message with the same message (also WA_ECHO=1)\n"
-                 "  --download  save incoming photos/videos/voice notes/documents/stickers to media/\n";
+                 "  --download  save incoming photos/videos/voice notes/documents/stickers to media/\n"
+                 "  --groups    list the groups and communities we are in once connected\n";
     return 0;
   }
 
@@ -117,6 +120,23 @@ int main(int argc, char** argv) {
         }
       }
     });
+
+    if (listGroups) {
+      sock.ev.on<wa::socket::ConnectionUpdate>([&sock](const wa::socket::ConnectionUpdate& u) {
+        if (u.connection != "open") return;
+        try {
+          for (const auto& [jid, g] : sock.groupFetchAllParticipating()) {
+            std::cout << "group " << jid << " \"" << g.subject.value_or("") << "\" (" << g.size.value_or(0)
+                      << " members" << (g.isCommunity.value_or(false) ? ", community" : "")
+                      << (g.linkedParent ? ", in " + *g.linkedParent : "") << ")\n";
+          }
+          for (const auto& [jid, c] : sock.communityFetchAllParticipating())
+            std::cout << "community " << jid << " \"" << c.subject.value_or("") << "\"\n";
+        } catch (const std::exception& e) {
+          std::cout << "listing groups failed: " << e.what() << "\n";
+        }
+      });
+    }
 
     // Print incoming messages (Baileys example: sock.ev.on('messages.upsert', ...)).
     sock.ev.on<wa::MessagesUpsert>([&sock, echo, download](const wa::MessagesUpsert& u) {

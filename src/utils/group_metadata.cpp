@@ -14,6 +14,10 @@ std::optional<std::string> nonEmpty(const BinaryNode& n, const char* key) {
   if (v.empty()) return std::nullopt;
   return v;
 }
+std::string statusOf(const BinaryNode& p) {  // p.attrs.error || '200'
+  std::string e = attrOr(p, "error");
+  return e.empty() ? "200" : e;
+}
 std::optional<int64_t> num(const BinaryNode& n, const char* key) {
   try {
     return std::stoll(attrOr(n, key));
@@ -86,6 +90,68 @@ GroupMetadata extractGroupMetadata(const BinaryNode& result) {
   for (const BinaryNode* p : participants) m.participants.push_back(participantFromNode(*p));
   if (const BinaryNode* eph = getChild(*group, "ephemeral")) m.ephemeralDuration = num(*eph, "expiration");
   return m;
+}
+
+GroupMetadata extractCommunityMetadata(const BinaryNode& result) {
+  const BinaryNode* community = getChild(result, "community");
+  if (!community) throw WaError("Invalid community metadata response: missing <community> node");
+  GroupMetadata m;
+  if (const BinaryNode* desc = getChild(*community, "description")) {
+    m.desc = getChildString(*desc, "body");
+    m.descId = nonEmpty(*desc, "id");
+  }
+  const std::string cid = attrOr(*community, "id");
+  m.id = cid.find('@') != std::string::npos ? cid : jidEncode(cid, "g.us");
+  m.subject = attrOr(*community, "subject");
+  m.subjectOwner = nonEmpty(*community, "s_o");
+  m.subjectTime = num(*community, "s_t").value_or(0);
+  const auto participants = getChildren(*community, "participant");
+  m.size = static_cast<int>(participants.size());
+  m.creation = num(*community, "creation").value_or(0);
+  if (auto c = nonEmpty(*community, "creator")) m.owner = jidNormalizedUser(*c);
+  if (const BinaryNode* lp = getChild(*community, "linked_parent")) m.linkedParent = nonEmpty(*lp, "jid");
+  m.restrict = getChild(*community, "locked") != nullptr;
+  m.announce = getChild(*community, "announcement") != nullptr;
+  m.isCommunity = getChild(*community, "parent") != nullptr;
+  m.isCommunityAnnounce = getChild(*community, "default_sub_community") != nullptr;
+  m.joinApprovalMode = getChild(*community, "membership_approval_mode") != nullptr;
+  m.memberAddMode = getChildString(*community, "member_add_mode").value_or("") == "all_member_add";
+  for (const BinaryNode* p : participants) {
+    GroupParticipant gp;  // Baileys fills only id + admin here
+    gp.id = attrOr(*p, "jid");
+    gp.admin = nonEmpty(*p, "type");
+    m.participants.push_back(gp);
+  }
+  if (const BinaryNode* eph = getChild(*community, "ephemeral")) m.ephemeralDuration = num(*eph, "expiration");
+  m.addressingMode = getChildString(*community, "addressing_mode");
+  return m;
+}
+
+std::vector<GroupParticipantResult> participantResults(const BinaryNode& result, const std::string& action) {
+  std::vector<GroupParticipantResult> out;
+  const BinaryNode* n = getChild(result, action);
+  if (!n) return out;
+  for (const BinaryNode* p : getChildren(*n, "participant"))
+    out.push_back({statusOf(*p), attrOr(*p, "jid"), *p});
+  return out;
+}
+
+std::vector<GroupRequestResult> membershipRequestResults(const BinaryNode& result, const std::string& action) {
+  std::vector<GroupRequestResult> out;
+  const BinaryNode* n = getChild(result, "membership_requests_action");
+  const BinaryNode* a = n ? getChild(*n, action) : nullptr;
+  if (!a) return out;
+  for (const BinaryNode* p : getChildren(*a, "participant")) out.push_back({statusOf(*p), attrOr(*p, "jid")});
+  return out;
+}
+
+std::vector<std::map<std::string, std::string>> membershipApprovalRequests(const BinaryNode& result) {
+  std::vector<std::map<std::string, std::string>> out;
+  const BinaryNode* n = getChild(result, "membership_approval_requests");
+  if (!n) return out;
+  for (const BinaryNode* r : getChildren(*n, "membership_approval_request"))
+    out.emplace_back(r->attrs.begin(), r->attrs.end());
+  return out;
 }
 
 }  // namespace wa::utils

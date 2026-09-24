@@ -40,7 +40,14 @@ name, link previews. Also presence (`sendPresenceUpdate`, `presenceSubscribe`,
 `PresenceUpdate`), privacy settings, profile picture/status/name, blocklist,
 business profiles, call links, AB props and dirty bits.
 
-The groups API and newsletters follow; see
+**Groups and communities work (M5).** Create, leave, rename, describe,
+add/remove/promote/demote members, join requests, invite links and v4 invites,
+settings (announcement, locked, add mode, join approval, disappearing
+messages), `groupFetchAllParticipating` (also on `dirty` groups); communities
+with linked groups (`communityCreate`, `communityCreateGroup`,
+`communityLinkGroup`, `communityFetchLinkedGroups`, ...).
+
+Newsletters follow; see
 [the roadmap](docs/superpowers/plans/2026-09-24-baileys-cpp-roadmap.md).
 
 ## Dependencies

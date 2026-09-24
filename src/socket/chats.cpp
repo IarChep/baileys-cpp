@@ -902,7 +902,7 @@ void ChatsSocket::handleDirty(const BinaryNode& n) {
     } catch (...) {
     }
   } else if (type == "groups") {
-    // handled by the groups layer (M5)
+    // handled by GroupsSocket
   } else {
     log::info("received unknown sync " + type);
   }

@@ -77,7 +77,8 @@ target_link_libraries(wa_validate PUBLIC wa_auth wa_binary wa_proto qrcodegen)
 
 # Binary WebSocket client + WASocket orchestration
 add_library(wa_socket src/socket/ws_client.cpp src/socket/socket.cpp src/socket/version.cpp
-  src/socket/usync.cpp src/socket/chats.cpp src/socket/groups.cpp src/socket/messages_send.cpp src/socket/messages_recv.cpp)
+  src/socket/usync.cpp src/socket/chats.cpp src/socket/groups.cpp src/socket/messages_send.cpp src/socket/messages_recv.cpp
+  src/socket/communities.cpp)
 
 # Message pipeline utilities (Baileys Utils/*): decode/decrypt, processing,
 # retries, tc-tokens, group metadata.

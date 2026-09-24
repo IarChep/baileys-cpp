@@ -1839,3 +1839,296 @@ TEST(E2E, SyncsAppStateHistoryPresenceAndSettings) {
   sock.reset();
   std::filesystem::remove_all(folder);
 }
+
+// ---------------------------------------------------------------- M5: groups + communities
+
+TEST(E2E, ManagesGroupsAndCommunities) {
+  FakeWaServer server(Scenario::Normal);
+  const auto folder = tempDir("wa_e2e_groups");
+  {
+    auth::MultiFileAuthState pairingAuth(folder);
+    runPairing(server, pairingAuth);
+  }
+  const std::string group = "120363000000000001@g.us";
+  const std::string community = "120363000000000100@g.us";
+  const std::string subGroup = "120363000000000101@g.us";
+  const std::string alice = "15550000001@s.whatsapp.net", bob = "15550000002@s.whatsapp.net";
+
+  auto groupNode = [&](const std::string& id, std::vector<BinaryNode> extra = {}) {
+    std::vector<BinaryNode> kids{
+        binary::node("participant", {{"jid", "15551234567@s.whatsapp.net"}, {"type", "superadmin"}}),
+        binary::node("participant", {{"jid", alice}})};
+    for (auto& e : extra) kids.push_back(std::move(e));
+    return BinaryNode{"group",
+                      {{"id", id.substr(0, id.find('@'))},
+                       {"subject", "Test group"},
+                       {"s_t", "1700000000"},
+                       {"creation", "1700000000"},
+                       {"creator", "15551234567@s.whatsapp.net"},
+                       {"addressing_mode", "pn"}},
+                      std::move(kids)};
+  };
+  std::vector<BinaryNode> g2;  // every w:g2 request, in order
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    server.iqHook = [&](const BinaryNode& n) -> std::optional<std::vector<BinaryNode>> {
+      if (binary::attrOr(n, "xmlns") != "w:g2") return std::nullopt;
+      g2.push_back(n);
+      const std::string to = binary::attrOr(n, "to"), type = binary::attrOr(n, "type");
+      const auto& kids = binary::getAllChildren(n);
+      const BinaryNode& req = kids.at(0);
+      const std::string& tag = req.tag;
+      if (tag == "create" && binary::getChild(req, "parent"))  // community
+        return std::vector<BinaryNode>{binary::node("group", {{"id", community.substr(0, 18)}})};
+      if (tag == "create") {
+        if (binary::getChild(req, "linked_parent"))
+          return std::vector<BinaryNode>{binary::node("group", {{"id", subGroup.substr(0, 18)}})};
+        return std::vector<BinaryNode>{groupNode(group)};
+      }
+      if (tag == "query" && to == group)
+        return std::vector<BinaryNode>{groupNode(
+            group, {BinaryNode{"description",
+                               {{"id", "DESC1"}, {"participant", alice}, {"t", "1700000001"}},
+                               std::vector<BinaryNode>{binary::node("body", {}, toBytes("old desc"))}},
+                    binary::node("ephemeral", {{"expiration", "86400"}}),
+                    binary::node("announcement"), binary::node("member_add_mode", {}, toBytes("all_member_add"))})};
+      if (tag == "query" && to == community)
+        return std::vector<BinaryNode>{groupNode(community, {binary::node("parent")})};
+      if (tag == "query" && to == subGroup)
+        return std::vector<BinaryNode>{groupNode(subGroup, {binary::node("linked_parent", {{"jid", community}})})};
+      if (tag == "add" || tag == "remove") {
+        std::vector<BinaryNode> ps;
+        for (const BinaryNode* p : binary::getChildren(req, "participant")) {
+          BinaryNode r = binary::node("participant", {{"jid", binary::attrOr(*p, "jid")}});
+          if (binary::attrOr(*p, "jid") == bob) r.attrs["error"] = "403";
+          ps.push_back(r);
+        }
+        return std::vector<BinaryNode>{binary::node(tag, {}, std::move(ps))};
+      }
+      if (tag == "membership_approval_requests")
+        return std::vector<BinaryNode>{binary::node(
+            "membership_approval_requests", {},
+            std::vector<BinaryNode>{binary::node("membership_approval_request",
+                                                 {{"jid", bob}, {"request_method", "invite_link"}, {"request_time", "1700000002"}})})};
+      if (tag == "membership_requests_action") {
+        const BinaryNode& action = binary::getAllChildren(req).at(0);
+        return std::vector<BinaryNode>{binary::node(
+            "membership_requests_action", {},
+            std::vector<BinaryNode>{binary::node(action.tag, {}, std::vector<BinaryNode>{binary::node("participant", {{"jid", bob}})})})};
+      }
+      if (tag == "invite" && type == "get" && binary::attr(req, "code"))
+        return std::vector<BinaryNode>{groupNode(group)};
+      if (tag == "invite" && binary::attr(req, "code"))
+        return std::vector<BinaryNode>{binary::node(to == "@g.us" && binary::attrOr(req, "code") == "COMM" ? "community" : "group",
+                                                    {{"jid", binary::attrOr(req, "code") == "COMM" ? community : group}})};
+      if (tag == "invite") return std::vector<BinaryNode>{binary::node("invite", {{"code", type == "get" ? "CODE1" : "CODE2"}})};
+      if (tag == "participating" && binary::getChild(req, "participants")) {
+        BinaryNode comm{"community",
+                        {{"id", community.substr(0, 18)}, {"subject", "Comm"}, {"creation", "1700000000"}},
+                        std::vector<BinaryNode>{binary::node("parent"),
+                                                binary::node("participant", {{"jid", alice}, {"type", "admin"}})}};
+        return std::vector<BinaryNode>{binary::node("groups", {}, std::vector<BinaryNode>{groupNode(group)}),
+                                       binary::node("communities", {}, std::vector<BinaryNode>{comm})};
+      }
+      if (tag == "sub_groups")
+        return std::vector<BinaryNode>{binary::node(
+            "sub_groups", {},
+            std::vector<BinaryNode>{binary::node("group", {{"id", subGroup.substr(0, 18)}, {"subject", "Sub"}, {"creator", alice}, {"size", "3"}})})};
+      if (tag == "accept") return std::vector<BinaryNode>{};
+      return std::vector<BinaryNode>{};  // settings etc.
+    };
+  }
+
+  auth::MultiFileAuthState auth(folder);
+  auto sock = socket::makeWASocket(testConfig(server), auth.state());
+  sock->ev.on<socket::CredsUpdate>([&](const socket::CredsUpdate&) { auth.saveCreds(); });
+  MessageEvents events;
+  events.attach(*sock);
+  sock->connect();
+  ASSERT_TRUE(events.waitFor([&] { return events.open; }));
+  auto last = [&]() {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    return g2.back();
+  };
+  auto lastChild = [&]() { return binary::getAllChildren(last()).at(0); };
+
+  // ---- create + metadata ----
+  const GroupMetadata created = sock->groupCreate("Test group", {alice});
+  EXPECT_EQ(created.id, group);
+  EXPECT_EQ(created.subject, std::optional<std::string>("Test group"));
+  ASSERT_EQ(created.participants.size(), 2u);
+  EXPECT_EQ(created.participants[0].admin, std::optional<std::string>("superadmin"));
+  {
+    const BinaryNode c = lastChild();
+    EXPECT_EQ(c.tag, "create");
+    EXPECT_EQ(binary::attrOr(c, "subject"), "Test group");
+    EXPECT_FALSE(binary::attrOr(c, "key").empty());
+    EXPECT_EQ(binary::attrOr(*binary::getChild(c, "participant"), "jid"), alice);
+    EXPECT_EQ(binary::attrOr(last(), "to"), "@g.us");
+  }
+  const GroupMetadata meta = sock->groupMetadata(group);
+  EXPECT_EQ(meta.desc, std::optional<std::string>("old desc"));
+  EXPECT_EQ(meta.descId, std::optional<std::string>("DESC1"));
+  EXPECT_EQ(meta.ephemeralDuration, std::optional<int64_t>(86400));
+  EXPECT_EQ(meta.announce, std::optional<bool>(true));
+  EXPECT_EQ(meta.memberAddMode, std::optional<bool>(true));
+
+  // ---- participants ----
+  const auto added = sock->groupParticipantsUpdate(group, {alice, bob}, "add");
+  ASSERT_EQ(added.size(), 2u);
+  EXPECT_EQ(added[0].jid, alice);
+  EXPECT_EQ(added[0].status, "200");
+  EXPECT_EQ(added[1].status, "403");
+  const auto requests = sock->groupRequestParticipantsList(group);
+  ASSERT_EQ(requests.size(), 1u);
+  EXPECT_EQ(requests[0].at("jid"), bob);
+  EXPECT_EQ(requests[0].at("request_method"), "invite_link");
+  const auto approved = sock->groupRequestParticipantsUpdate(group, {bob}, "approve");
+  ASSERT_EQ(approved.size(), 1u);
+  EXPECT_EQ(approved[0].jid, bob);
+  EXPECT_EQ(approved[0].status, "200");
+  EXPECT_TRUE(binary::getChild(lastChild(), "approve"));
+
+  // ---- subject, description ----
+  sock->groupUpdateSubject(group, "New subject");
+  EXPECT_EQ(lastChild().tag, "subject");
+  EXPECT_EQ(std::get<Bytes>(lastChild().content), toBytes("New subject"));
+  sock->groupUpdateDescription(group, "new desc");
+  {
+    const BinaryNode d = lastChild();
+    EXPECT_EQ(d.tag, "description");
+    EXPECT_EQ(binary::attrOr(d, "prev"), "DESC1");
+    EXPECT_FALSE(binary::attrOr(d, "id").empty());
+    EXPECT_EQ(binary::getChildBuffer(d, "body"), std::optional<Bytes>(toBytes("new desc")));
+  }
+  sock->groupUpdateDescription(group, std::nullopt);
+  EXPECT_EQ(binary::attrOr(lastChild(), "delete"), "true");
+  EXPECT_FALSE(binary::attr(lastChild(), "id"));
+
+  // ---- invites ----
+  EXPECT_EQ(sock->groupInviteCode(group), std::optional<std::string>("CODE1"));
+  EXPECT_EQ(sock->groupRevokeInvite(group), std::optional<std::string>("CODE2"));
+  EXPECT_EQ(sock->groupAcceptInvite("ABC"), std::optional<std::string>(group));
+  EXPECT_EQ(sock->groupGetInviteInfo("ABC").id, group);
+  EXPECT_TRUE(sock->groupRevokeInviteV4(group, alice));
+  EXPECT_EQ(lastChild().tag, "revoke");
+
+  proto::Message_GroupInviteMessage invite;
+  invite.set_groupjid(group);
+  invite.set_invitecode("V4CODE");
+  invite.set_inviteexpiration(1700100000);
+  WAMessageKey inviteKey;
+  inviteKey.remoteJid = alice;
+  inviteKey.id = "INVITEMSG";
+  sock->groupAcceptInviteV4(inviteKey, invite);
+  {
+    const BinaryNode a = lastChild();
+    EXPECT_EQ(a.tag, "accept");
+    EXPECT_EQ(binary::attrOr(a, "code"), "V4CODE");
+    EXPECT_EQ(binary::attrOr(a, "expiration"), "1700100000");
+    EXPECT_EQ(binary::attrOr(a, "admin"), alice);
+    EXPECT_EQ(binary::attrOr(last(), "to"), group);
+  }
+  ASSERT_TRUE(events.waitFor([&] {
+    bool expired = false, stub = false;
+    for (const auto& u : events.updates)
+      for (const auto& x : u.updates)
+        if (x.key.id == "INVITEMSG" && x.update.message().groupinvitemessage().inviteexpiration() == 0) expired = true;
+    for (const auto& u : events.upserts)
+      for (const auto& m : u.messages)
+        if (m.key.remoteJid == group && m.info.messagestubtype() == proto::WebMessageInfo_StubType_GROUP_PARTICIPANT_ADD &&
+            m.key.participant == alice && m.firstStubParameter().find("\"id\":\"15551234567:12@s.whatsapp.net\"") != std::string::npos)
+          stub = true;
+    return expired && stub;
+  }));
+
+  // ---- settings ----
+  sock->groupSettingUpdate(group, "locked");
+  EXPECT_EQ(lastChild().tag, "locked");
+  sock->groupMemberAddMode(group, "admin_add");
+  EXPECT_EQ(lastChild().tag, "member_add_mode");
+  EXPECT_EQ(std::get<Bytes>(lastChild().content), toBytes("admin_add"));
+  sock->groupJoinApprovalMode(group, "on");
+  EXPECT_EQ(binary::attrOr(*binary::getChild(lastChild(), "group_join"), "state"), "on");
+  sock->groupToggleEphemeral(group, 0);
+  EXPECT_EQ(lastChild().tag, "not_ephemeral");
+  sock->groupLeave(group);
+  EXPECT_EQ(binary::attrOr(*binary::getChild(lastChild(), "group"), "id"), group);
+
+  // ---- dirty bits: groups -> refetch everything, emit, clean ----
+  server.deliver({"ib", {{"from", "s.whatsapp.net"}},
+                  std::vector<BinaryNode>{binary::node("dirty", {{"type", "groups"}, {"timestamp", "1700000800"}})}});
+  ASSERT_TRUE(events.waitFor([&] {
+    for (const auto& u : events.groups)
+      for (const auto& g : u.updates)
+        if (g.id == group && g.subject == std::optional<std::string>("Test group")) return true;
+    return false;
+  }));
+  auto clean = server.waitForNode([](const BinaryNode& n) {
+    const BinaryNode* c = binary::getChild(n, "clean");
+    return binary::attrOr(n, "xmlns") == "urn:xmpp:whatsapp:dirty" && c && binary::attrOr(*c, "type") == "groups";
+  });
+  ASSERT_TRUE(clean);
+
+  // ---- communities ----
+  const auto comm = sock->communityCreate("Comm", "about");
+  ASSERT_TRUE(comm);
+  EXPECT_EQ(comm->id, community);
+  EXPECT_EQ(comm->isCommunity, std::optional<bool>(true));
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    const BinaryNode& create = binary::getAllChildren(g2[g2.size() - 2]).at(0);  // before the metadata fetch
+    EXPECT_EQ(create.tag, "create");
+    const BinaryNode* desc = binary::getChild(create, "description");
+    ASSERT_TRUE(desc);
+    EXPECT_EQ(binary::attrOr(*desc, "id").size(), 12u);
+    EXPECT_EQ(binary::getChildBuffer(*desc, "body"), std::optional<Bytes>(toBytes("about")));
+    EXPECT_EQ(binary::attrOr(*binary::getChild(create, "parent"), "default_membership_approval_mode"), "request_required");
+    EXPECT_TRUE(binary::getChild(create, "allow_non_admin_sub_group_creation"));
+    EXPECT_TRUE(binary::getChild(create, "create_general_chat"));
+  }
+  const auto sub = sock->communityCreateGroup("Sub", {alice}, community);
+  ASSERT_TRUE(sub);
+  EXPECT_EQ(sub->id, subGroup);
+  EXPECT_EQ(sub->linkedParent, std::optional<std::string>(community));
+
+  const CommunityLinkedGroups linked = sock->communityFetchLinkedGroups(subGroup);
+  EXPECT_EQ(linked.communityJid, community);
+  EXPECT_FALSE(linked.isCommunity);
+  ASSERT_EQ(linked.linkedGroups.size(), 1u);
+  EXPECT_EQ(linked.linkedGroups[0].id, std::optional<std::string>(subGroup));
+  EXPECT_EQ(linked.linkedGroups[0].owner, std::optional<std::string>(alice));
+  EXPECT_EQ(linked.linkedGroups[0].size, std::optional<int64_t>(3));
+  EXPECT_EQ(binary::attrOr(last(), "to"), community);
+
+  sock->communityLinkGroup(group, community);
+  {
+    const BinaryNode l = lastChild();
+    EXPECT_EQ(l.tag, "links");
+    const BinaryNode* link = binary::getChild(l, "link");
+    ASSERT_TRUE(link);
+    EXPECT_EQ(binary::attrOr(*link, "link_type"), "sub_group");
+    EXPECT_EQ(binary::attrOr(*binary::getChild(*link, "group"), "jid"), group);
+  }
+  sock->communityUnlinkGroup(group, community);
+  EXPECT_EQ(binary::attrOr(lastChild(), "unlink_type"), "sub_group");
+  const auto removed = sock->communityParticipantsUpdate(community, {alice}, "remove");
+  ASSERT_EQ(removed.size(), 1u);
+  EXPECT_EQ(binary::attrOr(lastChild(), "linked_groups"), "true");
+  sock->communityJoinApprovalMode(community, "off");
+  EXPECT_EQ(binary::attrOr(*binary::getChild(lastChild(), "community_join"), "state"), "off");
+  EXPECT_EQ(sock->communityAcceptInvite("COMM"), std::optional<std::string>(community));
+  sock->communityLeave(community);
+  EXPECT_EQ(binary::attrOr(*binary::getChild(lastChild(), "community"), "id"), community);
+
+  const auto all = sock->communityFetchAllParticipating();
+  ASSERT_EQ(all.size(), 1u);
+  const GroupMetadata& c = all.at(community);
+  EXPECT_EQ(c.subject, std::optional<std::string>("Comm"));
+  EXPECT_EQ(c.isCommunity, std::optional<bool>(true));
+  ASSERT_EQ(c.participants.size(), 1u);
+  EXPECT_EQ(c.participants[0].admin, std::optional<std::string>("admin"));
+
+  sock.reset();
+  std::filesystem::remove_all(folder);
+}

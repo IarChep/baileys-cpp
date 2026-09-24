@@ -4,6 +4,8 @@
 #include <string>
 #include <vector>
 
+#include "binary/node.h"
+
 // Types/Contact.ts, Types/GroupMetadata.ts, Types/Call.ts.
 // Every optional field doubles as "Partial<>" for update events.
 namespace wa {
@@ -70,6 +72,32 @@ struct GroupMetadata {
   std::optional<std::string> author;
   std::optional<std::string> authorPn;
   std::optional<std::string> authorUsername;
+};
+
+// groupParticipantsUpdate / communityParticipantsUpdate result entry
+struct GroupParticipantResult {
+  std::string status;  // the <participant error=...> code, "200" on success
+  std::string jid;
+  binary::BinaryNode content;  // the whole <participant> node
+};
+// groupRequestParticipantsUpdate result entry
+struct GroupRequestResult {
+  std::string status;
+  std::string jid;
+};
+
+// communityFetchLinkedGroups
+struct LinkedGroup {
+  std::optional<std::string> id;
+  std::string subject;
+  std::optional<int64_t> creation;
+  std::optional<std::string> owner;
+  std::optional<int64_t> size;
+};
+struct CommunityLinkedGroups {
+  std::string communityJid;
+  bool isCommunity = false;
+  std::vector<LinkedGroup> linkedGroups;
 };
 
 // WACallUpdateType

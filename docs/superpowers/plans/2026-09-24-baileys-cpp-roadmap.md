@@ -17,7 +17,7 @@ commits.
 | M2d | Sending messages: relay to devices/groups, message content builders, read receipts | `Socket/messages-send.ts`, `Utils/messages.ts` | done (media content: M3) |
 | M3 | Media: media conn, encrypt/upload/download, media messages | `Utils/messages-media.ts` | done (no thumbnail/duration/waveform generation) |
 | M4 | Chats: history sync, app-state sync (LTHash), chat modify, presence, profile, privacy, blocklist | `Socket/chats.ts`, `Utils/chat-utils.ts`, `history.ts`, `lt-hash.ts`, `sync-action-utils.ts` | done (profile pictures are not resized: pass a 640x640 JPEG) |
-| M5 | Groups and communities | `Socket/groups.ts`, `Socket/communities.ts` | |
+| M5 | Groups and communities | `Socket/groups.ts`, `Socket/communities.ts` | done |
 | M6 | Newsletters (channels), MEX GraphQL queries | `Socket/newsletter.ts`, `Socket/mex.ts` | |
 | M7 | Business, calls, bots, pairing code, remaining utilities | `Socket/business.ts`, `Utils/business.ts`, the remainder of `socket.ts` | |
 
@@ -36,8 +36,9 @@ kinds of tests:
 
 ## Notes on the C++ shape
 
-- Layers are a class chain (`WASocket` → `ChatsSocket` → `MessagesSendSocket`
-  → `MessagesRecvSocket`); `makeWASocket()` returns the top one. Each layer's
+- Layers are a class chain (`WASocket` → `ChatsSocket` → `GroupsSocket` →
+  `MessagesSendSocket` → `MessagesRecvSocket` → `CommunitiesSocket`);
+  `makeWASocket()` returns the top one. Each layer's
   destructor calls `shutdown()` first, so no handler runs against a
   half-destroyed object.
 - Every stanza handler and listener runs on the socket's worker thread, which
@@ -55,8 +56,8 @@ kinds of tests:
   thumbnails, audio durations and waveforms are not ported (they need image
   and audio codecs); link previews are not fetched.
 - Parts of the message path that need later milestones are hooks for now:
-  `link_code_companion_reg` needs pairing codes (M7), and `dirty` bits of
-  type `groups` need the groups API (M5). Link previews are taken from the caller
+  `link_code_companion_reg` needs pairing codes (M7). Link previews are taken from the caller
   (`AnyMessageContent::linkPreview`); nothing fetches web pages.
-- `GroupsSocket` holds only what sending needs (`groupMetadata`,
-  `groupToggleEphemeral`); M5 fills in the rest of `groups.ts`.
+- `CommunitiesSocket` sits directly on `MessagesRecvSocket` for now; the
+  business layer (M7) goes in between, and the newsletter layer (M6) between
+  `GroupsSocket` and `MessagesSendSocket`, as in Baileys.
