@@ -72,7 +72,8 @@ WASocket::WASocket(auth::Config cfg, auth::AuthState& authState)
     : cfg_(std::move(cfg)), auth_(authState) {
   evBuffer_ = std::make_unique<EventBuffer>(
       ev, [this](std::chrono::milliseconds delay, std::function<void()> task) { schedule(delay, std::move(task)); });
-  keys_ = std::make_shared<auth::TransactionalKeyStore>(auth_.keys);
+  keys_ = std::make_shared<auth::TransactionalKeyStore>(auth_.keys, cfg_.transactionOpts.maxCommitRetries,
+                                                        cfg_.transactionOpts.delayBetweenTriesMs);
   signalRepository_ = std::make_unique<signal::SignalRepository>(
       [this]() { return creds(); }, *keys_,
       [this](const std::vector<std::string>& jids) { return pnFromLIDUSync(jids); });

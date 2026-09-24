@@ -68,6 +68,12 @@ struct Config {
   int defaultQueryTimeoutMs = 60'000;  // query() timeout
   int qrTimeoutMs = 0;               // 0 = Baileys default: 60s first QR, 20s after
 
+  // SocketConfig.transactionOpts: key-store commit retries.
+  struct TransactionOpts {
+    int maxCommitRetries = 10;
+    int delayBetweenTriesMs = 3000;
+  } transactionOpts;
+
   // Pinned root key of the Noise certificate chain. Unset = WA_CERT_DETAILS.PUBLIC_KEY.
   // Only the offline fake-server test overrides this.
   std::optional<Bytes> noiseCertRootKey;
