@@ -91,7 +91,7 @@ std::string getContentType(const proto::Message* content) {
   std::vector<const google::protobuf::FieldDescriptor*> fields;
   content->GetReflection()->ListFields(*content, &fields);
   for (const auto* f : fields) {
-    const std::string& k = f->json_name();
+    const std::string k(f->json_name());  // string_view in protobuf >= 22
     if ((k == "conversation" || k.find("Message") != std::string::npos) && k != "senderKeyDistributionMessage")
       return k;
   }
