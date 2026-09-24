@@ -29,12 +29,24 @@ class ChatsSocket : public WASocket {
 
   utils::PlaceholderResendCache& placeholderResendCache() { return placeholderResendCache_; }
 
+  // AB props from fetchProps (M4); Baileys' defaults until then.
+  struct ServerProps {
+    bool privacyTokenOn1to1 = true;         // 10518: attach tctoken to 1:1 messages
+    bool profilePicPrivacyToken = true;     // 9666
+    bool lidTrustedTokenIssueToLid = false;  // 14303: issue tctokens to the LID
+  };
+  ServerProps serverProps() const {
+    std::lock_guard<std::mutex> lk(privacyMtx_);
+    return serverProps_;
+  }
+
  protected:
   // History sync download/processing (chats layer, M4); unset until then.
   std::function<void(const proto::Message_HistorySyncNotification&, const WAMessage&)> processHistorySync_;
 
  private:
-  std::mutex privacyMtx_;
+  mutable std::mutex privacyMtx_;
+  ServerProps serverProps_;
   std::optional<std::map<std::string, std::string>> privacySettings_;
   utils::PlaceholderResendCache placeholderResendCache_;
 };

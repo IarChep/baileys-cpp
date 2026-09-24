@@ -1,0 +1,144 @@
+#pragma once
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "WAProto.pb.h"
+#include "binary/node.h"
+#include "common.h"
+#include "types/message.h"
+
+// Port of the content half of Baileys/src/Utils/messages.ts: building the
+// proto.Message for sendMessage() (AnyMessageContent) and the outgoing
+// WAMessage around it. Media content arrives with M3.
+namespace wa::utils {
+
+inline constexpr uint32_t WA_DEFAULT_EPHEMERAL = 7 * 24 * 60 * 60;
+
+// WAUrlInfo: a link preview supplied by the caller (Baileys can fetch one;
+// we don't fetch pages).
+struct UrlInfo {
+  std::string canonicalUrl;
+  std::string matchedText;
+  std::string title;
+  std::string description;
+  std::optional<Bytes> jpegThumbnail;
+};
+
+struct ContactCard {
+  std::string displayName;
+  std::string vcard;
+};
+
+struct PollContent {
+  std::string name;
+  std::vector<std::string> values;
+  uint32_t selectableCount = 0;  // 0 = any number
+  bool toAnnouncementGroup = false;
+  std::optional<Bytes> messageSecret;
+};
+
+struct EventContent {
+  std::string name;
+  std::string description;
+  int64_t startDateMs = 0;
+  std::optional<int64_t> endDateMs;
+  bool isCancelled = false;
+  std::optional<bool> extraGuestsAllowed;
+  bool isScheduleCall = false;
+  std::optional<proto::Message_LocationMessage> location;
+  std::optional<Bytes> messageSecret;
+};
+
+struct GroupInviteContent {
+  std::string inviteCode;
+  int64_t inviteExpiration = 0;
+  std::string text;
+  std::string jid;
+  std::string subject;
+};
+
+struct ButtonReplyContent {
+  std::string displayText;
+  std::string id;
+  uint32_t index = 0;
+  std::string type = "plain";  // "template" | "plain"
+};
+
+// Types/Message.ts AnyMessageContent: set exactly one content field, plus
+// optional modifiers. `raw` sends a prepared proto.Message as-is.
+struct AnyMessageContent {
+  // --- content (one of) ---
+  std::optional<std::string> text;
+  std::optional<UrlInfo> linkPreview;
+  std::optional<std::vector<ContactCard>> contacts;
+  std::string contactsDisplayName;
+  std::optional<proto::Message_LocationMessage> location;
+  std::optional<proto::Message_ReactionMessage> react;  // key + text ("" removes)
+  std::optional<WAMessageKey> deleteKey;                // "delete"
+  std::optional<WAMessage> forward;
+  bool forceForward = false;
+  std::optional<uint32_t> disappearingMessagesInChat;  // seconds, 0 = off
+  std::optional<GroupInviteContent> groupInvite;
+  std::optional<WAMessageKey> pin;
+  int pinType = 1;           // proto.PinInChatMessage.Type: 1 pin, 2 unpin
+  uint32_t pinTime = 86400;  // seconds a pin lasts
+  std::optional<ButtonReplyContent> buttonReply;
+  std::optional<proto::Message_ListResponseMessage> listReply;
+  std::optional<EventContent> event;
+  std::optional<PollContent> poll;
+  std::optional<std::pair<uint32_t, uint32_t>> album;  // expected images, videos
+  bool sharePhoneNumber = false;
+  bool requestPhoneNumber = false;
+  std::optional<bool> limitSharing;
+  std::optional<proto::Message> raw;
+
+  // --- modifiers ---
+  bool viewOnce = false;
+  std::vector<std::string> mentions;
+  bool mentionAll = false;
+  std::optional<WAMessageKey> edit;
+  std::optional<proto::ContextInfo> contextInfo;
+  std::optional<WAMessageKey> albumParentKey;
+};
+
+// MessageGenerationOptions(FromContent)
+struct MessageGenerationOptions {
+  std::string userJid;  // our JID (creds.me.id)
+  std::optional<int64_t> timestampSec;
+  std::optional<WAMessage> quoted;
+  std::optional<uint32_t> ephemeralExpiration;
+  std::string messageId;
+  std::optional<uint32_t> backgroundArgb;
+  std::optional<int> font;
+};
+
+proto::Message generateWAMessageContent(const AnyMessageContent& content, const MessageGenerationOptions& opts = {});
+WAMessage generateWAMessageFromContent(const std::string& jid, proto::Message message,
+                                       const MessageGenerationOptions& opts);
+WAMessage generateWAMessage(const std::string& jid, const AnyMessageContent& content,
+                            const MessageGenerationOptions& opts);
+
+proto::Message generateForwardMessageContent(const WAMessage& message, bool forceForward = false);
+proto::Message prepareDisappearingMessageSettingContent(uint32_t ephemeralExpiration);
+
+// messages-send.ts getMessageType / getMediaType: the <message type=...> and
+// <enc mediatype=...> attributes.
+std::string getMessageType(const proto::Message& message);
+std::string getMediaType(const proto::Message& message);
+
+// generics.ts message ids and the participant-list hash.
+std::string generateMessageIDV2(const std::string& userId = "");
+std::string generateMessageID();
+std::string generateParticipantHashV2(std::vector<std::string> participants);
+
+// reporting-utils.ts
+bool shouldIncludeReportingToken(const proto::Message& message);
+// <reporting><reporting_token v="2">..</reporting_token></reporting> for the
+// encoded message (`msgProtobuf`, as encrypted), or nullopt.
+std::optional<binary::BinaryNode> getMessageReportingToken(const Bytes& msgProtobuf, const proto::Message& message,
+                                                           const WAMessageKey& key);
+
+}  // namespace wa::utils

@@ -210,6 +210,14 @@ class FakeWaServer {
   std::vector<BinaryNode> received;
   std::condition_variable receivedCv;
 
+  // Directory the fake server answers from (set by tests, under mtx_):
+  // USync device ids per user JID, pre-key bundles (<user> children) per
+  // device JID, and <group> nodes per group JID.
+  std::map<std::string, std::vector<int>> usyncDevices;
+  std::map<std::string, std::string> usyncLids;  // PN user JID -> LID
+  std::map<std::string, std::vector<BinaryNode>> keyBundles;
+  std::map<std::string, BinaryNode> groups;
+
   // Sends a stanza to the logged-in client.
   void deliver(const BinaryNode& n) {
     std::lock_guard<std::mutex> lk(mtx_);
@@ -379,6 +387,42 @@ class FakeWaServer {
     } else if (node.tag == "iq" && attr("xmlns") == "encrypt" && binary::getChild(node, "digest")) {
       gotDigest = true;
       reply(ws, node, {binary::node("digest")});
+    } else if (node.tag == "iq" && attr("xmlns") == "encrypt" && binary::getChild(node, "key")) {
+      std::vector<BinaryNode> users;
+      for (const BinaryNode* u : binary::getChildren(*binary::getChild(node, "key"), "user")) {
+        const std::string jid = u->attrs.at("jid");
+        auto it = keyBundles.find(jid);
+        if (it == keyBundles.end()) {
+          users.push_back(BinaryNode{"user", {{"jid", jid}},
+                                     std::vector<BinaryNode>{binary::node("error", {{"code", "404"}, {"text", "item-not-found"}})}});
+        } else {
+          users.push_back(BinaryNode{"user", {{"jid", jid}}, it->second});
+        }
+      }
+      reply(ws, node, {binary::node("list", {}, std::move(users))});
+    } else if (node.tag == "iq" && attr("xmlns") == "usync") {
+      const BinaryNode* usync = binary::getChild(node, "usync");
+      const BinaryNode* list = usync ? binary::getChild(*usync, "list") : nullptr;
+      std::vector<BinaryNode> users;
+      if (list) {
+        for (const BinaryNode* u : binary::getChildren(*list, "user")) {
+          const std::string jid = u->attrs.at("jid");
+          std::vector<BinaryNode> devs;
+          for (int d : usyncDevices[jid]) {
+            BinaryNode dn = binary::node("device", {{"id", std::to_string(d)}});
+            if (d != 0) dn.attrs["key-index"] = "1";
+            devs.push_back(dn);
+          }
+          std::vector<BinaryNode> protocols{
+              binary::node("devices", {}, std::vector<BinaryNode>{binary::node("device-list", {}, devs)})};
+          if (usyncLids.count(jid)) protocols.push_back(binary::node("lid", {{"val", usyncLids[jid]}}));
+          users.push_back(BinaryNode{"user", {{"jid", jid}}, std::move(protocols)});
+        }
+      }
+      BinaryNode resultList = binary::node("list", {}, std::move(users));
+      reply(ws, node, {binary::node("usync", {}, std::vector<BinaryNode>{resultList})});
+    } else if (node.tag == "iq" && attr("xmlns") == "w:g2" && groups.count(attr("to"))) {
+      reply(ws, node, {groups.at(attr("to"))});
     } else if (node.tag == "iq" && (attr("type") == "get" || attr("type") == "set")) {
       reply(ws, node, {});  // anything else: an empty result
     }
@@ -878,6 +922,202 @@ TEST(E2E, ReceivesMessagesReceiptsNotificationsAndCalls) {
         if (x.key.id == "OUT2" && x.update.status() == proto::WebMessageInfo_Status_ERROR) return true;
     return false;
   }));
+
+  sock.reset();
+  std::filesystem::remove_all(folder);
+}
+
+// ---------------------------------------------------------------- M2d: sending
+
+namespace {
+
+// A contact whose pre-key bundle the fake server hands out.
+struct BundlePeer : Peer {
+  BundlePeer() {
+    // signed pre-key only: every forced session refresh stays decryptable
+    keys.setOne(auth::KeyType::PreKey, "1", auth::encodeKeyPair(crypto::generateKeyPair()));
+  }
+  std::vector<BinaryNode> bundle() const {
+    auto be = [](uint32_t v, size_t n) { return binary::encodeBigEndian(v, n); };
+    return {
+        binary::node("registration", {}, be(creds.registrationId, 4)),
+        binary::node("type", {}, Bytes{5}),
+        binary::node("identity", {}, creds.signedIdentityKey.pub),
+        binary::node("skey", {},
+                     std::vector<BinaryNode>{binary::node("id", {}, be(creds.signedPreKey.keyId, 3)),
+                                             binary::node("value", {}, creds.signedPreKey.keyPair.pub),
+                                             binary::node("signature", {}, creds.signedPreKey.signature)}),
+    };
+  }
+  // Decrypts this peer's <to> entry of an outgoing <message>.
+  proto::Message open(const BinaryNode& stanza, const std::string& myJid, const std::string& fromJid) {
+    const BinaryNode* parts = binary::getChild(stanza, "participants");
+    EXPECT_TRUE(parts);
+    if (!parts) return {};
+    for (const BinaryNode* to : binary::getChildren(*parts, "to")) {
+      if (binary::attrOr(*to, "jid") != myJid) continue;
+      const BinaryNode* enc = binary::getChild(*to, "enc");
+      return decode(repo.decryptMessage(fromJid, binary::attrOr(*enc, "type"), std::get<Bytes>(enc->content)));
+    }
+    ADD_FAILURE() << "no <to jid=" << myJid << "> in " << binary::toString(stanza);
+    return {};
+  }
+  static proto::Message decode(const Bytes& padded) {
+    const Bytes plain = utils::unpadRandomMax16(padded);
+    proto::Message m;
+    EXPECT_TRUE(m.ParseFromArray(plain.data(), static_cast<int>(plain.size())));
+    return m;
+  }
+};
+
+}  // namespace
+
+TEST(E2E, SendsMessagesToContactsAndGroupsAndResendsOnRetry) {
+  FakeWaServer server(Scenario::Normal);
+  const auto folder = tempDir("wa_e2e_send");
+  {
+    auth::MultiFileAuthState pairingAuth(folder);
+    runPairing(server, pairingAuth);
+  }
+  const std::string me = FakeWaServer::kJid;  // 15551234567:12
+  const std::string peerJid = "15550009999@s.whatsapp.net";
+  const std::string group = "120363000000000000@g.us";
+  BundlePeer peer;
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    server.usyncDevices["15551234567@s.whatsapp.net"] = {12};  // just us
+    server.usyncDevices[peerJid] = {0};
+    server.usyncLids[peerJid] = "88880009999@lid";  // sessions live under the LID
+    server.keyBundles["88880009999@lid"] = peer.bundle();
+    server.groups[group] = BinaryNode{"group",
+                                      {{"id", "120363000000000000"}, {"subject", "G"}, {"addressing_mode", "pn"},
+                                       {"creation", "1690000000"}},
+                                      std::vector<BinaryNode>{binary::node("participant", {{"jid", peerJid}}),
+                                                              binary::node("participant", {{"jid", "15551234567@s.whatsapp.net"}, {"type", "admin"}})}};
+  }
+
+  auth::MultiFileAuthState auth(folder);
+  MessageEvents events;
+  auto sock = socket::makeWASocket(testConfig(server), auth.state());
+  sock->ev.on<socket::CredsUpdate>([&](const socket::CredsUpdate&) { auth.saveCreds(); });
+  events.attach(*sock);
+  sock->connect();
+  ASSERT_TRUE(events.waitFor([&] { return events.open; }));
+
+  auto sentMessage = [&](const std::string& id) {
+    return server.waitForNode([&](const BinaryNode& n) { return n.tag == "message" && binary::attrOr(n, "id") == id; });
+  };
+
+  // ---- 1:1 text ----
+  utils::AnyMessageContent text;
+  text.text = "hi peer";
+  const WAMessage sent = sock->sendMessage(peerJid, text);
+  EXPECT_TRUE(sent.key.fromMe);
+  EXPECT_EQ(sent.key.remoteJid, peerJid);
+  auto stanza = sentMessage(sent.key.id);
+  ASSERT_TRUE(stanza);
+  EXPECT_EQ(binary::attrOr(*stanza, "to"), peerJid);
+  EXPECT_EQ(binary::attrOr(*stanza, "type"), "text");
+  EXPECT_TRUE(binary::getChild(*stanza, "device-identity"));  // first message: pkmsg
+  // (a <reporting> token rides along only for some random paddings, as in Baileys)
+  proto::Message got = peer.open(*stanza, peerJid, me);
+  EXPECT_EQ(got.extendedtextmessage().text(), "hi peer");
+  EXPECT_EQ(got.messagecontextinfo().messagesecret().size(), 32u);
+  // our own copy is upserted (emitOwnEvents)
+  ASSERT_TRUE(events.waitFor([&] { return events.upsertWithId(sent.key.id) != nullptr; }));
+  {
+    std::lock_guard<std::mutex> lk(events.m);
+    EXPECT_EQ(events.upsertWithId(sent.key.id)->message().extendedtextmessage().text(), "hi peer");
+  }
+
+  // ---- delete for everyone (edit="7") ----
+  utils::AnyMessageContent del;
+  del.deleteKey = sent.key;
+  const WAMessage revoke = sock->sendMessage(peerJid, del);
+  stanza = sentMessage(revoke.key.id);
+  ASSERT_TRUE(stanza);
+  EXPECT_EQ(binary::attrOr(*stanza, "edit"), "7");
+  got = peer.open(*stanza, peerJid, me);
+  EXPECT_EQ(got.protocolmessage().type(), proto::Message_ProtocolMessage_Type_REVOKE);
+  EXPECT_EQ(got.protocolmessage().key().id(), sent.key.id);
+
+  // ---- poll ----
+  utils::AnyMessageContent poll;
+  poll.poll = utils::PollContent{"Lunch?", {"pizza", "sushi"}, 1};
+  const WAMessage pollMsg = sock->sendMessage(peerJid, poll);
+  stanza = sentMessage(pollMsg.key.id);
+  ASSERT_TRUE(stanza);
+  EXPECT_EQ(binary::attrOr(*stanza, "type"), "poll");
+  const BinaryNode* meta = binary::getChild(*stanza, "meta");
+  ASSERT_TRUE(meta);
+  EXPECT_EQ(binary::attrOr(*meta, "polltype"), "creation");
+  got = peer.open(*stanza, peerJid, me);
+  EXPECT_EQ(got.pollcreationmessagev3().name(), "Lunch?");
+  EXPECT_EQ(got.pollcreationmessagev3().options_size(), 2);
+
+  // ---- group: sender key to each device + skmsg ----
+  utils::AnyMessageContent gtext;
+  gtext.text = "hello group";
+  const WAMessage gsent = sock->sendMessage(group, gtext);
+  EXPECT_EQ(gsent.info.participant(), me);
+  stanza = sentMessage(gsent.key.id);
+  ASSERT_TRUE(stanza);
+  EXPECT_EQ(binary::attrOr(*stanza, "to"), group);
+  EXPECT_EQ(binary::attrOr(*stanza, "addressing_mode"), "pn");
+  const BinaryNode* skmsg = nullptr;
+  for (const BinaryNode& c : binary::getAllChildren(*stanza))
+    if (c.tag == "enc" && binary::attrOr(c, "type") == "skmsg") skmsg = &c;
+  ASSERT_TRUE(skmsg);
+  const proto::Message skdm = peer.open(*stanza, peerJid, me);
+  ASSERT_TRUE(skdm.has_senderkeydistributionmessage());
+  EXPECT_EQ(skdm.senderkeydistributionmessage().groupid(), group);
+  const std::string& axolotl = skdm.senderkeydistributionmessage().axolotlsenderkeydistributionmessage();
+  peer.repo.processSenderKeyDistributionMessage(group, me, Bytes(axolotl.begin(), axolotl.end()));
+  got = BundlePeer::decode(peer.repo.decryptGroupMessage(group, me, std::get<Bytes>(skmsg->content)));
+  EXPECT_EQ(got.extendedtextmessage().text(), "hello group");
+
+  // second group message: sender key already delivered -> skmsg only
+  gtext.text = "again";
+  const WAMessage gsent2 = sock->sendMessage(group, gtext);
+  stanza = sentMessage(gsent2.key.id);
+  ASSERT_TRUE(stanza);
+  EXPECT_FALSE(binary::getChild(*stanza, "participants"));
+  skmsg = binary::getChild(*stanza, "enc");
+  ASSERT_TRUE(skmsg);
+  got = BundlePeer::decode(peer.repo.decryptGroupMessage(group, me, std::get<Bytes>(skmsg->content)));
+  EXPECT_EQ(got.extendedtextmessage().text(), "again");
+
+  // ---- read receipts (privacy says nothing -> read-self) ----
+  WAMessageKey incoming;
+  incoming.remoteJid = peerJid;
+  incoming.id = "IN1";
+  sock->readMessages({incoming});
+  auto rr = server.waitForNode([&](const BinaryNode& n) { return n.tag == "receipt" && binary::attrOr(n, "id") == "IN1"; });
+  ASSERT_TRUE(rr);
+  EXPECT_EQ(binary::attrOr(*rr, "type"), "read-self");
+  EXPECT_EQ(binary::attrOr(*rr, "to"), peerJid);
+
+  // ---- the peer failed to decrypt: retry receipt -> resend ----
+  server.deliver({"receipt",
+                  {{"from", peerJid}, {"id", sent.key.id}, {"type", "retry"}, {"t", "1700000200"}},
+                  std::vector<BinaryNode>{
+                      binary::node("retry", {{"count", "1"}, {"id", sent.key.id}, {"t", "1700000100"}, {"v", "1"}}),
+                      binary::node("registration", {}, binary::encodeBigEndian(peer.creds.registrationId, 4))}});
+  ASSERT_TRUE(server.waitForNode([&](const BinaryNode& n) { return isAckFor(n, "receipt", sent.key.id); }));
+  // the resend reuses the message id: wait for the second stanza with it
+  std::optional<BinaryNode> resent;
+  {
+    std::unique_lock<std::mutex> lk(server.mtx_);
+    server.receivedCv.wait_for(lk, 10s, [&]() {
+      int count = 0;
+      for (const BinaryNode& n : server.received)
+        if (n.tag == "message" && binary::attrOr(n, "id") == sent.key.id && ++count == 2) resent = n;
+      return resent.has_value();
+    });
+  }
+  ASSERT_TRUE(resent);
+  got = peer.open(*resent, peerJid, me);
+  EXPECT_EQ(got.extendedtextmessage().text(), "hi peer");
 
   sock.reset();
   std::filesystem::remove_all(folder);

@@ -156,4 +156,93 @@ for (const m of [{ conversation: 'a' }, { imageMessage: { caption: 'x' } },
   out.contentType.push({ bytes: b64(proto.Message.encode(msg).finish()), type: Utils.getContentType(Utils.normalizeMessageContent(msg)) ?? '' })
 }
 
+// ---------------------------------------------------------------- M2d: content generation
+const scrub = m => {
+  const msg = proto.Message.decode(proto.Message.encode(m).finish())
+  if (msg.messageContextInfo) { msg.messageContextInfo.messageSecret = undefined }
+  if (msg.pinInChatMessage) msg.pinInChatMessage.senderTimestampMs = undefined
+  if (msg.protocolMessage) {
+    msg.protocolMessage.timestampMs = undefined
+    if (msg.protocolMessage.limitSharing) msg.protocolMessage.limitSharing.limitSharingSettingTimestamp = undefined
+  }
+  return b64(proto.Message.encode(msg).finish())
+}
+const secret = Buffer.alloc(32, 7)
+const target = { remoteJid: peer, fromMe: false, id: 'TARGET1' }
+const contentCases = {
+  text: { text: 'hello world' },
+  textMentions: { text: 'hi @1555', mentions: ['15551234567@s.whatsapp.net'] },
+  contact: { contacts: { contacts: [{ displayName: 'Bob', vcard: 'BEGIN:VCARD\nEND:VCARD' }] } },
+  contacts: { contacts: { displayName: '2 contacts', contacts: [{ displayName: 'A', vcard: 'a' }, { displayName: 'B', vcard: 'b' }] } },
+  location: { location: { degreesLatitude: 55.75, degreesLongitude: 37.61, name: 'Moscow' } },
+  react: { react: { key: target, text: '👍', senderTimestampMs: 1700000000000 } },
+  delete: { delete: target },
+  disappearing: { disappearingMessagesInChat: 86400 },
+  groupInvite: { groupInvite: { inviteCode: 'CODE', inviteExpiration: 1700001000, text: 'join', jid: '120363000000000000@g.us', subject: 'G' } },
+  pin: { pin: target, type: 1, time: 604800 },
+  buttonReply: { buttonReply: { displayText: 'Yes', id: 'y', index: 0 }, type: 'plain' },
+  templateReply: { buttonReply: { displayText: 'No', id: 'n', index: 1 }, type: 'template' },
+  pollMulti: { poll: { name: 'Q?', values: ['a', 'b', 'c'], selectableCount: 2, messageSecret: secret } },
+  pollSingle: { poll: { name: 'One?', values: ['x', 'y'], selectableCount: 1, messageSecret: secret } },
+  pollAnnounce: { poll: { name: 'Ann', values: ['x', 'y'], toAnnouncementGroup: true, messageSecret: secret } },
+  event: { event: { name: 'Party', description: 'fun', startDate: new Date(1700000000000), endDate: new Date(1700003600000), messageSecret: secret, extraGuestsAllowed: true } },
+  viewOnceText: { text: 'secret', viewOnce: true },
+  editText: { text: 'fixed', edit: target },
+  sharePhone: { sharePhoneNumber: true },
+  requestPhone: { requestPhoneNumber: true },
+  limitSharing: { limitSharing: true },
+  album: { album: { expectedImageCount: 2, expectedVideoCount: 1 } },
+}
+out.content = {}
+for (const [name, c] of Object.entries(contentCases)) {
+  const m = await Utils.generateWAMessageContent(c, {})
+  out.content[name] = { bytes: scrub(m), hasSecret: !!m.messageContextInfo?.messageSecret?.length,
+    messageType: null }
+}
+// forward + quoted + ephemeral (generateWAMessageFromContent)
+const fwdSource = { key: { remoteJid: peer, fromMe: false, id: 'F1' }, message: proto.Message.fromObject({ conversation: 'fwd me' }) }
+out.content.forward = { bytes: scrub(Utils.generateForwardMessageContent(fwdSource, false)) }
+const fwdSource2 = { key: { remoteJid: peer, fromMe: true, id: 'F2' },
+  message: proto.Message.fromObject({ extendedTextMessage: { text: 'x', contextInfo: { forwardingScore: 3, isForwarded: true } } }) }
+out.content.forwardMine = { bytes: scrub(Utils.generateForwardMessageContent(fwdSource2, false)) }
+const quoted = { key: { remoteJid: '120363000000000000@g.us', fromMe: false, id: 'Q1', participant: '88880002222@lid' },
+  message: proto.Message.fromObject({ extendedTextMessage: { text: 'original', contextInfo: { stanzaId: 'zzz' } } }) }
+const fromContent = Utils.generateWAMessageFromContent(peer,
+  proto.Message.fromObject({ extendedTextMessage: { text: 'reply' } }),
+  { quoted, userJid: meId, ephemeralExpiration: 604800, messageId: 'MID1', timestamp: new Date(1700000000000) })
+out.fromContent = { bytes: b64(proto.WebMessageInfo.encode(fromContent).finish()) }
+
+// message types
+out.messageTypes = []
+for (const m of [{ conversation: 'a' }, { reactionMessage: { text: 'x' } }, { pollCreationMessageV3: { name: 'p' } },
+  { eventMessage: { name: 'e' } }, { imageMessage: {} }, { videoMessage: { gifPlayback: true } }, { audioMessage: { ptt: true } },
+  { contactMessage: {} }, { groupInviteMessage: {} }, { ephemeralMessage: { message: { documentMessage: {} } } }]) {
+  const msg = proto.Message.fromObject(m)
+  const n = Utils.normalizeMessageContent(msg)
+  let type = 'text'
+  if (n.reactionMessage) type = 'reaction'
+  else if (n.pollCreationMessageV3) type = 'poll'
+  else if (n.eventMessage) type = 'event'
+  else if (n.imageMessage || n.videoMessage || n.audioMessage || n.contactMessage || n.groupInviteMessage || n.documentMessage) type = 'media'
+  out.messageTypes.push({ bytes: b64(proto.Message.encode(msg).finish()), type })
+}
+
+// participant hash + reporting token
+out.participantHash = []
+for (const list of [['a@s.whatsapp.net'], ['15551234567:1@s.whatsapp.net', '15550001111@s.whatsapp.net', '88880002222:3@lid']]) {
+  out.participantHash.push({ list, hash: Utils.generateParticipantHashV2([...list]) })
+}
+const { getMessageReportingToken } = await import('baileys/lib/Utils/reporting-utils.js')
+out.reporting = []
+for (const [i, m] of [{ extendedTextMessage: { text: 'hello', contextInfo: { mentionedJid: ['a@s.whatsapp.net'] } } },
+  { conversation: 'plain text' },
+  { pollCreationMessage: { name: 'Q', options: [{ optionName: 'a' }], selectableOptionsCount: 1 } },
+  { locationMessage: { degreesLatitude: 1.5, degreesLongitude: 2.5, name: 'x' } }].entries()) {
+  const msg = proto.Message.fromObject({ ...m, messageContextInfo: { messageSecret: Buffer.alloc(32, i + 1) } })
+  const bytes = Buffer.concat([proto.Message.encode(msg).finish(), Buffer.alloc(i % 2 ? 3 : 0, 3)])
+  const key = { id: `REP${i}`, fromMe: true, remoteJid: peer }
+  const node = await getMessageReportingToken(bytes, msg, key)
+  out.reporting.push({ bytes: b64(bytes), id: key.id, remoteJid: peer, token: node ? b64(node.content[0].content) : null })
+}
+
 console.log(JSON.stringify(out, null, 1))

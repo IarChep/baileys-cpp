@@ -54,7 +54,7 @@ int main(int argc, char** argv) {
 
   if (!std::getenv("WA_INTEGRATION")) {
     std::cout << "baileys_cpp: set WA_INTEGRATION=1 to connect to WhatsApp.\n"
-                 "usage: WA_INTEGRATION=1 baileys_cpp [auth-folder]\n";
+                 "usage: WA_INTEGRATION=1 [WA_ECHO=1] baileys_cpp [auth-folder]\n";
     return 0;
   }
 
@@ -104,7 +104,8 @@ int main(int argc, char** argv) {
     });
 
     // Print incoming messages (Baileys example: sock.ev.on('messages.upsert', ...)).
-    sock.ev.on<wa::MessagesUpsert>([](const wa::MessagesUpsert& u) {
+    const bool echo = std::getenv("WA_ECHO") != nullptr;
+    sock.ev.on<wa::MessagesUpsert>([&sock, echo](const wa::MessagesUpsert& u) {
       for (const wa::WAMessage& m : u.messages) {
         const std::string from = m.key.fromMe ? "me" : (m.key.participant.empty() ? m.key.remoteJid : m.key.participant);
         const proto::Message* content = wa::utils::normalizeMessageContent(m.hasMessage() ? &m.message() : nullptr);
@@ -115,6 +116,19 @@ int main(int argc, char** argv) {
         else text = "<" + wa::utils::getContentType(content) + ">";
         std::cout << "[" << u.type << "] " << m.key.remoteJid << " " << from
                   << (m.info.pushname().empty() ? "" : " (" + m.info.pushname() + ")") << ": " << text << "\n";
+        // WA_ECHO=1: answer new text messages from others, quoting them
+        if (echo && u.type == "notify" && !m.key.fromMe && content &&
+            (content->has_conversation() || content->has_extendedtextmessage())) {
+          try {
+            wa::utils::AnyMessageContent reply;
+            reply.text = "echo: " + text;
+            wa::socket::SendMessageOptions opts;
+            opts.quoted = m;
+            sock.sendMessage(m.key.remoteJid, reply, opts);
+          } catch (const std::exception& e) {
+            std::cout << "echo failed: " << e.what() << "\n";
+          }
+        }
       }
     });
     sock.ev.on<wa::CallUpdate>([](const wa::CallUpdate& u) {

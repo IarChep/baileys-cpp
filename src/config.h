@@ -6,6 +6,7 @@
 
 #include "WAProto.pb.h"
 #include "common.h"
+#include "types/contact.h"
 #include "types/message.h"
 
 namespace wa::auth {
@@ -48,6 +49,11 @@ struct Config {
   std::function<bool(const std::string& jid)> shouldIgnoreJid;
   // Looks up a message you sent/stored (resends on retry, poll/event decryption).
   std::function<std::optional<proto::Message>(const WAMessageKey& key)> getMessage;
+  // Transforms a message just before it is encrypted (recipient JIDs given).
+  std::function<proto::Message(const proto::Message& msg, const std::vector<std::string>& jids)>
+      patchMessageBeforeSending;
+  // Group metadata cache for sends (avoids a w:g2 query per group message).
+  std::function<std::optional<GroupMetadata>(const std::string& jid)> cachedGroupMetadata;
 };
 
 }  // namespace wa::auth

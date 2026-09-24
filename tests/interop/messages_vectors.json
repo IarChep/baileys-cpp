@@ -392,10 +392,10 @@
   {
    "pollCreatorJid": "15550001111@s.whatsapp.net",
    "pollMsgId": "POLL0",
-   "pollEncKey": "lZwwC06GowcHgVIwO4Au0Y8sKEaq/drrbA4mYjKJKd0=",
+   "pollEncKey": "qdbSVRc6OJ2g3ekmT/V8fyMbrpAJIuivoqdJHr5vMj8=",
    "voterJid": "15551234560@s.whatsapp.net",
-   "encPayload": "hR4C7Q/qEu+cwKxqGDelBVzmXFzHE7FnIFDcOtxvccStERGfKVRO9KZYkdLmuGVrXe4=",
-   "encIv": "M/hnT18bptl3sIoR",
+   "encPayload": "Qi/1bZV1RHLK4Av/7nr/kMyOfWd4tOM942pCg6AOQEImY9yP44qs9uGQXLTf4Yn5UQ8=",
+   "encIv": "/JA803HoPkfE28t/",
    "selectedOptions": [
     "3BBJDchPrKdKzVZuFmgPJF+Nt1c1j4kRJRo7BkMZf58="
    ]
@@ -403,10 +403,10 @@
   {
    "pollCreatorJid": "15550001111@s.whatsapp.net",
    "pollMsgId": "POLL1",
-   "pollEncKey": "J2JYbHwGTiHDqNislxYhBRfleaQhHoLZOPfExXDK8Uc=",
+   "pollEncKey": "64M2FBDVYmS08eNxrmny8OpWOYvSUOZCaBhvbN6hIAg=",
    "voterJid": "15551234561@s.whatsapp.net",
-   "encPayload": "DTAR3i4r1/D502OtVS4U5VE0jFzJjM56wvcWqGr3DajARRMgX2HU3gPWGAzYPmjx8P4=",
-   "encIv": "hESkMRrK//APfvZ4",
+   "encPayload": "Pbab/JNQrILIRCgjqZw+pfpIBwOyPyL8Ld+ip82CBDOFiyvMOnoa4+bjotzVOeBE5AU=",
+   "encIv": "Uep/iKE6i0MMTURo",
    "selectedOptions": [
     "rm57ng6kVBnXurVHWWn0WNBXCTGPGFJe9vQDlNe6rF8="
    ]
@@ -414,10 +414,10 @@
   {
    "pollCreatorJid": "15550001111@s.whatsapp.net",
    "pollMsgId": "POLL2",
-   "pollEncKey": "pzXTOP28vk0lr5w8oPvxiKuuorjGHYB1VhS2XGeQdtY=",
+   "pollEncKey": "J4C7u4lApLtNSpUCGyc1A885sNILr3isNn9FdRUAV0I=",
    "voterJid": "15551234562@s.whatsapp.net",
-   "encPayload": "u2eV71ix21xvjZ6813+59NzEFSjm6sv1LCB7Wtn5fhiz1U/SVdG6atma2WT4A39iaSs=",
-   "encIv": "1fKdcQdggLMZm55u",
+   "encPayload": "X/z7eEjtrzbrEx1Di652yFPOJ3h+JYtBf2U20tRRdi26XGawwQtUSdBz1TbJxDUHH5E=",
+   "encIv": "YzTg5gIq37cHFJHG",
    "selectedOptions": [
     "0DbJ9LiA7WxFCIL2gVLcl97LAcIU+qWtjbg7Ym2g5Oc="
    ]
@@ -427,30 +427,30 @@
   {
    "eventCreatorJid": "15550001111@s.whatsapp.net",
    "eventMsgId": "EVT0",
-   "eventEncKey": "nOrpQtCcndDAfE14YStKocqp4oQSpgueGnUC0Vm3TtU=",
+   "eventEncKey": "0IwunenhSpKq2x0pixHfipLGuh+Lx4lG+0mbjeIyR0k=",
    "responderJid": "15551234560@s.whatsapp.net",
-   "encPayload": "mPWhR31P6sKRpZwG1rfg+e1vCYcRjuoKiQ==",
-   "encIv": "zGb+xMz0ZE6IhyQ6",
+   "encPayload": "CR6ci6L3Y69Nyojr1QgA/uu4wpFOh8nwJw==",
+   "encIv": "jrOoFl8XwE007Utp",
    "response": 1,
    "timestampMs": 1700000000000
   },
   {
    "eventCreatorJid": "15550001111@s.whatsapp.net",
    "eventMsgId": "EVT1",
-   "eventEncKey": "ICNx7cWRCJLuGz9SAM9XTM1uMH4+J1qiHcGHLW/jG18=",
+   "eventEncKey": "5tlTzWQPSqIFUCM/zDLS2SJKDrUiSmgaXFmg0Nm24nI=",
    "responderJid": "15551234561@s.whatsapp.net",
-   "encPayload": "Y7T+7DISCHPTOa5KSRtH/fTOl5WSqsu/qg==",
-   "encIv": "BuUrFjou8/nY50+7",
+   "encPayload": "62f124Sa9AwZozjYjuZXw9uZlZV/mRRM4g==",
+   "encIv": "SbnexVPFq4fQNF/n",
    "response": 2,
    "timestampMs": 1700000000001
   },
   {
    "eventCreatorJid": "15550001111@s.whatsapp.net",
    "eventMsgId": "EVT2",
-   "eventEncKey": "lqOv/rrl5xR6bxATbluCPXeP6/YzjRe8sn1HBnK0tDA=",
+   "eventEncKey": "xAAKYl8bvF+S6JzrNpwwxVvZU+M0tOsvQwzQiNL/Eu8=",
    "responderJid": "15551234562@s.whatsapp.net",
-   "encPayload": "1rjCdw8vfPhZ9eJwOT2qYdpCnG/wAYQ5mA==",
-   "encIv": "o0E7puVzjhW5oHkn",
+   "encPayload": "AUEWTSW5k9K+8HP3PsoL+IedInP5y1cjcw==",
+   "encIv": "NT98LEOT1MEzr3On",
    "response": 3,
    "timestampMs": 1700000000002
   }
@@ -1052,8 +1052,8 @@
   }
  ],
  "appStateKeyJson": {
-  "bytes": "CiDAs0VuV0F9wBTtzlxLi8IGHfDLLmgeXOTCl7BkEbSJNRIJCLlgEAIaAgADGPvQlf+8MQ==",
-  "json": "{\"keyData\":\"wLNFbldBfcAU7c5cS4vCBh3wyy5oHlzkwpewZBG0iTU=\",\"fingerprint\":{\"rawId\":12345,\"currentIndex\":2,\"deviceIndexes\":[0,3]},\"timestamp\":\"1700000000123\"}"
+  "bytes": "CiBut7WnGsumezwEG3E2XIuxCCU1ceVXNKcsIJRT3kPnkxIJCLlgEAIaAgADGPvQlf+8MQ==",
+  "json": "{\"keyData\":\"bre1pxrLpns8BBtxNlyLsQglNXHlVzSnLCCUU95D55M=\",\"fingerprint\":{\"rawId\":12345,\"currentIndex\":2,\"deviceIndexes\":[0,3]},\"timestamp\":\"1700000000123\"}"
  },
  "contentType": [
   {
@@ -1075,6 +1075,211 @@
   {
    "bytes": "mgIA8gIDEgF6",
    "type": "reactionMessage"
+  }
+ ],
+ "content": {
+  "text": {
+   "bytes": "Mg0KC2hlbGxvIHdvcmxkmgIA",
+   "hasSecret": true,
+   "messageType": null
+  },
+  "textMentions": {
+   "bytes": "MiwKCGhpIEAxNTU1igEfehoxNTU1MTIzNDU2N0BzLndoYXRzYXBwLm5ldLAEAJoCAA==",
+   "hasSecret": true,
+   "messageType": null
+  },
+  "contact": {
+   "bytes": "Ih0KA0JvYoIBFUJFR0lOOlZDQVJECkVORDpWQ0FSRJoCAA==",
+   "hasSecret": true,
+   "messageType": null
+  },
+  "contacts": {
+   "bytes": "ah4KCjIgY29udGFjdHMSBwoBQYIBAWESBwoBQoIBAWKaAgA=",
+   "hasSecret": true,
+   "messageType": null
+  },
+  "location": {
+   "bytes": "KhoJAAAAAADgS0ARrkfhehTOQkAaBk1vc2Nvd5oCAA==",
+   "hasSecret": true,
+   "messageType": null
+  },
+  "react": {
+   "bytes": "8gI2CicKGjE1NTUxMjM0NTY3QHMud2hhdHNhcHAubmV0EAAaB1RBUkdFVDESBPCfkY0ggNCV/7wx",
+   "hasSecret": false,
+   "messageType": null
+  },
+  "delete": {
+   "bytes": "YisKJwoaMTU1NTEyMzQ1NjdAcy53aGF0c2FwcC5uZXQQABoHVEFSR0VUMRAAmgIA",
+   "hasSecret": true,
+   "messageType": null
+  },
+  "disappearing": {
+   "bytes": "mgIAwgIKCghiBhADIICjBQ==",
+   "hasSecret": true,
+   "messageType": null
+  },
+  "groupInvite": {
+   "bytes": "4gEuChcxMjAzNjMwMDAwMDAwMDAwMDBAZy51cxIEQ09ERRjo6c+qBiIBRzIEam9pbpoCAA==",
+   "hasSecret": true,
+   "messageType": null
+  },
+  "pin": {
+   "bytes": "mgIEKID1JPoDKwonChoxNTU1MTIzNDU2N0BzLndoYXRzYXBwLm5ldBAAGgdUQVJHRVQxEAE=",
+   "hasSecret": true,
+   "messageType": null
+  },
+  "buttonReply": {
+   "bytes": "mgIA2gIKCgF5EgNZZXMgAQ==",
+   "hasSecret": true,
+   "messageType": null
+  },
+  "templateReply": {
+   "bytes": "6gEJCgFuEgJObyABmgIA",
+   "hasSecret": true,
+   "messageType": null
+  },
+  "pollMulti": {
+   "bytes": "mgIAigMVEgJRPxoDCgFhGgMKAWIaAwoBYyAC",
+   "hasSecret": true,
+   "messageType": null
+  },
+  "pollSingle": {
+   "bytes": "mgIAggQSEgRPbmU/GgMKAXgaAwoBeSAB",
+   "hasSecret": true,
+   "messageType": null
+  },
+  "pollAnnounce": {
+   "bytes": "mgIA4gMREgNBbm4aAwoBeBoDCgF5IAA=",
+   "hasSecret": true,
+   "messageType": null
+  },
+  "event": {
+   "bytes": "mgIA2gQeEAAaBVBhcnR5IgNmdW44gOLPqgZAkP7PqgZIAVAA",
+   "hasSecret": true,
+   "messageType": null
+  },
+  "viewOnceText": {
+   "bytes": "mgIAqgIMCgoyCAoGc2VjcmV0",
+   "hasSecret": true,
+   "messageType": null
+  },
+  "editText": {
+   "bytes": "YjYKJwoaMTU1NTEyMzQ1NjdAcy53aGF0c2FwcC5uZXQQABoHVEFSR0VUMRAOcgkyBwoFZml4ZWSaAgA=",
+   "hasSecret": true,
+   "messageType": null
+  },
+  "sharePhone": {
+   "bytes": "YgIQC5oCAA==",
+   "hasSecret": true,
+   "messageType": null
+  },
+  "requestPhone": {
+   "bytes": "mgIAsgMA",
+   "hasSecret": true,
+   "messageType": null
+  },
+  "limitSharing": {
+   "bytes": "YgsQG8IBBggBEAEgAZoCAA==",
+   "hasSecret": true,
+   "messageType": null
+  },
+  "album": {
+   "bytes": "mgIAmgUEEAIYAQ==",
+   "hasSecret": true,
+   "messageType": null
+  },
+  "forward": {
+   "bytes": "MhEKBmZ3ZCBtZYoBBqgBAbABAQ=="
+  },
+  "forwardMine": {
+   "bytes": "MgwKAXiKAQaoAQOwAQE="
+  }
+ },
+ "fromContent": {
+  "bytes": "CiQKGjE1NTUxMjM0NTY3QHMud2hhdHNhcHAubmV0EAEaBE1JRDESTTJLCgVyZXBseYoBQQoCUTESDzg4ODgwMDAyMjIyQGxpZBoMMgoKCG9yaWdpbmFsIhcxMjAzNjMwMDAwMDAwMDAwMDBAZy51c8gBgPUkGIDiz6oGIAE="
+ },
+ "messageTypes": [
+  {
+   "bytes": "CgFh",
+   "type": "text"
+  },
+  {
+   "bytes": "8gIDEgF4",
+   "type": "reaction"
+  },
+  {
+   "bytes": "ggQDEgFw",
+   "type": "poll"
+  },
+  {
+   "bytes": "2gQDGgFl",
+   "type": "event"
+  },
+  {
+   "bytes": "GgA=",
+   "type": "media"
+  },
+  {
+   "bytes": "SgJAAQ==",
+   "type": "media"
+  },
+  {
+   "bytes": "QgIwAQ==",
+   "type": "media"
+  },
+  {
+   "bytes": "IgA=",
+   "type": "media"
+  },
+  {
+   "bytes": "4gEA",
+   "type": "media"
+  },
+  {
+   "bytes": "wgIECgI6AA==",
+   "type": "media"
+  }
+ ],
+ "participantHash": [
+  {
+   "list": [
+    "a@s.whatsapp.net"
+   ],
+   "hash": "2:OwA9ad"
+  },
+  {
+   "list": [
+    "15551234567:1@s.whatsapp.net",
+    "15550001111@s.whatsapp.net",
+    "88880002222:3@lid"
+   ],
+   "hash": "2:J1Fumo"
+  }
+ ],
+ "reporting": [
+  {
+   "bytes": "MhwKBWhlbGxvigESehBhQHMud2hhdHNhcHAubmV0mgIiGiABAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ==",
+   "id": "REP0",
+   "remoteJid": "15551234567@s.whatsapp.net",
+   "token": "OkrqkCaAVF3KFpd9x+lY9g=="
+  },
+  {
+   "bytes": "CgpwbGFpbiB0ZXh0mgIiGiACAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgMDAw==",
+   "id": "REP1",
+   "remoteJid": "15551234567@s.whatsapp.net",
+   "token": null
+  },
+  {
+   "bytes": "mgIiGiADAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDA4oDChIBURoDCgFhIAE=",
+   "id": "REP2",
+   "remoteJid": "15551234567@s.whatsapp.net",
+   "token": "DTbk/Sqxkyx/mStb84gEiQ=="
+  },
+  {
+   "bytes": "KhUJAAAAAAAA+D8RAAAAAAAABEAaAXiaAiIaIAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEAwMD",
+   "id": "REP3",
+   "remoteJid": "15551234567@s.whatsapp.net",
+   "token": null
   }
  ]
 }

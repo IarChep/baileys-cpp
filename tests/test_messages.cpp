@@ -15,6 +15,7 @@
 #include "utils/generics.h"
 #include "utils/group_metadata.h"
 #include "utils/message_retry_manager.h"
+#include "utils/messages.h"
 #include "utils/process_message.h"
 #include "utils/proto_json.h"
 #include "utils/tc_token.h"
@@ -462,4 +463,185 @@ TEST(Messages, TcTokenStorage) {
   keys.setOne(auth::KeyType::TcToken, utils::TC_TOKEN_INDEX_KEY,
               utils::buildMergedTcTokenIndexWrite(keys, {"b@lid", "c@lid"}));
   EXPECT_EQ(utils::readTcTokenIndex(keys), (std::vector<std::string>{"a@lid", "b@lid", "c@lid"}));
+}
+
+// ============================================================== M2d: sending
+
+namespace {
+// Same volatile fields the generator clears (random secrets, Date.now()).
+std::string scrub(proto::Message m) {
+  if (m.has_messagecontextinfo()) m.mutable_messagecontextinfo()->clear_messagesecret();
+  if (m.has_pininchatmessage()) m.mutable_pininchatmessage()->clear_sendertimestampms();
+  if (m.has_protocolmessage()) {
+    m.mutable_protocolmessage()->clear_timestampms();
+    if (m.protocolmessage().has_limitsharing())
+      m.mutable_protocolmessage()->mutable_limitsharing()->clear_limitsharingsettingtimestamp();
+  }
+  return m.SerializeAsString();
+}
+
+std::string canonical(const std::string& b64bytes) {
+  const Bytes b = base64Decode(b64bytes);
+  proto::Message m;
+  EXPECT_TRUE(m.ParseFromArray(b.data(), static_cast<int>(b.size())));
+  return m.SerializeAsString();
+}
+}  // namespace
+
+TEST(Send, GenerateContentMatchesBaileys) {
+  const std::string peer = "15551234567@s.whatsapp.net";
+  WAMessageKey target;
+  target.remoteJid = peer;
+  target.id = "TARGET1";
+  const Bytes secret(32, 7);
+  std::map<std::string, utils::AnyMessageContent> cases;
+  cases["text"].text = "hello world";
+  cases["textMentions"].text = "hi @1555";
+  cases["textMentions"].mentions = {peer};
+  cases["contact"].contacts = std::vector<utils::ContactCard>{{"Bob", "BEGIN:VCARD\nEND:VCARD"}};
+  cases["contacts"].contacts = std::vector<utils::ContactCard>{{"A", "a"}, {"B", "b"}};
+  cases["contacts"].contactsDisplayName = "2 contacts";
+  {
+    proto::Message_LocationMessage loc;
+    loc.set_degreeslatitude(55.75);
+    loc.set_degreeslongitude(37.61);
+    loc.set_name("Moscow");
+    cases["location"].location = loc;
+  }
+  {
+    proto::Message_ReactionMessage r;
+    *r.mutable_key() = target.toProto();
+    r.set_text("👍");
+    r.set_sendertimestampms(1700000000000);
+    cases["react"].react = r;
+  }
+  cases["delete"].deleteKey = target;
+  cases["disappearing"].disappearingMessagesInChat = 86400;
+  cases["groupInvite"].groupInvite = utils::GroupInviteContent{"CODE", 1700001000, "join", "120363000000000000@g.us", "G"};
+  cases["pin"].pin = target;
+  cases["pin"].pinType = 1;
+  cases["pin"].pinTime = 604800;
+  cases["buttonReply"].buttonReply = utils::ButtonReplyContent{"Yes", "y", 0, "plain"};
+  cases["templateReply"].buttonReply = utils::ButtonReplyContent{"No", "n", 1, "template"};
+  cases["pollMulti"].poll = utils::PollContent{"Q?", {"a", "b", "c"}, 2, false, secret};
+  cases["pollSingle"].poll = utils::PollContent{"One?", {"x", "y"}, 1, false, secret};
+  cases["pollAnnounce"].poll = utils::PollContent{"Ann", {"x", "y"}, 0, true, secret};
+  {
+    utils::EventContent e;
+    e.name = "Party";
+    e.description = "fun";
+    e.startDateMs = 1700000000000;
+    e.endDateMs = 1700003600000;
+    e.messageSecret = secret;
+    e.extraGuestsAllowed = true;
+    cases["event"].event = e;
+  }
+  cases["viewOnceText"].text = "secret";
+  cases["viewOnceText"].viewOnce = true;
+  cases["editText"].text = "fixed";
+  cases["editText"].edit = target;
+  cases["sharePhone"].sharePhoneNumber = true;
+  cases["requestPhone"].requestPhoneNumber = true;
+  cases["limitSharing"].limitSharing = true;
+  cases["album"].album = std::make_pair(2u, 1u);
+
+  yyjson_val* expected = V("content");
+  for (auto& [name, content] : cases) {
+    SCOPED_TRACE(name);
+    yyjson_val* e = json::get(expected, name.c_str());
+    ASSERT_TRUE(e);
+    const proto::Message m = utils::generateWAMessageContent(content);
+    EXPECT_EQ(scrub(m), canonical(str(e, "bytes"))) << utils::protoToJson(m);
+    if (yyjson_val* hs = json::get(e, "hasSecret"); hs && json::getBool(hs))
+      EXPECT_EQ(m.messagecontextinfo().messagesecret().size(), 32u);
+  }
+
+  WAMessage src;
+  src.key.remoteJid = peer;
+  src.key.id = "F1";
+  src.mutableMessage()->set_conversation("fwd me");
+  EXPECT_EQ(scrub(utils::generateForwardMessageContent(src)), canonical(str(json::get(expected, "forward"), "bytes")));
+  WAMessage mine;
+  mine.key.remoteJid = peer;
+  mine.key.fromMe = true;
+  mine.key.id = "F2";
+  mine.mutableMessage()->mutable_extendedtextmessage()->set_text("x");
+  mine.mutableMessage()->mutable_extendedtextmessage()->mutable_contextinfo()->set_forwardingscore(3);
+  mine.mutableMessage()->mutable_extendedtextmessage()->mutable_contextinfo()->set_isforwarded(true);
+  EXPECT_EQ(scrub(utils::generateForwardMessageContent(mine)),
+            canonical(str(json::get(expected, "forwardMine"), "bytes")));
+}
+
+TEST(Send, GenerateFromContentWithQuoteAndEphemeral) {
+  WAMessage quoted;
+  quoted.key.remoteJid = "120363000000000000@g.us";
+  quoted.key.id = "Q1";
+  quoted.key.participant = "88880002222@lid";
+  quoted.mutableMessage()->mutable_extendedtextmessage()->set_text("original");
+  quoted.mutableMessage()->mutable_extendedtextmessage()->mutable_contextinfo()->set_stanzaid("zzz");
+  proto::Message reply;
+  reply.mutable_extendedtextmessage()->set_text("reply");
+  utils::MessageGenerationOptions opts;
+  opts.quoted = quoted;
+  opts.userJid = "15550001111:7@s.whatsapp.net";
+  opts.ephemeralExpiration = 604800;
+  opts.messageId = "MID1";
+  opts.timestampSec = 1700000000;
+  const WAMessage out = utils::generateWAMessageFromContent("15551234567@s.whatsapp.net", reply, opts);
+
+  const Bytes b = base64Decode(str(V("fromContent"), "bytes"));
+  proto::WebMessageInfo expected;
+  ASSERT_TRUE(expected.ParseFromArray(b.data(), static_cast<int>(b.size())));
+  EXPECT_EQ(out.toProto().SerializeAsString(), expected.SerializeAsString())
+      << utils::protoToJson(out.toProto()) << "\n" << utils::protoToJson(expected);
+}
+
+TEST(Send, MessageTypeParticipantHashAndIds) {
+  json::forEachElement(V("messageTypes"), [&](yyjson_val* c) {
+    const Bytes b = base64Decode(str(c, "bytes"));
+    proto::Message m;
+    ASSERT_TRUE(m.ParseFromArray(b.data(), static_cast<int>(b.size())));
+    EXPECT_EQ(utils::getMessageType(m), str(c, "type"));
+  });
+  json::forEachElement(V("participantHash"), [&](yyjson_val* c) {
+    std::vector<std::string> list;
+    json::forEachElement(json::get(c, "list"), [&](yyjson_val* j) { list.push_back(json::getString(j)); });
+    EXPECT_EQ(utils::generateParticipantHashV2(list), str(c, "hash"));
+  });
+  const std::string id = utils::generateMessageIDV2("15550001111:7@s.whatsapp.net");
+  EXPECT_EQ(id.size(), 22u);
+  EXPECT_EQ(id.rfind("3EB0", 0), 0u);
+  EXPECT_NE(id, utils::generateMessageIDV2("15550001111:7@s.whatsapp.net"));
+  EXPECT_EQ(utils::generateMessageID().size(), 40u);
+}
+
+TEST(Send, ReportingTokenMatchesBaileys) {
+  json::forEachElement(V("reporting"), [&](yyjson_val* c) {
+    const Bytes bytes = base64Decode(str(c, "bytes"));
+    // the message itself (for the secret): bytes may carry trailing padding
+    proto::Message m;
+    m.ParsePartialFromArray(bytes.data(), static_cast<int>(bytes.size()));
+    if (m.messagecontextinfo().messagesecret().empty()) {
+      // padding broke the parse; rebuild the secret the generator used
+      proto::Message tmp;
+      for (size_t cut = bytes.size(); cut > 0 && tmp.messagecontextinfo().messagesecret().empty(); cut--)
+        tmp.ParseFromArray(bytes.data(), static_cast<int>(cut));
+      m = tmp;
+    }
+    WAMessageKey key;
+    key.id = str(c, "id");
+    key.fromMe = true;
+    key.remoteJid = str(c, "remoteJid");
+    const auto node = utils::getMessageReportingToken(bytes, m, key);
+    yyjson_val* token = json::get(c, "token");
+    if (yyjson_is_null(token)) {
+      EXPECT_FALSE(node.has_value());
+    } else {
+      ASSERT_TRUE(node.has_value());
+      const BinaryNode& t = binary::getAllChildren(*node).at(0);
+      EXPECT_EQ(t.tag, "reporting_token");
+      EXPECT_EQ(t.attrs.at("v"), "2");
+      EXPECT_EQ(base64Encode(std::get<Bytes>(t.content)), json::getString(token));
+    }
+  });
 }

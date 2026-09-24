@@ -14,7 +14,7 @@ commits.
 | M2a | Socket core: worker thread, `query()`, events, Baileys-compatible key store + auth folder, pre-key upload | `Socket/socket.ts`, `Utils/auth-utils.ts`, `use-multi-file-auth-state.ts`, `Utils/signal.ts`, `Types/Auth.ts`, `Types/Events.ts` | done |
 | M2b | USync (devices, contacts, LID), `onWhatsApp`, LID mapping, Signal repository (sessions from bundles) | `WAUSync/*`, `Signal/libsignal.ts`, `Signal/lid-mapping.ts` | done |
 | M2c | Receiving messages: decrypt, acks/receipts, retries, notifications | `Socket/messages-recv.ts`, `Utils/decode-wa-message.ts`, `message-retry-manager.ts`, `process-message.ts` | done |
-| M2d | Sending messages: relay to devices/groups, message content builders, read receipts | `Socket/messages-send.ts`, `Utils/messages.ts` | |
+| M2d | Sending messages: relay to devices/groups, message content builders, read receipts | `Socket/messages-send.ts`, `Utils/messages.ts` | done (media content: M3) |
 | M3 | Media: media conn, encrypt/upload/download, media messages | `Utils/messages-media.ts` | |
 | M4 | Chats: history sync, app-state sync (LTHash), chat modify, presence, profile, privacy, blocklist | `Socket/chats.ts`, `Utils/chat-utils.ts`, `history.ts`, `lt-hash.ts`, `sync-action-utils.ts` | |
 | M5 | Groups and communities | `Socket/groups.ts`, `Socket/communities.ts` | |
@@ -46,7 +46,10 @@ kinds of tests:
   `setTimeout` (placeholder resends, phone requests, tc-token index saves).
 - Baileys' event buffer (`ev.buffer()/flush()`) is not ported: events are
   emitted as they happen. History sync (M4) will revisit this.
-- Parts of the receive path that need later milestones are hooks for now:
-  resending on a retry receipt and placeholder resend requests need
-  `relayMessage` (M2d), `mediaretry` needs M3, `server_sync` and history
-  processing need M4, `link_code_companion_reg` needs pairing codes (M7).
+- Parts of the message path that need later milestones are hooks for now:
+  `mediaretry` and media content need M3, `server_sync`, history processing
+  and `fetchProps` (server AB props) need M4, `link_code_companion_reg`
+  needs pairing codes (M7). Link previews are taken from the caller
+  (`AnyMessageContent::linkPreview`); nothing fetches web pages.
+- `GroupsSocket` holds only what sending needs (`groupMetadata`,
+  `groupToggleEphemeral`); M5 fills in the rest of `groups.ts`.
