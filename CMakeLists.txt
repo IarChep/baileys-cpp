@@ -83,6 +83,14 @@ add_library(wa_auth src/auth/creds_init.cpp src/auth/creds_store.cpp)
 target_include_directories(wa_auth PUBLIC src)
 target_link_libraries(wa_auth PUBLIC wa_common)
 
+# Signal protocol (C++ port of libsignal-node + Baileys' sender-key group cipher)
+add_library(wa_signal
+  src/signal/signal_crypto.cpp src/signal/protocol_address.cpp src/signal/keyhelper.cpp
+  src/signal/session_record.cpp src/signal/session_builder.cpp src/signal/session_cipher.cpp
+  src/signal/group/sender_key_state.cpp src/signal/group/group_cipher.cpp)
+target_include_directories(wa_signal PUBLIC src)
+target_link_libraries(wa_signal PUBLIC wa_common wa_proto)
+
 # Auth registration/login/QR/pairing
 add_library(wa_validate src/auth/validate_connection.cpp)
 target_include_directories(wa_validate PUBLIC src)
@@ -138,3 +146,16 @@ target_link_libraries(test_e2e PRIVATE wa_socket GTest::gtest_main)
 add_test(NAME e2e COMMAND test_e2e)
 set_tests_properties(e2e PROPERTIES TIMEOUT 120)
 
+# Signal port: byte-exact vectors from libsignal-node / Baileys (tests/interop)
+# plus C++<->C++ sessions and groups.
+add_executable(test_signal tests/test_signal.cpp)
+target_link_libraries(test_signal PRIVATE wa_signal GTest::gtest_main)
+target_compile_definitions(test_signal PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/interop")
+add_test(NAME signal COMMAND test_signal)
+
+# Live interop against the JS reference stack (skips without node + npm ci).
+add_executable(test_signal_interop tests/test_signal_interop.cpp)
+target_link_libraries(test_signal_interop PRIVATE wa_signal GTest::gtest_main)
+target_compile_definitions(test_signal_interop PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/interop")
+add_test(NAME signal_interop COMMAND test_signal_interop)
+set_tests_properties(signal_interop PROPERTIES TIMEOUT 120)
