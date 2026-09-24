@@ -35,6 +35,7 @@
 #include "crypto/cipher.h"
 #include "crypto/curve.h"
 #include "socket/make_socket.h"
+#include "socket/mex.h"
 #include "socket/socket.h"
 #include "socket/version.h"
 #include "utils/generics.h"
@@ -2128,6 +2129,160 @@ TEST(E2E, ManagesGroupsAndCommunities) {
   EXPECT_EQ(c.isCommunity, std::optional<bool>(true));
   ASSERT_EQ(c.participants.size(), 1u);
   EXPECT_EQ(c.participants[0].admin, std::optional<std::string>("admin"));
+
+  sock.reset();
+  std::filesystem::remove_all(folder);
+}
+
+// ---------------------------------------------------------------- M6: newsletters + mex
+
+TEST(E2E, ManagesNewslettersOverMex) {
+  FakeWaServer server(Scenario::Normal);
+  const auto folder = tempDir("wa_e2e_newsletters");
+  {
+    auth::MultiFileAuthState pairingAuth(folder);
+    runPairing(server, pairingAuth);
+  }
+  const std::string channel = "120363999999999999@newsletter";
+  const std::string channelJson =
+      R"({"id":")" + channel +
+      R"(","state":{"type":"ACTIVE"},"thread_metadata":{"creation_time":"1700000000","description":{"id":"1","text":"about","update_time":"1"},)"
+      R"("handle":null,"invite":"INVITE1","name":{"id":"2","text":"My channel","update_time":"1"},)"
+      R"("picture":{"direct_path":"/v/pic","id":"77","type":"IMAGE"},"preview":{"direct_path":"/v/prev","id":"78","type":"PREVIEW"},)"
+      R"("subscribers_count":"42","verification":"UNVERIFIED"},"viewer_metadata":{"mute":"OFF","role":"OWNER"}})";
+  std::vector<std::pair<std::string, std::string>> mexCalls;  // {query_id, body}
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    server.iqHook = [&](const BinaryNode& n) -> std::optional<std::vector<BinaryNode>> {
+      const std::string xmlns = binary::attrOr(n, "xmlns");
+      if (xmlns == "newsletter") {
+        if (binary::getChild(n, "live_updates"))
+          return std::vector<BinaryNode>{binary::node("live_updates", {{"duration", "300"}})};
+        return std::vector<BinaryNode>{binary::node("message_updates", {},
+                                                    std::vector<BinaryNode>{binary::node("messages", {{"jid", channel}})})};
+      }
+      if (xmlns != "w:mex") return std::nullopt;
+      const BinaryNode* q = binary::getChild(n, "query");
+      const std::string id = binary::attrOr(*q, "query_id");
+      const Bytes& body = std::get<Bytes>(q->content);
+      mexCalls.emplace_back(id, toStr(body));
+      std::string data;
+      if (id == socket::mex::QueryIds::CREATE) data = R"({"data":{"xwa2_newsletter_create":)" + channelJson + "}}";
+      else if (id == socket::mex::QueryIds::METADATA) data = R"({"data":{"xwa2_newsletter":)" + channelJson + "}}";
+      else if (id == socket::mex::QueryIds::UPDATE_METADATA) data = R"({"data":{"xwa2_newsletter_update":{"id":")" + channel + R"("}}})";
+      else if (id == socket::mex::QueryIds::ADMIN_COUNT) data = R"({"data":{"xwa2_newsletter_admin":{"admin_count":3}}})";
+      else if (id == socket::mex::QueryIds::FOLLOW) data = R"({"data":{"xwa2_newsletter_join_v2":{"id":")" + channel + R"("}}})";
+      else if (id == socket::mex::QueryIds::MUTE)
+        data = R"({"errors":[{"message":"Not allowed","extensions":{"error_code":403}}]})";
+      else if (id == socket::mex::QueryIds::REACHOUT_TIMELOCK)
+        data = R"({"data":{"xwa2_fetch_account_reachout_timelock":{"is_active":true,"time_enforcement_ends":"1700003600","enforcement_type":"SPAM"}}})";
+      else data = R"({"data":{}})";  // e.g. delete: no such path
+      return std::vector<BinaryNode>{binary::node("result", {}, toBytes(data))};
+    };
+    // newsletter reactions are <message>s answered by an ack
+    server.stanzaHook = [&](const BinaryNode& n) -> std::optional<BinaryNode> {
+      if (n.tag != "message" || binary::attrOr(n, "type") != "reaction") return std::nullopt;
+      return binary::node("ack", {{"class", "message"}, {"id", binary::attrOr(n, "id")}, {"from", binary::attrOr(n, "to")}});
+    };
+  }
+
+  auth::MultiFileAuthState auth(folder);
+  auto sock = socket::makeWASocket(testConfig(server), auth.state());
+  sock->ev.on<socket::CredsUpdate>([&](const socket::CredsUpdate&) { auth.saveCreds(); });
+  MessageEvents events;
+  events.attach(*sock);
+  std::vector<socket::ConnectionUpdate::ReachoutTimelock> timelocks;
+  sock->ev.on<socket::ConnectionUpdate>([&](const socket::ConnectionUpdate& u) {
+    if (u.reachoutTimeLock) events.add(timelocks, *u.reachoutTimeLock);
+  });
+  sock->connect();
+  ASSERT_TRUE(events.waitFor([&] { return events.open; }));
+  auto lastMex = [&]() {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    return mexCalls.back();
+  };
+
+  // ---- create / metadata ----
+  const NewsletterMetadata created = sock->newsletterCreate("My channel");
+  EXPECT_EQ(lastMex().second, R"({"variables":{"input":{"name":"My channel","description":null}}})");
+  EXPECT_EQ(created.id, channel);
+  EXPECT_EQ(created.name, "My channel");
+  EXPECT_EQ(created.description, std::optional<std::string>("about"));
+  EXPECT_EQ(created.invite, std::optional<std::string>("INVITE1"));
+  EXPECT_EQ(created.creationTime, std::optional<int64_t>(1700000000));
+  EXPECT_EQ(created.subscribers, std::optional<int64_t>(42));
+  ASSERT_TRUE(created.picture);
+  EXPECT_EQ(created.picture->directPath, std::optional<std::string>("/v/pic"));
+  EXPECT_EQ(created.picture->id, std::optional<std::string>("77"));
+  EXPECT_EQ(created.muteState, std::optional<std::string>("OFF"));
+  EXPECT_EQ(created.role, std::optional<std::string>("OWNER"));
+
+  const auto meta = sock->newsletterMetadata("invite", "INVITE1");
+  ASSERT_TRUE(meta);
+  EXPECT_EQ(meta->id, channel);
+  EXPECT_EQ(meta->json, channelJson);
+  EXPECT_EQ(lastMex().second,
+            R"({"variables":{"fetch_creation_time":true,"fetch_full_image":true,"fetch_viewer_metadata":true,"input":{"key":"INVITE1","type":"INVITE"}}})");
+
+  // ---- updates ----
+  EXPECT_EQ(sock->newsletterUpdateName(channel, "Renamed"), R"({"id":")" + channel + R"("})");
+  EXPECT_EQ(lastMex().first, socket::mex::QueryIds::UPDATE_METADATA);
+  EXPECT_EQ(lastMex().second,
+            R"({"variables":{"newsletter_id":")" + channel + R"(","updates":{"name":"Renamed","settings":null}}})");
+  sock->newsletterUpdatePicture(channel, Bytes{0xff, 0xd8, 0xff});
+  EXPECT_EQ(lastMex().second,
+            R"({"variables":{"newsletter_id":")" + channel + R"(","updates":{"picture":"/9j/","settings":null}}})");
+  sock->newsletterRemovePicture(channel);
+  EXPECT_NE(lastMex().second.find(R"("picture":"")"), std::string::npos);
+  EXPECT_EQ(sock->newsletterAdminCount(channel), 3);
+  EXPECT_EQ(sock->newsletterFollow(channel), R"({"id":")" + channel + R"("})");
+  EXPECT_EQ(lastMex().second, R"({"variables":{"newsletter_id":")" + channel + R"("}})");
+
+  // ---- errors: GraphQL error code, missing data path ----
+  try {
+    sock->newsletterMute(channel);
+    ADD_FAILURE() << "mute should fail";
+  } catch (const WaError& e) {
+    EXPECT_EQ(e.statusCode, 403);
+    EXPECT_EQ(std::string(e.what()), "GraphQL server error: Not allowed");
+  }
+  try {
+    sock->newsletterDelete(channel);
+    ADD_FAILURE() << "delete should fail";
+  } catch (const WaError& e) {
+    EXPECT_EQ(e.statusCode, 400);
+    EXPECT_EQ(std::string(e.what()), "Failed to newsletter delete v2, unexpected response structure.");
+  }
+
+  // ---- reactions, messages, live updates ----
+  sock->newsletterReactMessage(channel, "105", "👍");
+  auto react = server.waitForNode([](const BinaryNode& n) { return n.tag == "message" && binary::attrOr(n, "server_id") == "105"; });
+  ASSERT_TRUE(react);
+  EXPECT_EQ(binary::attrOr(*binary::getChild(*react, "reaction"), "code"), "👍");
+  EXPECT_FALSE(binary::attr(*react, "edit"));
+  sock->newsletterReactMessage(channel, "106");
+  react = server.waitForNode([](const BinaryNode& n) { return n.tag == "message" && binary::attrOr(n, "server_id") == "106"; });
+  ASSERT_TRUE(react);
+  EXPECT_EQ(binary::attrOr(*react, "edit"), "7");
+  EXPECT_TRUE(binary::getChild(*react, "reaction")->attrs.empty());
+
+  const BinaryNode fetched = sock->newsletterFetchMessages(channel, 10, 1700000000, 0);
+  EXPECT_TRUE(binary::getChild(fetched, "message_updates"));
+  auto fetchIq = server.waitForNode([](const BinaryNode& n) { return binary::attrOr(n, "xmlns") == "newsletter"; });
+  ASSERT_TRUE(fetchIq);
+  const BinaryNode* mu = binary::getChild(*fetchIq, "message_updates");
+  ASSERT_TRUE(mu);
+  EXPECT_EQ(binary::attrOr(*mu, "count"), "10");
+  EXPECT_EQ(binary::attrOr(*mu, "since"), "1700000000");
+  EXPECT_FALSE(binary::attr(*mu, "after"));
+  EXPECT_EQ(sock->subscribeNewsletterUpdates(channel), std::optional<std::string>("300"));
+
+  // ---- socket.ts mex calls ----
+  const auto t = sock->fetchAccountReachoutTimelock();
+  EXPECT_TRUE(t.isActive);
+  EXPECT_EQ(t.timeEnforcementEndsMs, std::optional<int64_t>(1700003600000));
+  EXPECT_EQ(t.enforcementType, "SPAM");
+  ASSERT_TRUE(events.waitFor([&] { return !timelocks.empty(); }));
 
   sock.reset();
   std::filesystem::remove_all(folder);

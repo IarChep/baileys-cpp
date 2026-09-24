@@ -18,7 +18,7 @@ commits.
 | M3 | Media: media conn, encrypt/upload/download, media messages | `Utils/messages-media.ts` | done (no thumbnail/duration/waveform generation) |
 | M4 | Chats: history sync, app-state sync (LTHash), chat modify, presence, profile, privacy, blocklist | `Socket/chats.ts`, `Utils/chat-utils.ts`, `history.ts`, `lt-hash.ts`, `sync-action-utils.ts` | done (profile pictures are not resized: pass a 640x640 JPEG) |
 | M5 | Groups and communities | `Socket/groups.ts`, `Socket/communities.ts` | done |
-| M6 | Newsletters (channels), MEX GraphQL queries | `Socket/newsletter.ts`, `Socket/mex.ts` | |
+| M6 | Newsletters (channels), MEX GraphQL queries | `Socket/newsletter.ts`, `Socket/mex.ts` | done (picture updates take a ready JPEG; untyped results are JSON text) |
 | M7 | Business, calls, bots, pairing code, remaining utilities | `Socket/business.ts`, `Utils/business.ts`, the remainder of `socket.ts` | |
 
 ## Testing approach
@@ -37,7 +37,8 @@ kinds of tests:
 ## Notes on the C++ shape
 
 - Layers are a class chain (`WASocket` → `ChatsSocket` → `GroupsSocket` →
-  `MessagesSendSocket` → `MessagesRecvSocket` → `CommunitiesSocket`);
+  `NewsletterSocket` → `MessagesSendSocket` → `MessagesRecvSocket` →
+  `CommunitiesSocket`);
   `makeWASocket()` returns the top one. Each layer's
   destructor calls `shutdown()` first, so no handler runs against a
   half-destroyed object.
@@ -59,5 +60,4 @@ kinds of tests:
   `link_code_companion_reg` needs pairing codes (M7). Link previews are taken from the caller
   (`AnyMessageContent::linkPreview`); nothing fetches web pages.
 - `CommunitiesSocket` sits directly on `MessagesRecvSocket` for now; the
-  business layer (M7) goes in between, and the newsletter layer (M6) between
-  `GroupsSocket` and `MessagesSendSocket`, as in Baileys.
+  business layer (M7) goes in between, as in Baileys.

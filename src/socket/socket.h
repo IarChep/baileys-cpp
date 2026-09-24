@@ -121,6 +121,17 @@ class WASocket {
   auth::TransactionalKeyStore& keys() { return *keys_; }
   signal::SignalRepository& signalRepository() { return *signalRepository_; }
 
+  // mex.ts executeWMexQuery: a GraphQL query over <iq xmlns="w:mex">.
+  // `variablesJson` is the variables object; returns data[dataPath] (or
+  // data when dataPath is empty) as JSON text. Throws WaError on GraphQL
+  // errors (their error_code) or a missing path (400).
+  std::string executeWMexQuery(const std::string& variablesJson, const std::string& queryId,
+                               const std::string& dataPath);
+  // Account restrictions (also emitted as connection.update reachoutTimeLock).
+  ConnectionUpdate::ReachoutTimelock fetchAccountReachoutTimelock();
+  // New-chat message limits: the raw JSON ({quota, used, ...}).
+  std::string fetchNewChatMessageCap();
+
   // USync (socket.ts executeUSyncQuery / onWhatsApp / pnFromLIDUSync).
   std::optional<USyncQueryResult> executeUSyncQuery(const USyncQuery& query);
   struct OnWhatsAppResult {

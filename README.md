@@ -47,7 +47,13 @@ messages), `groupFetchAllParticipating` (also on `dirty` groups); communities
 with linked groups (`communityCreate`, `communityCreateGroup`,
 `communityLinkGroup`, `communityFetchLinkedGroups`, ...).
 
-Newsletters follow; see
+**Channels work (M6).** `newsletterCreate`, metadata by jid or invite,
+follow/unfollow, mute, name/description/picture updates, reactions, fetching
+messages, live updates, admins, owner change and delete, over WhatsApp's
+GraphQL (`executeWMexQuery`, `w:mex`), which also backs
+`fetchAccountReachoutTimelock` and `fetchNewChatMessageCap`.
+
+Business features, calls and pairing codes follow; see
 [the roadmap](docs/superpowers/plans/2026-09-24-baileys-cpp-roadmap.md).
 
 ## Dependencies

@@ -89,7 +89,7 @@ std::vector<FullJid> extractDeviceJids(const std::vector<USyncResultItem>& resul
 }
 
 MessagesSendSocket::MessagesSendSocket(auth::Config cfg, auth::AuthState& auth)
-    : GroupsSocket(std::move(cfg), auth), userDevicesCache_(std::chrono::minutes(5)) {
+    : NewsletterSocket(std::move(cfg), auth), userDevicesCache_(std::chrono::minutes(5)) {
   if (config().enableRecentMessageCache) {
     utils::Scheduler sched{
         [this](std::chrono::milliseconds d, std::function<void()> t) { return schedule(d, std::move(t)); },

@@ -8,7 +8,7 @@
 #include <vector>
 
 #include "binary/jid.h"
-#include "socket/groups.h"
+#include "socket/newsletter.h"
 #include "utils/cache.h"
 #include "utils/message_retry_manager.h"
 #include "utils/messages.h"
@@ -49,7 +49,7 @@ std::vector<binary::FullJid> extractDeviceJids(const std::vector<USyncResultItem
                                                const std::string& myLid, bool excludeZeroDevices);
 
 // Socket/messages-send.ts (makeMessagesSocket).
-class MessagesSendSocket : public GroupsSocket {
+class MessagesSendSocket : public NewsletterSocket {
  public:
   MessagesSendSocket(auth::Config cfg, auth::AuthState& auth);
   ~MessagesSendSocket() override;
