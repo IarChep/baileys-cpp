@@ -29,7 +29,7 @@ std::optional<int64_t> num(const BinaryNode& n, const char* key) {
 }  // namespace
 
 CommunitiesSocket::CommunitiesSocket(auth::Config cfg, auth::AuthState& auth)
-    : MessagesRecvSocket(std::move(cfg), auth) {
+    : BusinessSocket(std::move(cfg), auth) {
   onNode("CB:ib,,dirty", [this](const BinaryNode& n) {
     const BinaryNode* dirty = binary::getChild(n, "dirty");
     if (!dirty || binary::attrOr(*dirty, "type") != "communities") return;

@@ -4,13 +4,12 @@
 #include <string>
 #include <vector>
 
-#include "socket/messages_recv.h"
+#include "socket/business.h"
 
 namespace wa::socket {
 
-// Socket/communities.ts (makeCommunitiesSocket). In Baileys it sits on the
-// business socket (M7), which will slot in underneath.
-class CommunitiesSocket : public MessagesRecvSocket {
+// Socket/communities.ts (makeCommunitiesSocket), on the business socket.
+class CommunitiesSocket : public BusinessSocket {
  public:
   CommunitiesSocket(auth::Config cfg, auth::AuthState& auth);
   ~CommunitiesSocket() override;

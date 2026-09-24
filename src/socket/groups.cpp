@@ -192,7 +192,7 @@ void GroupsSocket::groupSettingUpdate(const std::string& jid, const std::string&
 }
 
 void GroupsSocket::groupMemberAddMode(const std::string& jid, const std::string& mode) {
-  groupQuery(jid, "set", {node("member_add_mode", {}, utf8(mode))});
+  groupQuery(jid, "set", {BinaryNode{"member_add_mode", {}, mode}});  // string content, as Baileys
 }
 
 void GroupsSocket::groupJoinApprovalMode(const std::string& jid, const std::string& mode) {

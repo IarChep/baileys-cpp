@@ -5,8 +5,7 @@
 
 namespace wa::socket {
 
-// The complete socket (Baileys makeWASocket). The business layer (M7) will
-// slot in under CommunitiesSocket.
+// The complete socket (Baileys makeWASocket).
 using WASocketFull = CommunitiesSocket;
 
 inline std::unique_ptr<WASocketFull> makeWASocket(auth::Config cfg, auth::AuthState& auth) {

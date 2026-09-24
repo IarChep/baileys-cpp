@@ -1263,7 +1263,9 @@ class FakeMediaServer {
       const std::string token = req.uri.substr(req.uri.rfind("token=") + 6);
       const std::string path = "/v/t62.7118-24/" + std::to_string(blobs.size()) + "_" + token;
       blobs[path] = req.body;
-      return respond(200, "{\"url\":\"http://" + host() + path + "?ccb=1\",\"direct_path\":\"" + path + "\"}");
+      std::string extra;  // business cover photos also get an fbid + token
+      if (req.uri.rfind("/pps/biz-cover-photo", 0) == 0) extra = R"(,"meta_hmac":"HMAC1","fbid":987654321,"ts":1700000500)";
+      return respond(200, "{\"url\":\"http://" + host() + path + "?ccb=1\",\"direct_path\":\"" + path + "\"" + extra + "}");
     }
     const std::string path = req.uri.substr(0, req.uri.find('?'));
     if (expired.count(path) || !blobs.count(path)) return respond(404, "Not Found: expired media");
@@ -2059,7 +2061,12 @@ TEST(E2E, ManagesGroupsAndCommunities) {
   EXPECT_EQ(lastChild().tag, "locked");
   sock->groupMemberAddMode(group, "admin_add");
   EXPECT_EQ(lastChild().tag, "member_add_mode");
-  EXPECT_EQ(std::get<Bytes>(lastChild().content), toBytes("admin_add"));
+  {
+    const BinaryNode m = lastChild();  // string content: a token or raw bytes on the wire
+    const std::string text = std::holds_alternative<std::string>(m.content) ? std::get<std::string>(m.content)
+                                                                           : toStr(std::get<Bytes>(m.content));
+    EXPECT_EQ(text, "admin_add");
+  }
   sock->groupJoinApprovalMode(group, "on");
   EXPECT_EQ(binary::attrOr(*binary::getChild(lastChild(), "group_join"), "state"), "on");
   sock->groupToggleEphemeral(group, 0);
@@ -2430,4 +2437,208 @@ TEST(E2E, PairsWithPairingCode) {
   EXPECT_EQ(c.signalIdentities.size(), 1u);
   std::lock_guard<std::mutex> lk(server.mtx_);
   EXPECT_TRUE(server.deviceSignatureValid);
+}
+
+// ---------------------------------------------------------------- M7: business
+
+TEST(E2E, ManagesBusinessCatalogAndProfile) {
+  FakeWaServer server(Scenario::Normal);
+  FakeMediaServer media;
+  const auto folder = tempDir("wa_e2e_business");
+  {
+    auth::MultiFileAuthState pairingAuth(folder);
+    runPairing(server, pairingAuth);
+  }
+  auto productNode = [](const std::string& id, const std::string& name, bool hidden) {
+    return BinaryNode{
+        "product", {{"is_hidden", hidden ? "true" : "false"}},
+        std::vector<BinaryNode>{
+            binary::node("id", {}, toBytes(id)), binary::node("name", {}, toBytes(name)),
+            binary::node("description", {}, toBytes("desc " + name)), binary::node("price", {}, toBytes("15000")),
+            binary::node("currency", {}, toBytes("USD")), binary::node("retailer_id", {}, toBytes("SKU-" + id)),
+            binary::node("media", {},
+                         std::vector<BinaryNode>{binary::node(
+                             "image", {},
+                             std::vector<BinaryNode>{binary::node("request_image_url", {}, toBytes("https://img/req/" + id)),
+                                                     binary::node("original_image_url", {}, toBytes("https://img/orig/" + id))})}),
+            binary::node("status_info", {}, std::vector<BinaryNode>{binary::node("status", {}, toBytes("APPROVED"))})}};
+  };
+  std::vector<BinaryNode> biz;  // every business request
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    server.mediaHost = media.host();
+    server.iqHook = [&](const BinaryNode& n) -> std::optional<std::vector<BinaryNode>> {
+      const std::string xmlns = binary::attrOr(n, "xmlns");
+      if (xmlns != "w:biz:catalog" && xmlns != "fb:thrift_iq" && xmlns != "w:biz") return std::nullopt;
+      biz.push_back(n);
+      const BinaryNode& req = binary::getAllChildren(n).at(0);
+      if (req.tag == "product_catalog")
+        return std::vector<BinaryNode>{binary::node(
+            "product_catalog", {},
+            std::vector<BinaryNode>{productNode("1", "Mug", false), productNode("2", "Hat", true),
+                                    binary::node("paging", {}, std::vector<BinaryNode>{binary::node("after", {}, toBytes("CURSOR2"))})})};
+      if (req.tag == "collections")
+        return std::vector<BinaryNode>{binary::node(
+            "collections", {},
+            std::vector<BinaryNode>{binary::node(
+                "collection", {},
+                std::vector<BinaryNode>{binary::node("id", {}, toBytes("C1")), binary::node("name", {}, toBytes("Summer")),
+                                        productNode("1", "Mug", false),
+                                        binary::node("status_info", {},
+                                                     std::vector<BinaryNode>{binary::node("status", {}, toBytes("APPROVED")),
+                                                                             binary::node("can_appeal", {}, toBytes("true"))})})})};
+      if (req.tag == "order")
+        return std::vector<BinaryNode>{binary::node(
+            "order", {},
+            std::vector<BinaryNode>{
+                binary::node("product", {},
+                             std::vector<BinaryNode>{binary::node("id", {}, toBytes("1")), binary::node("name", {}, toBytes("Mug")),
+                                                     binary::node("image", {}, std::vector<BinaryNode>{binary::node("url", {}, toBytes("https://img/1"))}),
+                                                     binary::node("price", {}, toBytes("15000")), binary::node("currency", {}, toBytes("USD")),
+                                                     binary::node("quantity", {}, toBytes("2"))}),
+                binary::node("price", {}, std::vector<BinaryNode>{binary::node("total", {}, toBytes("30000")),
+                                                                  binary::node("currency", {}, toBytes("USD"))})})};
+      if (req.tag == "product_catalog_add" || req.tag == "product_catalog_edit")
+        return std::vector<BinaryNode>{binary::node(req.tag, {}, std::vector<BinaryNode>{productNode("3", "Cap", false)})};
+      if (req.tag == "product_catalog_delete")
+        return std::vector<BinaryNode>{binary::node("product_catalog_delete", {{"deleted_count", "2"}})};
+      return std::vector<BinaryNode>{};
+    };
+  }
+
+  auth::MultiFileAuthState auth(folder);
+  auth::Config cfg = testConfig(server);
+  cfg.mediaUrlScheme = "http";
+  auto sock = socket::makeWASocket(cfg, auth.state());
+  sock->ev.on<socket::CredsUpdate>([&](const socket::CredsUpdate&) { auth.saveCreds(); });
+  MessageEvents events;
+  events.attach(*sock);
+  sock->connect();
+  ASSERT_TRUE(events.waitFor([&] { return events.open; }));
+  auto lastChild = [&]() {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    return binary::getAllChildren(biz.back()).at(0);
+  };
+
+  // ---- catalog ----
+  const utils::CatalogResult catalog = sock->getCatalog("", 5, "CURSOR1");
+  ASSERT_EQ(catalog.products.size(), 2u);
+  EXPECT_EQ(catalog.products[0].id, "1");
+  EXPECT_EQ(catalog.products[0].name, "Mug");
+  EXPECT_EQ(catalog.products[0].price, 15000);
+  EXPECT_EQ(catalog.products[0].retailerId, std::optional<std::string>("SKU-1"));
+  EXPECT_EQ(catalog.products[0].imageUrls.at("original"), "https://img/orig/1");
+  EXPECT_EQ(catalog.products[0].reviewStatus.at("whatsapp"), "APPROVED");
+  EXPECT_TRUE(catalog.products[1].isHidden);
+  EXPECT_EQ(catalog.nextPageCursor, std::optional<std::string>("CURSOR2"));
+  {
+    const BinaryNode c = lastChild();
+    EXPECT_EQ(binary::attrOr(c, "jid"), "15551234567@s.whatsapp.net");  // our own, normalized
+    EXPECT_EQ(binary::attrOr(c, "allow_shop_source"), "true");
+    EXPECT_EQ(binary::getChildBuffer(c, "limit"), std::optional<Bytes>(toBytes("5")));
+    EXPECT_EQ(binary::getChildString(c, "after"), std::optional<std::string>("CURSOR1"));
+  }
+  const auto collections = sock->getCollections("15550000009@s.whatsapp.net");
+  ASSERT_EQ(collections.size(), 1u);
+  EXPECT_EQ(collections[0].name, "Summer");
+  EXPECT_TRUE(collections[0].status.canAppeal);
+  ASSERT_EQ(collections[0].products.size(), 1u);
+  EXPECT_EQ(binary::attrOr(lastChild(), "biz_jid"), "15550000009@s.whatsapp.net");
+  EXPECT_EQ(binary::getChildBuffer(lastChild(), "item_limit"), std::optional<Bytes>(toBytes("51")));
+
+  const utils::OrderDetails order = sock->getOrderDetails("ORDER1", "VE9LRU4=");
+  EXPECT_EQ(order.price.total, 30000);
+  ASSERT_EQ(order.products.size(), 1u);
+  EXPECT_EQ(order.products[0].quantity, 2);
+  EXPECT_EQ(order.products[0].imageUrl, "https://img/1");
+  EXPECT_EQ(binary::attrOr(lastChild(), "id"), "ORDER1");
+  EXPECT_EQ(binary::getChildBuffer(lastChild(), "token"), std::optional<Bytes>(toBytes("VE9LRU4=")));
+
+  // ---- products: one image uploaded, one already on WhatsApp ----
+  utils::ProductCreate create;
+  create.name = "Cap";
+  create.description = "A cap";
+  create.price = 9990;
+  create.currency = "EUR";
+  create.images = {utils::MediaInput::fromBytes(patterned(2000, 3)),
+                   utils::MediaInput::fromUrl("https://mmg.whatsapp.net/o1/v/existing.jpg")};
+  const utils::Product created = sock->productCreate(create);
+  EXPECT_EQ(created.id, "3");
+  {
+    std::lock_guard<std::mutex> lk(media.mtx);
+    ASSERT_EQ(media.uploadPaths.size(), 1u);
+    EXPECT_EQ(media.uploadPaths[0].rfind("/product/image/", 0), 0u);
+  }
+  {
+    const BinaryNode add = lastChild();
+    EXPECT_EQ(add.tag, "product_catalog_add");
+    const BinaryNode* p = binary::getChild(add, "product");
+    ASSERT_TRUE(p);
+    EXPECT_EQ(binary::attrOr(*p, "is_hidden"), "false");
+    EXPECT_EQ(binary::attrOr(*p, "compliance_category"), "COUNTRY_ORIGIN_EXEMPT");
+    EXPECT_FALSE(binary::getChild(*p, "id"));
+    EXPECT_EQ(binary::getChildString(*p, "price"), std::optional<std::string>("9990"));
+    const auto images = binary::getChildren(*binary::getChild(*p, "media"), "image");
+    ASSERT_EQ(images.size(), 2u);
+    EXPECT_EQ(binary::getChildString(*images[0], "url").value_or("").rfind("https://mmg.whatsapp.net/v/t62.7118-24/", 0), 0u);
+    EXPECT_EQ(binary::getChildString(*images[1], "url"), std::optional<std::string>("https://mmg.whatsapp.net/o1/v/existing.jpg"));
+    EXPECT_EQ(binary::getChildString(add, "width"), std::optional<std::string>("100"));
+  }
+  utils::ProductUpdate update;
+  update.name = "Cap 2";
+  update.description = "Better";
+  update.price = 12000;
+  update.currency = "EUR";
+  sock->productUpdate("3", update);
+  {
+    const BinaryNode edit = lastChild();
+    EXPECT_EQ(edit.tag, "product_catalog_edit");
+    const BinaryNode* p = binary::getChild(edit, "product");
+    EXPECT_EQ(binary::getChildString(*p, "id"), std::optional<std::string>("3"));
+    EXPECT_FALSE(binary::attr(*p, "compliance_category"));
+    EXPECT_FALSE(binary::attr(*p, "is_hidden"));
+    EXPECT_FALSE(binary::getChild(*p, "media"));
+  }
+  EXPECT_EQ(sock->productDelete({"1", "2"}), 2);
+  EXPECT_EQ(binary::getChildren(lastChild(), "product").size(), 2u);
+
+  // ---- business profile ----
+  utils::UpdateBusinessProfile profile;
+  profile.address = "Main st. 1";
+  profile.websites = std::vector<std::string>{"https://a.example", "https://b.example"};
+  profile.hours = utils::UpdateBusinessProfile::Hours{
+      "Europe/Berlin", {{"mon", "specific_hours", "540", "1080"}, {"sun", "open_24h", "", ""}}};
+  sock->updateBusinessProfile(profile);
+  {
+    const BinaryNode bp = lastChild();
+    EXPECT_EQ(bp.tag, "business_profile");
+    EXPECT_EQ(binary::attrOr(bp, "v"), "3");
+    EXPECT_EQ(binary::attrOr(bp, "mutation_type"), "delta");
+    const auto& kids = binary::getAllChildren(bp);
+    ASSERT_EQ(kids.size(), 4u);
+    EXPECT_EQ(kids[0].tag, "address");
+    EXPECT_EQ(kids[1].tag, "website");
+    EXPECT_EQ(kids[2].tag, "website");
+    EXPECT_EQ(binary::getChildString(bp, "address"), std::optional<std::string>("Main st. 1"));
+    const auto days = binary::getChildren(kids[3], "business_hours_config");
+    ASSERT_EQ(days.size(), 2u);
+    EXPECT_EQ(binary::attrOr(*days[0], "open_time"), "540");
+    EXPECT_FALSE(binary::attr(*days[1], "open_time"));
+    EXPECT_EQ(binary::attrOr(kids[3], "timezone"), "Europe/Berlin");
+  }
+  EXPECT_EQ(sock->updateCoverPhoto(utils::MediaInput::fromBytes(patterned(1000, 5))), "987654321");
+  {
+    const BinaryNode* cover = binary::getChild(lastChild(), "cover_photo");
+    ASSERT_TRUE(cover);
+    EXPECT_EQ(binary::attrOr(*cover, "op"), "update");
+    EXPECT_EQ(binary::attrOr(*cover, "token"), "HMAC1");
+    EXPECT_EQ(binary::attrOr(*cover, "ts"), "1700000500");
+    std::lock_guard<std::mutex> lk(media.mtx);
+    EXPECT_EQ(media.uploadPaths.back().rfind("/pps/biz-cover-photo/", 0), 0u);
+  }
+  sock->removeCoverPhoto("987654321");
+  EXPECT_EQ(binary::attrOr(*binary::getChild(lastChild(), "cover_photo"), "op"), "delete");
+
+  sock.reset();
+  std::filesystem::remove_all(folder);
 }
