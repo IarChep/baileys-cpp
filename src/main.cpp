@@ -8,8 +8,9 @@
 
 #include "auth/auth_state.h"
 #include "config.h"
-#include "socket/socket.h"
+#include "socket/make_socket.h"
 #include "socket/version.h"
+#include "utils/generics.h"
 #include "socket/ws_client.h"
 #include "qrcodegen.hpp"
 
@@ -79,7 +80,8 @@ int main(int argc, char** argv) {
   int failures = 0;
   while (true) {
     bool opened = false;
-    wa::socket::WASocket sock(cfg, auth.state());
+    auto sockPtr = wa::socket::makeWASocket(cfg, auth.state());
+    auto& sock = *sockPtr;
 
     sock.ev.on<wa::socket::CredsUpdate>([&auth](const wa::socket::CredsUpdate&) { auth.saveCreds(); });
     sock.ev.on<wa::socket::ConnectionUpdate>([&opened](const wa::socket::ConnectionUpdate& u) {
@@ -99,6 +101,24 @@ int main(int argc, char** argv) {
           std::cout << "connection open\n";
         }
       }
+    });
+
+    // Print incoming messages (Baileys example: sock.ev.on('messages.upsert', ...)).
+    sock.ev.on<wa::MessagesUpsert>([](const wa::MessagesUpsert& u) {
+      for (const wa::WAMessage& m : u.messages) {
+        const std::string from = m.key.fromMe ? "me" : (m.key.participant.empty() ? m.key.remoteJid : m.key.participant);
+        const proto::Message* content = wa::utils::normalizeMessageContent(m.hasMessage() ? &m.message() : nullptr);
+        std::string text;
+        if (content && content->has_conversation()) text = content->conversation();
+        else if (content && content->has_extendedtextmessage()) text = content->extendedtextmessage().text();
+        else if (m.hasStub()) text = "<stub " + std::to_string(m.info.messagestubtype()) + ">";
+        else text = "<" + wa::utils::getContentType(content) + ">";
+        std::cout << "[" << u.type << "] " << m.key.remoteJid << " " << from
+                  << (m.info.pushname().empty() ? "" : " (" + m.info.pushname() + ")") << ": " << text << "\n";
+      }
+    });
+    sock.ev.on<wa::CallUpdate>([](const wa::CallUpdate& u) {
+      for (const auto& c : u.calls) std::cout << "call " << c.status << " from " << c.from << "\n";
     });
 
     sock.connect();

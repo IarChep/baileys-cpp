@@ -13,7 +13,7 @@ commits.
 | S | Signal protocol in C++ | libsignal-node, `Signal/Group` | done |
 | M2a | Socket core: worker thread, `query()`, events, Baileys-compatible key store + auth folder, pre-key upload | `Socket/socket.ts`, `Utils/auth-utils.ts`, `use-multi-file-auth-state.ts`, `Utils/signal.ts`, `Types/Auth.ts`, `Types/Events.ts` | done |
 | M2b | USync (devices, contacts, LID), `onWhatsApp`, LID mapping, Signal repository (sessions from bundles) | `WAUSync/*`, `Signal/libsignal.ts`, `Signal/lid-mapping.ts` | done |
-| M2c | Receiving messages: decrypt, acks/receipts, retries, notifications | `Socket/messages-recv.ts`, `Utils/decode-wa-message.ts`, `message-retry-manager.ts`, `process-message.ts` | |
+| M2c | Receiving messages: decrypt, acks/receipts, retries, notifications | `Socket/messages-recv.ts`, `Utils/decode-wa-message.ts`, `message-retry-manager.ts`, `process-message.ts` | done |
 | M2d | Sending messages: relay to devices/groups, message content builders, read receipts | `Socket/messages-send.ts`, `Utils/messages.ts` | |
 | M3 | Media: media conn, encrypt/upload/download, media messages | `Utils/messages-media.ts` | |
 | M4 | Chats: history sync, app-state sync (LTHash), chat modify, presence, profile, privacy, blocklist | `Socket/chats.ts`, `Utils/chat-utils.ts`, `history.ts`, `lt-hash.ts`, `sync-action-utils.ts` | |
@@ -33,3 +33,20 @@ kinds of tests:
    patches.
 3. A manual run against real WhatsApp by the maintainer
    (`WA_INTEGRATION=1`).
+
+## Notes on the C++ shape
+
+- Layers are a class chain (`WASocket` → `ChatsSocket` → `MessagesSendSocket`
+  → `MessagesRecvSocket`); `makeWASocket()` returns the top one. Each layer's
+  destructor calls `shutdown()` first, so no handler runs against a
+  half-destroyed object.
+- Every stanza handler and listener runs on the socket's worker thread, which
+  gives the ordering Baileys gets from its mutexes (message, receipt,
+  notification) and its offline-node queue. `schedule()` replaces
+  `setTimeout` (placeholder resends, phone requests, tc-token index saves).
+- Baileys' event buffer (`ev.buffer()/flush()`) is not ported: events are
+  emitted as they happen. History sync (M4) will revisit this.
+- Parts of the receive path that need later milestones are hooks for now:
+  resending on a retry receipt and placeholder resend requests need
+  `relayMessage` (M2d), `mediaretry` needs M3, `server_sync` and history
+  processing need M4, `link_code_companion_reg` needs pairing codes (M7).

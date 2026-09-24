@@ -1,9 +1,12 @@
 #pragma once
 #include <array>
+#include <functional>
 #include <optional>
 #include <string>
 
+#include "WAProto.pb.h"
 #include "common.h"
+#include "types/message.h"
 
 namespace wa::auth {
 
@@ -32,6 +35,19 @@ struct Config {
   // Pinned root key of the Noise certificate chain. Unset = WA_CERT_DETAILS.PUBLIC_KEY.
   // Only the offline fake-server test overrides this.
   std::optional<Bytes> noiseCertRootKey;
+
+  // ---- messages (SocketConfig) ----
+  bool markOnlineOnConnect = true;  // send "available" presence on open
+  bool fireInitQueries = true;      // props / blocklist / privacy on open
+  bool emitOwnEvents = true;
+  int retryRequestDelayMs = 250;    // pause between retry receipts
+  int maxMsgRetryCount = 5;
+  bool enableAutoSessionRecreation = true;
+  bool enableRecentMessageCache = true;  // MessageRetryManager (resend on retry)
+  // Stanzas from these JIDs are acked and dropped.
+  std::function<bool(const std::string& jid)> shouldIgnoreJid;
+  // Looks up a message you sent/stored (resends on retry, poll/event decryption).
+  std::function<std::optional<proto::Message>(const WAMessageKey& key)> getMessage;
 };
 
 }  // namespace wa::auth

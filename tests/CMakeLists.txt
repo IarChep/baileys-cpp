@@ -64,3 +64,9 @@ add_executable(test_repository test_repository.cpp)
 target_link_libraries(test_repository PRIVATE wa_socket GTest::gtest_main)
 target_compile_definitions(test_repository PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
 add_test(NAME repository COMMAND test_repository)
+
+# M2c: message pipeline (decode/decrypt, acks, processMessage, retries) vs Baileys vectors.
+add_executable(test_messages test_messages.cpp)
+target_link_libraries(test_messages PRIVATE wa_utils GTest::gtest_main)
+target_compile_definitions(test_messages PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
+add_test(NAME messages COMMAND test_messages)

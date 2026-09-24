@@ -35,6 +35,13 @@ struct ConnectionUpdate {  // 'connection.update'
   std::optional<std::string> error;  // human-readable reason on "close"
   bool isNewLogin = false;
   std::optional<bool> receivedPendingNotifications;
+  std::optional<bool> isOnline;  // our presence (available/unavailable) was sent
+  struct ReachoutTimelock {
+    bool isActive = false;
+    std::optional<int64_t> timeEnforcementEndsMs;
+    std::string enforcementType;
+  };
+  std::optional<ReachoutTimelock> reachoutTimeLock;
 };
 
 struct CredsUpdate {  // 'creds.update': creds changed, persist them now
@@ -78,7 +85,7 @@ int statusCodeFromStreamError(const binary::BinaryNode& node);
 class WASocket {
  public:
   WASocket(auth::Config cfg, auth::AuthState& auth);
-  ~WASocket();
+  virtual ~WASocket();
   WASocket(const WASocket&) = delete;
   WASocket& operator=(const WASocket&) = delete;
 
@@ -134,6 +141,24 @@ class WASocket {
   // Applies `mutate` to the creds under the state lock, then emits CredsUpdate.
   void updateCreds(const std::function<void(auth::AuthCreds&)>& mutate);
 
+  bool isOpen() const;  // the WebSocket is open
+  const auth::Config& config() const { return cfg_; }
+
+  // Runs `task` on the worker after `delay` (setTimeout). Returns an id for
+  // cancelScheduled(); tasks still pending when the socket ends are dropped.
+  uint64_t schedule(std::chrono::milliseconds delay, std::function<void()> task);
+  void cancelScheduled(uint64_t id);
+
+ protected:
+  // Stops timers, ends the connection and joins the worker. Idempotent. The
+  // most-derived socket layer calls it first thing in its destructor, so no
+  // handler runs against an already-destroyed layer.
+  void shutdown();
+  // Queues `task` on the worker thread.
+  void post(std::function<void()> task);
+  bool onWorkerThread() const { return std::this_thread::get_id() == worker_.get_id(); }
+  std::shared_ptr<auth::TransactionalKeyStore> keysPtr() const { return keys_; }
+
  private:
   // --- transport (noiseMtx_ guards noise_ and the order of sent frames) ---
   void sendFrame(const Bytes& data);          // encrypt + frame + ws send
@@ -143,8 +168,8 @@ class WASocket {
   void validateConnectionLocked();            // clientHello
 
   // --- worker ---
-  void post(std::function<void()> task);
   void workerLoop();
+  void schedulerLoop();
   void dispatch(const binary::BinaryNode& node);
   void emitNode(const std::string& key, const binary::BinaryNode& node, bool& handled);
 
@@ -206,6 +231,15 @@ class WASocket {
   bool stopping_ = false;
 
   std::mutex uploadMtx_;  // one pre-key upload at a time
+
+  // schedule(): due time -> (id, task)
+  std::mutex schedMtx_;
+  std::condition_variable schedCv_;
+  std::multimap<std::chrono::steady_clock::time_point, std::pair<uint64_t, std::function<void()>>> scheduled_;
+  uint64_t nextScheduleId_ = 0;
+  bool schedStop_ = false;
+  std::thread schedThread_;
+  bool shutDown_ = false;
 };
 
 }  // namespace wa::socket

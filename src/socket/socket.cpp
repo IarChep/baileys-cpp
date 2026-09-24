@@ -111,7 +111,14 @@ WASocket::WASocket(auth::Config cfg, auth::AuthState& authState)
   registerCoreHandlers();
 }
 
-WASocket::~WASocket() {
+WASocket::~WASocket() { shutdown(); }
+
+void WASocket::shutdown() {
+  {
+    std::lock_guard<std::mutex> lk(stateMtx_);
+    if (shutDown_) return;
+    shutDown_ = true;
+  }
   stopThreads();
   // End first so blocked queries fail and the worker drains to its close task;
   // the WebSocket stays alive until no handler can touch it any more.
@@ -123,6 +130,7 @@ WASocket::~WASocket() {
 
 void WASocket::connect() {
   worker_ = std::thread([this]() { workerLoop(); });
+  schedThread_ = std::thread([this]() { schedulerLoop(); });
   post([this]() { ev.emit(ConnectionUpdate{.connection = "connecting"}); });
   timer_ = std::thread([this]() { timerLoop(); });
   ws_->connect();
@@ -172,8 +180,56 @@ void WASocket::stopThreads() {
     stopping_ = true;
   }
   stateCv_.notify_all();
+  {
+    std::lock_guard<std::mutex> lk(schedMtx_);
+    schedStop_ = true;
+    scheduled_.clear();
+  }
+  schedCv_.notify_all();
   if (timer_.joinable()) timer_.join();
   if (qrTimer_.joinable()) qrTimer_.join();
+  if (schedThread_.joinable()) schedThread_.join();
+}
+
+bool WASocket::isOpen() const { return ws_ && ws_->isOpen(); }
+
+uint64_t WASocket::schedule(std::chrono::milliseconds delay, std::function<void()> task) {
+  std::lock_guard<std::mutex> lk(schedMtx_);
+  const uint64_t id = ++nextScheduleId_;
+  if (schedStop_) return id;
+  scheduled_.emplace(Clock::now() + delay, std::make_pair(id, std::move(task)));
+  schedCv_.notify_all();
+  return id;
+}
+
+void WASocket::cancelScheduled(uint64_t id) {
+  std::lock_guard<std::mutex> lk(schedMtx_);
+  for (auto it = scheduled_.begin(); it != scheduled_.end(); ++it) {
+    if (it->second.first == id) {
+      scheduled_.erase(it);
+      return;
+    }
+  }
+}
+
+void WASocket::schedulerLoop() {
+  std::unique_lock<std::mutex> lk(schedMtx_);
+  while (!schedStop_) {
+    if (scheduled_.empty()) {
+      schedCv_.wait(lk);
+      continue;
+    }
+    auto first = scheduled_.begin();
+    if (first->first > Clock::now()) {
+      schedCv_.wait_until(lk, first->first);
+      continue;
+    }
+    std::function<void()> task = std::move(first->second.second);
+    scheduled_.erase(first);
+    lk.unlock();
+    post(std::move(task));
+    lk.lock();
+  }
 }
 
 // ============================================================== transport
@@ -393,7 +449,7 @@ void WASocket::updateCreds(const std::function<void(auth::AuthCreds&)>& mutate) 
   stateCv_.notify_all();  // e.g. QR rotation watches `registered`
   // Listeners always run on the worker; from the worker itself emit inline so
   // creds are persisted before the handler continues (e.g. pair-success reply).
-  if (std::this_thread::get_id() == worker_.get_id()) ev.emit(CredsUpdate{auth_.creds});
+  if (onWorkerThread()) ev.emit(CredsUpdate{auth_.creds});
   else post([this]() { ev.emit(CredsUpdate{auth_.creds}); });
 }
 

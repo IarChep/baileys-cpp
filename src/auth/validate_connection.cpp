@@ -163,8 +163,7 @@ std::string buildPairingQRData(const std::string& ref, const std::string& noiseK
 
 // validate-connection.ts:256 — re-encode ADVSignedDeviceIdentity WITHOUT the
 // accountSignatureKey field (unless includeSignatureKey && non-empty).
-static Bytes encodeSignedDeviceIdentity(proto::ADVSignedDeviceIdentity account,
-                                        bool includeSignatureKey) {
+Bytes encodeSignedDeviceIdentity(proto::ADVSignedDeviceIdentity account, bool includeSignatureKey) {
   if (!includeSignatureKey || account.accountsignaturekey().empty()) {
     account.clear_accountsignaturekey();
   }

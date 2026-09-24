@@ -1,0 +1,1080 @@
+{
+ "decode": [
+  {
+   "stanza": {
+    "tag": "message",
+    "attrs": {
+     "id": "A1",
+     "from": "15551234567@s.whatsapp.net",
+     "t": "1700000000",
+     "type": "text",
+     "notify": "Peer"
+    }
+   },
+   "result": {
+    "fullMessage": {
+     "key": {
+      "remoteJid": "15551234567@s.whatsapp.net",
+      "fromMe": false,
+      "id": "A1",
+      "addressingMode": "pn"
+     },
+     "messageTimestamp": 1700000000,
+     "pushName": "Peer",
+     "broadcast": false
+    },
+    "author": "15551234567@s.whatsapp.net",
+    "sender": "15551234567@s.whatsapp.net"
+   }
+  },
+  {
+   "stanza": {
+    "tag": "message",
+    "attrs": {
+     "id": "A2",
+     "from": "15550001111:3@s.whatsapp.net",
+     "recipient": "15551234567@s.whatsapp.net",
+     "t": "1700000001"
+    }
+   },
+   "result": {
+    "fullMessage": {
+     "key": {
+      "remoteJid": "15551234567@s.whatsapp.net",
+      "fromMe": true,
+      "id": "A2",
+      "addressingMode": "pn"
+     },
+     "messageTimestamp": 1700000001,
+     "broadcast": false,
+     "status": 2
+    },
+    "author": "15550001111:3@s.whatsapp.net",
+    "sender": "15550001111:3@s.whatsapp.net"
+   }
+  },
+  {
+   "stanza": {
+    "tag": "message",
+    "attrs": {
+     "id": "A3",
+     "from": "120363000000000000@g.us",
+     "participant": "15551234567:2@s.whatsapp.net",
+     "participant_lid": "88880002222:2@lid",
+     "t": "1700000002",
+     "addressing_mode": "pn"
+    }
+   },
+   "result": {
+    "fullMessage": {
+     "key": {
+      "remoteJid": "120363000000000000@g.us",
+      "fromMe": false,
+      "id": "A3",
+      "participant": "15551234567:2@s.whatsapp.net",
+      "participantAlt": "88880002222:2@lid",
+      "addressingMode": "pn"
+     },
+     "messageTimestamp": 1700000002,
+     "broadcast": false
+    },
+    "author": "15551234567:2@s.whatsapp.net",
+    "sender": "120363000000000000@g.us"
+   }
+  },
+  {
+   "stanza": {
+    "tag": "message",
+    "attrs": {
+     "id": "A4",
+     "from": "120363000000000000@g.us",
+     "participant": "99990001111@lid",
+     "participant_pn": "15550001111@s.whatsapp.net",
+     "t": "1700000003",
+     "addressing_mode": "lid"
+    }
+   },
+   "result": {
+    "fullMessage": {
+     "key": {
+      "remoteJid": "120363000000000000@g.us",
+      "fromMe": true,
+      "id": "A4",
+      "participant": "99990001111@lid",
+      "participantAlt": "15550001111@s.whatsapp.net",
+      "addressingMode": "lid"
+     },
+     "messageTimestamp": 1700000003,
+     "broadcast": false,
+     "status": 2
+    },
+    "author": "99990001111@lid",
+    "sender": "120363000000000000@g.us"
+   }
+  },
+  {
+   "stanza": {
+    "tag": "message",
+    "attrs": {
+     "id": "A5",
+     "from": "status@broadcast",
+     "participant": "15551234567@s.whatsapp.net",
+     "t": "1700000004"
+    }
+   },
+   "result": {
+    "fullMessage": {
+     "key": {
+      "remoteJid": "status@broadcast",
+      "fromMe": false,
+      "id": "A5",
+      "participant": "15551234567@s.whatsapp.net",
+      "addressingMode": "pn"
+     },
+     "messageTimestamp": 1700000004,
+     "broadcast": true
+    },
+    "author": "15551234567@s.whatsapp.net",
+    "sender": "status@broadcast"
+   }
+  },
+  {
+   "stanza": {
+    "tag": "message",
+    "attrs": {
+     "id": "A6",
+     "from": "1234567890@broadcast",
+     "participant": "15550001111@s.whatsapp.net",
+     "t": "1700000005"
+    }
+   },
+   "result": {
+    "fullMessage": {
+     "key": {
+      "remoteJid": "1234567890@broadcast",
+      "fromMe": true,
+      "id": "A6",
+      "participant": "15550001111@s.whatsapp.net",
+      "addressingMode": "pn"
+     },
+     "messageTimestamp": 1700000005,
+     "broadcast": true,
+     "status": 2
+    },
+    "author": "15550001111@s.whatsapp.net",
+    "sender": "1234567890@broadcast"
+   }
+  },
+  {
+   "stanza": {
+    "tag": "message",
+    "attrs": {
+     "id": "A7",
+     "from": "120363111111111111@newsletter",
+     "server_id": "321",
+     "t": "1700000006"
+    }
+   },
+   "result": {
+    "fullMessage": {
+     "key": {
+      "remoteJid": "120363111111111111@newsletter",
+      "fromMe": false,
+      "id": "A7",
+      "addressingMode": "pn",
+      "server_id": "321"
+     },
+     "messageTimestamp": 1700000006,
+     "broadcast": false
+    },
+    "author": "120363111111111111@newsletter",
+    "sender": "120363111111111111@newsletter"
+   }
+  },
+  {
+   "stanza": {
+    "tag": "message",
+    "attrs": {
+     "id": "A8",
+     "from": "88880002222@lid",
+     "sender_pn": "15551234567@s.whatsapp.net",
+     "t": "1700000007",
+     "peer_recipient_username": "bob"
+    }
+   },
+   "result": {
+    "fullMessage": {
+     "key": {
+      "remoteJid": "88880002222@lid",
+      "remoteJidAlt": "15551234567@s.whatsapp.net",
+      "remoteJidUsername": "bob",
+      "fromMe": false,
+      "id": "A8",
+      "addressingMode": "lid"
+     },
+     "messageTimestamp": 1700000007,
+     "broadcast": false
+    },
+    "author": "88880002222@lid",
+    "sender": "88880002222@lid"
+   }
+  },
+  {
+   "stanza": {
+    "tag": "message",
+    "attrs": {
+     "id": "A9",
+     "from": "15550001111@s.whatsapp.net",
+     "t": "1700000008",
+     "category": "peer"
+    }
+   },
+   "result": {
+    "fullMessage": {
+     "key": {
+      "remoteJid": "15550001111@s.whatsapp.net",
+      "fromMe": true,
+      "id": "A9",
+      "addressingMode": "pn"
+     },
+     "category": "peer",
+     "messageTimestamp": 1700000008,
+     "broadcast": false,
+     "status": 2
+    },
+    "author": "15550001111@s.whatsapp.net",
+    "sender": "15550001111@s.whatsapp.net"
+   }
+  },
+  {
+   "stanza": {
+    "tag": "message",
+    "attrs": {
+     "id": "E1",
+     "from": "15551234567@s.whatsapp.net",
+     "recipient": "15559999999@s.whatsapp.net",
+     "t": "1"
+    }
+   },
+   "error": "receipient present, but msg not from me"
+  },
+  {
+   "stanza": {
+    "tag": "message",
+    "attrs": {
+     "id": "E2",
+     "from": "120363000000000000@g.us",
+     "t": "1"
+    }
+   },
+   "error": "No participant in group message"
+  },
+  {
+   "stanza": {
+    "tag": "message",
+    "attrs": {
+     "id": "E3",
+     "from": "server@call",
+     "t": "1"
+    }
+   },
+   "error": "Unknown message type"
+  }
+ ],
+ "ack": [
+  {
+   "node": {
+    "tag": "message",
+    "attrs": {
+     "id": "M1",
+     "from": "15551234567@s.whatsapp.net",
+     "type": "text",
+     "participant": "",
+     "recipient": "x@s.whatsapp.net"
+    }
+   },
+   "code": 0,
+   "result": {
+    "tag": "ack",
+    "attrs": {
+     "id": "M1",
+     "to": "15551234567@s.whatsapp.net",
+     "class": "message",
+     "recipient": "x@s.whatsapp.net",
+     "type": "text",
+     "from": "15550001111:7@s.whatsapp.net"
+    }
+   }
+  },
+  {
+   "node": {
+    "tag": "message",
+    "attrs": {
+     "id": "M2",
+     "from": "120363000000000000@g.us",
+     "participant": "15551234567@s.whatsapp.net"
+    }
+   },
+   "code": 487,
+   "result": {
+    "tag": "ack",
+    "attrs": {
+     "id": "M2",
+     "to": "120363000000000000@g.us",
+     "class": "message",
+     "error": "487",
+     "participant": "15551234567@s.whatsapp.net",
+     "from": "15550001111:7@s.whatsapp.net"
+    }
+   }
+  },
+  {
+   "node": {
+    "tag": "receipt",
+    "attrs": {
+     "id": "R1",
+     "from": "15551234567@s.whatsapp.net",
+     "type": "read"
+    }
+   },
+   "code": 0,
+   "result": {
+    "tag": "ack",
+    "attrs": {
+     "id": "R1",
+     "to": "15551234567@s.whatsapp.net",
+     "class": "receipt",
+     "type": "read"
+    }
+   }
+  },
+  {
+   "node": {
+    "tag": "notification",
+    "attrs": {
+     "id": "N1",
+     "from": "@s.whatsapp.net",
+     "type": "encrypt"
+    }
+   },
+   "code": 0,
+   "result": {
+    "tag": "ack",
+    "attrs": {
+     "id": "N1",
+     "to": "@s.whatsapp.net",
+     "class": "notification",
+     "type": "encrypt"
+    }
+   }
+  },
+  {
+   "node": {
+    "tag": "call",
+    "attrs": {
+     "id": "C1",
+     "from": "15551234567@s.whatsapp.net"
+    }
+   },
+   "code": 500,
+   "result": {
+    "tag": "ack",
+    "attrs": {
+     "id": "C1",
+     "to": "15551234567@s.whatsapp.net",
+     "class": "call",
+     "error": "500"
+    }
+   }
+  }
+ ],
+ "poll": [
+  {
+   "pollCreatorJid": "15550001111@s.whatsapp.net",
+   "pollMsgId": "POLL0",
+   "pollEncKey": "lZwwC06GowcHgVIwO4Au0Y8sKEaq/drrbA4mYjKJKd0=",
+   "voterJid": "15551234560@s.whatsapp.net",
+   "encPayload": "hR4C7Q/qEu+cwKxqGDelBVzmXFzHE7FnIFDcOtxvccStERGfKVRO9KZYkdLmuGVrXe4=",
+   "encIv": "M/hnT18bptl3sIoR",
+   "selectedOptions": [
+    "3BBJDchPrKdKzVZuFmgPJF+Nt1c1j4kRJRo7BkMZf58="
+   ]
+  },
+  {
+   "pollCreatorJid": "15550001111@s.whatsapp.net",
+   "pollMsgId": "POLL1",
+   "pollEncKey": "J2JYbHwGTiHDqNislxYhBRfleaQhHoLZOPfExXDK8Uc=",
+   "voterJid": "15551234561@s.whatsapp.net",
+   "encPayload": "DTAR3i4r1/D502OtVS4U5VE0jFzJjM56wvcWqGr3DajARRMgX2HU3gPWGAzYPmjx8P4=",
+   "encIv": "hESkMRrK//APfvZ4",
+   "selectedOptions": [
+    "rm57ng6kVBnXurVHWWn0WNBXCTGPGFJe9vQDlNe6rF8="
+   ]
+  },
+  {
+   "pollCreatorJid": "15550001111@s.whatsapp.net",
+   "pollMsgId": "POLL2",
+   "pollEncKey": "pzXTOP28vk0lr5w8oPvxiKuuorjGHYB1VhS2XGeQdtY=",
+   "voterJid": "15551234562@s.whatsapp.net",
+   "encPayload": "u2eV71ix21xvjZ6813+59NzEFSjm6sv1LCB7Wtn5fhiz1U/SVdG6atma2WT4A39iaSs=",
+   "encIv": "1fKdcQdggLMZm55u",
+   "selectedOptions": [
+    "0DbJ9LiA7WxFCIL2gVLcl97LAcIU+qWtjbg7Ym2g5Oc="
+   ]
+  }
+ ],
+ "event": [
+  {
+   "eventCreatorJid": "15550001111@s.whatsapp.net",
+   "eventMsgId": "EVT0",
+   "eventEncKey": "nOrpQtCcndDAfE14YStKocqp4oQSpgueGnUC0Vm3TtU=",
+   "responderJid": "15551234560@s.whatsapp.net",
+   "encPayload": "mPWhR31P6sKRpZwG1rfg+e1vCYcRjuoKiQ==",
+   "encIv": "zGb+xMz0ZE6IhyQ6",
+   "response": 1,
+   "timestampMs": 1700000000000
+  },
+  {
+   "eventCreatorJid": "15550001111@s.whatsapp.net",
+   "eventMsgId": "EVT1",
+   "eventEncKey": "ICNx7cWRCJLuGz9SAM9XTM1uMH4+J1qiHcGHLW/jG18=",
+   "responderJid": "15551234561@s.whatsapp.net",
+   "encPayload": "Y7T+7DISCHPTOa5KSRtH/fTOl5WSqsu/qg==",
+   "encIv": "BuUrFjou8/nY50+7",
+   "response": 2,
+   "timestampMs": 1700000000001
+  },
+  {
+   "eventCreatorJid": "15550001111@s.whatsapp.net",
+   "eventMsgId": "EVT2",
+   "eventEncKey": "lqOv/rrl5xR6bxATbluCPXeP6/YzjRe8sn1HBnK0tDA=",
+   "responderJid": "15551234562@s.whatsapp.net",
+   "encPayload": "1rjCdw8vfPhZ9eJwOT2qYdpCnG/wAYQ5mA==",
+   "encIv": "o0E7puVzjhW5oHkn",
+   "response": 3,
+   "timestampMs": 1700000000002
+  }
+ ],
+ "group": {
+  "node": {
+   "tag": "iq",
+   "attrs": {},
+   "content": [
+    {
+     "tag": "group",
+     "attrs": {
+      "id": "120363000000000000",
+      "subject": "Test group",
+      "s_o": "15551234567@s.whatsapp.net",
+      "s_t": "1700000000",
+      "creation": "1690000000",
+      "creator": "15551234567@s.whatsapp.net",
+      "creator_country_code": "1",
+      "addressing_mode": "lid",
+      "size": "3"
+     },
+     "content": [
+      {
+       "tag": "description",
+       "attrs": {
+        "id": "D1",
+        "participant": "15551234567:3@s.whatsapp.net",
+        "t": "1700000100"
+       },
+       "content": [
+        {
+         "tag": "body",
+         "attrs": {},
+         "content": {
+          "type": "Buffer",
+          "data": [
+           104,
+           101,
+           108,
+           108,
+           111,
+           32,
+           100,
+           101,
+           115,
+           99
+          ]
+         }
+        }
+       ]
+      },
+      {
+       "tag": "participant",
+       "attrs": {
+        "jid": "88880002222@lid",
+        "phone_number": "15551234567@s.whatsapp.net",
+        "type": "superadmin"
+       }
+      },
+      {
+       "tag": "participant",
+       "attrs": {
+        "jid": "15550001111@s.whatsapp.net",
+        "lid": "99990001111@lid",
+        "username": "me"
+       }
+      },
+      {
+       "tag": "participant",
+       "attrs": {
+        "jid": "15550003333@s.whatsapp.net",
+        "type": "admin"
+       }
+      },
+      {
+       "tag": "announcement",
+       "attrs": {}
+      },
+      {
+       "tag": "membership_approval_mode",
+       "attrs": {}
+      },
+      {
+       "tag": "member_add_mode",
+       "attrs": {},
+       "content": {
+        "type": "Buffer",
+        "data": [
+         97,
+         108,
+         108,
+         95,
+         109,
+         101,
+         109,
+         98,
+         101,
+         114,
+         95,
+         97,
+         100,
+         100
+        ]
+       }
+      },
+      {
+       "tag": "ephemeral",
+       "attrs": {
+        "expiration": "86400"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  "metadata": {
+   "id": "120363000000000000@g.us",
+   "addressingMode": "lid",
+   "subject": "Test group",
+   "subjectOwner": "15551234567@s.whatsapp.net",
+   "subjectTime": 1700000000,
+   "size": 3,
+   "creation": 1690000000,
+   "owner": "15551234567@s.whatsapp.net",
+   "owner_country_code": "1",
+   "desc": "hello desc",
+   "descId": "D1",
+   "descOwner": "15551234567@s.whatsapp.net",
+   "descTime": 1700000100,
+   "restrict": false,
+   "announce": true,
+   "isCommunity": false,
+   "isCommunityAnnounce": false,
+   "joinApprovalMode": true,
+   "memberAddMode": true,
+   "participants": [
+    {
+     "id": "88880002222@lid",
+     "phoneNumber": "15551234567@s.whatsapp.net",
+     "admin": "superadmin"
+    },
+    {
+     "id": "15550001111@s.whatsapp.net",
+     "lid": "99990001111@lid",
+     "username": "me",
+     "admin": null
+    },
+    {
+     "id": "15550003333@s.whatsapp.net",
+     "admin": "admin"
+    }
+   ],
+   "ephemeralDuration": 86400
+  },
+  "participantsJson": [
+   "{\"id\":\"88880002222@lid\",\"phoneNumber\":\"15551234567@s.whatsapp.net\",\"admin\":\"superadmin\"}",
+   "{\"id\":\"15550001111@s.whatsapp.net\",\"lid\":\"99990001111@lid\",\"username\":\"me\",\"admin\":null}",
+   "{\"id\":\"15550003333@s.whatsapp.net\",\"admin\":\"admin\"}"
+  ]
+ },
+ "process": [
+  {
+   "input": {
+    "key": {
+     "remoteJid": "15551234567@s.whatsapp.net",
+     "fromMe": false,
+     "id": "P1"
+    },
+    "messageTimestamp": 1700000000,
+    "message": {
+     "conversation": "hello"
+    }
+   },
+   "events": [
+    {
+     "name": "chats.update",
+     "data": [
+      {
+       "id": "15551234567@s.whatsapp.net",
+       "messages": [
+        {
+         "message": {
+          "key": {
+           "remoteJid": "15551234567@s.whatsapp.net",
+           "fromMe": false,
+           "id": "P1"
+          },
+          "messageTimestamp": 1700000000,
+          "message": {
+           "conversation": "hello"
+          }
+         }
+        }
+       ],
+       "conversationTimestamp": 1700000000,
+       "unreadCount": 1
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "input": {
+    "key": {
+     "remoteJid": "15551234567@s.whatsapp.net",
+     "fromMe": false,
+     "id": "P2"
+    },
+    "messageTimestamp": 1700000001,
+    "message": {
+     "reactionMessage": {
+      "key": {
+       "remoteJid": "15551234567@s.whatsapp.net",
+       "fromMe": true,
+       "id": "P1"
+      },
+      "text": "👍",
+      "senderTimestampMs": 1700000001000
+     }
+    }
+   },
+   "events": [
+    {
+     "name": "messages.reaction",
+     "data": [
+      {
+       "reaction": {
+        "key": {
+         "remoteJid": "15551234567@s.whatsapp.net",
+         "fromMe": false,
+         "id": "P2"
+        },
+        "text": "👍",
+        "senderTimestampMs": {
+         "low": -807048216,
+         "high": 395,
+         "unsigned": false
+        }
+       },
+       "key": {
+        "remoteJid": "15551234567@s.whatsapp.net",
+        "fromMe": true,
+        "id": "P1"
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "input": {
+    "key": {
+     "remoteJid": "15551234567@s.whatsapp.net",
+     "fromMe": false,
+     "id": "P3"
+    },
+    "messageTimestamp": 1700000002,
+    "message": {
+     "protocolMessage": {
+      "type": 0,
+      "key": {
+       "remoteJid": "15551234567@s.whatsapp.net",
+       "fromMe": false,
+       "id": "P1"
+      }
+     }
+    }
+   },
+   "events": [
+    {
+     "name": "messages.update",
+     "data": [
+      {
+       "key": {
+        "remoteJid": "15551234567@s.whatsapp.net",
+        "fromMe": false,
+        "id": "P1"
+       },
+       "update": {
+        "message": null,
+        "messageStubType": 1,
+        "key": {
+         "remoteJid": "15551234567@s.whatsapp.net",
+         "fromMe": false,
+         "id": "P3"
+        }
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "input": {
+    "key": {
+     "remoteJid": "15551234567@s.whatsapp.net",
+     "fromMe": false,
+     "id": "P4"
+    },
+    "messageTimestamp": 1700000003,
+    "message": {
+     "protocolMessage": {
+      "type": 14,
+      "key": {
+       "remoteJid": "15551234567@s.whatsapp.net",
+       "fromMe": false,
+       "id": "P1"
+      },
+      "editedMessage": {
+       "conversation": "edited"
+      },
+      "timestampMs": 1700000003500
+     }
+    }
+   },
+   "events": [
+    {
+     "name": "messages.update",
+     "data": [
+      {
+       "key": {
+        "remoteJid": "15551234567@s.whatsapp.net",
+        "fromMe": false,
+        "id": "P1"
+       },
+       "update": {
+        "message": {
+         "editedMessage": {
+          "message": {
+           "conversation": "edited"
+          }
+         }
+        },
+        "messageTimestamp": 1700000003
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "input": {
+    "key": {
+     "remoteJid": "15551234567@s.whatsapp.net",
+     "fromMe": false,
+     "id": "P5"
+    },
+    "messageTimestamp": 1700000004,
+    "message": {
+     "protocolMessage": {
+      "type": 3,
+      "ephemeralExpiration": 604800
+     }
+    }
+   },
+   "events": [
+    {
+     "name": "chats.update",
+     "data": [
+      {
+       "id": "15551234567@s.whatsapp.net",
+       "ephemeralSettingTimestamp": 1700000004,
+       "ephemeralExpiration": 604800
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "input": {
+    "key": {
+     "remoteJid": "120363000000000000@g.us",
+     "fromMe": false,
+     "id": "P6",
+     "participant": "88880002222@lid",
+     "participantAlt": "15551234567@s.whatsapp.net"
+    },
+    "messageTimestamp": 1700000005,
+    "messageStubType": 27,
+    "messageStubParameters": [
+     "{\"id\":\"99990001111@lid\",\"phoneNumber\":\"15550001111@s.whatsapp.net\",\"admin\":null}"
+    ]
+   },
+   "events": [
+    {
+     "name": "group-participants.update",
+     "data": {
+      "id": "120363000000000000@g.us",
+      "author": "88880002222@lid",
+      "authorPn": "15551234567@s.whatsapp.net",
+      "participants": [
+       {
+        "id": "99990001111@lid",
+        "phoneNumber": "15550001111@s.whatsapp.net",
+        "admin": null
+       }
+      ],
+      "action": "add"
+     }
+    },
+    {
+     "name": "chats.update",
+     "data": [
+      {
+       "id": "120363000000000000@g.us",
+       "readOnly": false
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "input": {
+    "key": {
+     "remoteJid": "120363000000000000@g.us",
+     "fromMe": false,
+     "id": "P7",
+     "participant": "88880002222@lid"
+    },
+    "messageTimestamp": 1700000006,
+    "messageStubType": 21,
+    "messageStubParameters": [
+     "New subject"
+    ]
+   },
+   "events": [
+    {
+     "name": "groups.update",
+     "data": [
+      {
+       "id": "120363000000000000@g.us",
+       "subject": "New subject",
+       "author": "88880002222@lid"
+      }
+     ]
+    },
+    {
+     "name": "chats.update",
+     "data": [
+      {
+       "id": "120363000000000000@g.us",
+       "name": "New subject"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "input": {
+    "key": {
+     "remoteJid": "120363000000000000@g.us",
+     "fromMe": false,
+     "id": "P8",
+     "participant": "88880002222@lid"
+    },
+    "messageTimestamp": 1700000007,
+    "messageStubType": 25,
+    "messageStubParameters": [
+     "on"
+    ]
+   },
+   "events": [
+    {
+     "name": "groups.update",
+     "data": [
+      {
+       "id": "120363000000000000@g.us",
+       "restrict": true,
+       "author": "88880002222@lid"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "input": {
+    "key": {
+     "remoteJid": "15551234567@s.whatsapp.net",
+     "fromMe": true,
+     "id": "P9"
+    },
+    "messageTimestamp": 1700000008,
+    "message": {
+     "protocolMessage": {
+      "type": 5,
+      "historySyncNotification": {
+       "syncType": 1
+      }
+     }
+    }
+   },
+   "events": []
+  },
+  {
+   "input": {
+    "key": {
+     "remoteJid": "15551234567@s.whatsapp.net",
+     "fromMe": false,
+     "id": "P10"
+    },
+    "messageTimestamp": 1700000009,
+    "message": {
+     "protocolMessage": {
+      "type": 6,
+      "appStateSyncKeyShare": {
+       "keys": []
+      }
+     }
+    }
+   },
+   "events": []
+  }
+ ],
+ "clean": [
+  {
+   "input": {
+    "key": {
+     "remoteJid": "15551234567:4@s.whatsapp.net",
+     "fromMe": false,
+     "id": "C1"
+    },
+    "message": {
+     "reactionMessage": {
+      "key": {
+       "remoteJid": "15550001111@s.whatsapp.net",
+       "fromMe": false,
+       "id": "X"
+      },
+      "text": "❤"
+     }
+    }
+   },
+   "key": {
+    "remoteJid": "15551234567@s.whatsapp.net",
+    "fromMe": false,
+    "id": "C1",
+    "participant": ""
+   },
+   "innerKey": {
+    "remoteJid": "15551234567@s.whatsapp.net",
+    "fromMe": true,
+    "id": "X",
+    "participant": ""
+   }
+  },
+  {
+   "input": {
+    "key": {
+     "remoteJid": "120363000000000000@g.us",
+     "fromMe": false,
+     "id": "C2",
+     "participant": "88880002222:5@lid"
+    },
+    "message": {
+     "reactionMessage": {
+      "key": {
+       "remoteJid": "120363000000000000@g.us",
+       "fromMe": true,
+       "id": "X",
+       "participant": "15551234567@s.whatsapp.net"
+      },
+      "text": "❤"
+     }
+    }
+   },
+   "key": {
+    "remoteJid": "120363000000000000@g.us",
+    "fromMe": false,
+    "id": "C2",
+    "participant": "88880002222@lid"
+   },
+   "innerKey": {
+    "remoteJid": "120363000000000000@g.us",
+    "fromMe": false,
+    "id": "X",
+    "participant": "15551234567@s.whatsapp.net"
+   }
+  },
+  {
+   "input": {
+    "key": {
+     "remoteJid": "15551234567@hosted",
+     "fromMe": false,
+     "id": "C3",
+     "participant": "88880002222:99@hosted.lid"
+    },
+    "message": {
+     "conversation": "x"
+    }
+   },
+   "key": {
+    "remoteJid": "15551234567@s.whatsapp.net",
+    "fromMe": false,
+    "id": "C3",
+    "participant": "88880002222@lid"
+   },
+   "innerKey": null
+  }
+ ],
+ "appStateKeyJson": {
+  "bytes": "CiDAs0VuV0F9wBTtzlxLi8IGHfDLLmgeXOTCl7BkEbSJNRIJCLlgEAIaAgADGPvQlf+8MQ==",
+  "json": "{\"keyData\":\"wLNFbldBfcAU7c5cS4vCBh3wyy5oHlzkwpewZBG0iTU=\",\"fingerprint\":{\"rawId\":12345,\"currentIndex\":2,\"deviceIndexes\":[0,3]},\"timestamp\":\"1700000000123\"}"
+ },
+ "contentType": [
+  {
+   "bytes": "CgFh",
+   "type": "conversation"
+  },
+  {
+   "bytes": "GgMaAXg=",
+   "type": "imageMessage"
+  },
+  {
+   "bytes": "EgMKAWcyAwoBeQ==",
+   "type": "extendedTextMessage"
+  },
+  {
+   "bytes": "wgIJCgeqAgQKAkoA",
+   "type": "videoMessage"
+  },
+  {
+   "bytes": "mgIA8gIDEgF6",
+   "type": "reactionMessage"
+  }
+ ]
+}

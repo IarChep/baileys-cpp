@@ -33,6 +33,9 @@ struct PairingResult {
 
 // SECURITY CRITICAL: verifies HMAC + account signature. Throws std::runtime_error
 // on any verification failure; the caller must NOT persist creds in that case.
+// validate-connection.ts encodeSignedDeviceIdentity.
+Bytes encodeSignedDeviceIdentity(proto::ADVSignedDeviceIdentity account, bool includeSignatureKey);
+
 PairingResult configureSuccessfulPairing(const binary::BinaryNode& stanza, const AuthCreds& creds);
 
 }  // namespace wa::auth

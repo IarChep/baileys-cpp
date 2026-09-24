@@ -1,0 +1,465 @@
+// M2c: the message pipeline against vectors produced by Baileys itself
+// (tests/interop/gen_messages.mjs -> messages_vectors.json).
+#include <gtest/gtest.h>
+
+#include <fstream>
+#include <set>
+#include <thread>
+#include <sstream>
+
+#include "auth/keys.h"
+#include "binary/node_utils.h"
+#include "crypto/cipher.h"
+#include "json.h"
+#include "utils/decode_wa_message.h"
+#include "utils/generics.h"
+#include "utils/group_metadata.h"
+#include "utils/message_retry_manager.h"
+#include "utils/process_message.h"
+#include "utils/proto_json.h"
+#include "utils/tc_token.h"
+#include "wa_error.h"
+
+using namespace wa;
+using binary::BinaryNode;
+
+namespace {
+
+std::string readVectors() {
+  std::ifstream f(std::string(WA_INTEROP_DIR) + "/messages_vectors.json");
+  std::stringstream ss;
+  ss << f.rdbuf();
+  return ss.str();
+}
+
+const json::Doc& vectors() {
+  static json::Doc doc(readVectors());
+  return doc;
+}
+
+yyjson_val* V(const char* key) { return json::get(vectors().root(), key); }
+
+std::string str(yyjson_val* obj, const char* key) {
+  yyjson_val* v = json::get(obj, key);
+  return yyjson_is_str(v) ? json::getString(v) : std::string();
+}
+
+BinaryNode nodeFromJson(yyjson_val* v) {
+  BinaryNode n;
+  n.tag = str(v, "tag");
+  json::forEachMember(json::get(v, "attrs"), [&](std::string_view k, yyjson_val* a) {
+    if (yyjson_is_str(a)) n.attrs[std::string(k)] = json::getString(a);
+  });
+  yyjson_val* content = json::get(v, "content");
+  if (yyjson_is_arr(content)) {
+    std::vector<BinaryNode> kids;
+    json::forEachElement(content, [&](yyjson_val* c) { kids.push_back(nodeFromJson(c)); });
+    n.content = std::move(kids);
+  } else if (yyjson_is_obj(content)) {
+    n.content = json::getBuffer(content);
+  }
+  return n;
+}
+
+Bytes b64(const std::string& s) { return base64Decode(s); }
+
+}  // namespace
+
+TEST(Messages, DecodeMessageNodeMatchesBaileys) {
+  const std::string meId = "15550001111:7@s.whatsapp.net", meLid = "99990001111:7@lid";
+  int n = 0;
+  json::forEachElement(V("decode"), [&](yyjson_val* c) {
+    const BinaryNode stanza = nodeFromJson(json::get(c, "stanza"));
+    SCOPED_TRACE(binary::toString(stanza));
+    if (yyjson_val* err = json::get(c, "error")) {
+      try {
+        utils::decodeMessageNode(stanza, meId, meLid);
+        ADD_FAILURE() << "expected error: " << json::getString(err);
+      } catch (const WaError& e) {
+        EXPECT_EQ(e.what(), json::getString(err));
+      }
+      return;
+    }
+    const utils::DecodedMessage d = utils::decodeMessageNode(stanza, meId, meLid);
+    yyjson_val* r = json::get(c, "result");
+    yyjson_val* fm = json::get(r, "fullMessage");
+    yyjson_val* key = json::get(fm, "key");
+    EXPECT_EQ(d.author, str(r, "author"));
+    EXPECT_EQ(d.sender, str(r, "sender"));
+    EXPECT_EQ(d.fullMessage.key.remoteJid, str(key, "remoteJid"));
+    EXPECT_EQ(d.fullMessage.key.fromMe, json::getBool(json::get(key, "fromMe")));
+    EXPECT_EQ(d.fullMessage.key.id, str(key, "id"));
+    EXPECT_EQ(d.fullMessage.key.participant, str(key, "participant"));
+    EXPECT_EQ(d.fullMessage.key.remoteJidAlt, str(key, "remoteJidAlt"));
+    EXPECT_EQ(d.fullMessage.key.participantAlt, str(key, "participantAlt"));
+    EXPECT_EQ(d.fullMessage.key.remoteJidUsername, str(key, "remoteJidUsername"));
+    EXPECT_EQ(d.fullMessage.key.addressingMode, str(key, "addressingMode"));
+    EXPECT_EQ(d.fullMessage.key.serverId, str(key, "server_id"));
+    EXPECT_EQ(static_cast<int64_t>(d.fullMessage.info.messagetimestamp()),
+              json::getInt(json::get(fm, "messageTimestamp")));
+    EXPECT_EQ(d.fullMessage.info.pushname(), str(fm, "pushName"));
+    EXPECT_EQ(d.fullMessage.category, str(fm, "category"));
+    EXPECT_EQ(d.fullMessage.info.broadcast(), json::getBool(json::get(fm, "broadcast")));
+    if (yyjson_val* st = json::get(fm, "status")) EXPECT_EQ(d.fullMessage.info.status(), json::getInt(st));
+    else EXPECT_FALSE(d.fullMessage.info.has_status());
+    n++;
+  });
+  EXPECT_GE(n, 9);
+}
+
+TEST(Messages, AckStanzaMatchesBaileys) {
+  json::forEachElement(V("ack"), [&](yyjson_val* c) {
+    const BinaryNode in = nodeFromJson(json::get(c, "node"));
+    const BinaryNode expected = nodeFromJson(json::get(c, "result"));
+    const BinaryNode got = utils::buildAckStanza(in, static_cast<int>(json::getInt(json::get(c, "code"))),
+                                                 "15550001111:7@s.whatsapp.net");
+    EXPECT_EQ(got.tag, expected.tag);
+    EXPECT_EQ(got.attrs, expected.attrs) << binary::toString(got) << " vs " << binary::toString(expected);
+  });
+}
+
+TEST(Messages, PollVoteAndEventResponseDecryption) {
+  json::forEachElement(V("poll"), [&](yyjson_val* c) {
+    proto::Message_PollEncValue enc;
+    const Bytes payload = b64(str(c, "encPayload")), iv = b64(str(c, "encIv"));
+    enc.set_encpayload(payload.data(), payload.size());
+    enc.set_enciv(iv.data(), iv.size());
+    const auto vote = utils::decryptPollVote(
+        enc, {str(c, "pollCreatorJid"), str(c, "pollMsgId"), b64(str(c, "pollEncKey")), str(c, "voterJid")});
+    std::vector<std::string> expected;
+    json::forEachElement(json::get(c, "selectedOptions"), [&](yyjson_val* o) { expected.push_back(json::getString(o)); });
+    ASSERT_EQ(vote.selectedoptions_size(), static_cast<int>(expected.size()));
+    for (int i = 0; i < vote.selectedoptions_size(); i++) {
+      const std::string& s = vote.selectedoptions(i);
+      EXPECT_EQ(base64Encode(Bytes(s.begin(), s.end())), expected[i]);
+    }
+    // wrong voter -> GCM auth failure
+    EXPECT_ANY_THROW(utils::decryptPollVote(
+        enc, {str(c, "pollCreatorJid"), str(c, "pollMsgId"), b64(str(c, "pollEncKey")), "1@s.whatsapp.net"}));
+  });
+  json::forEachElement(V("event"), [&](yyjson_val* c) {
+    proto::Message_EncEventResponseMessage enc;
+    const Bytes payload = b64(str(c, "encPayload")), iv = b64(str(c, "encIv"));
+    enc.set_encpayload(payload.data(), payload.size());
+    enc.set_enciv(iv.data(), iv.size());
+    const auto resp = utils::decryptEventResponse(
+        enc, {str(c, "eventCreatorJid"), str(c, "eventMsgId"), b64(str(c, "eventEncKey")), str(c, "responderJid")});
+    EXPECT_EQ(resp.response(), json::getInt(json::get(c, "response")));
+    EXPECT_EQ(resp.timestampms(), json::getInt(json::get(c, "timestampMs")));
+  });
+}
+
+TEST(Messages, ExtractGroupMetadataMatchesBaileys) {
+  yyjson_val* g = V("group");
+  const GroupMetadata m = utils::extractGroupMetadata(nodeFromJson(json::get(g, "node")));
+  yyjson_val* e = json::get(g, "metadata");
+  EXPECT_EQ(m.id, str(e, "id"));
+  EXPECT_EQ(m.subject.value_or(""), str(e, "subject"));
+  EXPECT_EQ(m.addressingMode.value_or(""), str(e, "addressingMode"));
+  EXPECT_EQ(m.owner.value_or(""), str(e, "owner"));
+  EXPECT_EQ(m.ownerCountryCode.value_or(""), str(e, "owner_country_code"));
+  EXPECT_EQ(m.desc.value_or(""), str(e, "desc"));
+  EXPECT_EQ(m.descOwner.value_or(""), str(e, "descOwner"));
+  EXPECT_EQ(m.descId.value_or(""), str(e, "descId"));
+  EXPECT_EQ(*m.descTime, json::getInt(json::get(e, "descTime")));
+  EXPECT_EQ(*m.creation, json::getInt(json::get(e, "creation")));
+  EXPECT_EQ(*m.subjectTime, json::getInt(json::get(e, "subjectTime")));
+  EXPECT_EQ(*m.size, json::getInt(json::get(e, "size")));
+  EXPECT_EQ(*m.announce, json::getBool(json::get(e, "announce")));
+  EXPECT_EQ(*m.restrict, json::getBool(json::get(e, "restrict")));
+  EXPECT_EQ(*m.joinApprovalMode, json::getBool(json::get(e, "joinApprovalMode")));
+  EXPECT_EQ(*m.memberAddMode, json::getBool(json::get(e, "memberAddMode")));
+  EXPECT_EQ(*m.isCommunity, json::getBool(json::get(e, "isCommunity")));
+  EXPECT_EQ(*m.ephemeralDuration, json::getInt(json::get(e, "ephemeralDuration")));
+  std::vector<std::string> expected;
+  json::forEachElement(json::get(g, "participantsJson"), [&](yyjson_val* p) { expected.push_back(json::getString(p)); });
+  ASSERT_EQ(m.participants.size(), expected.size());
+  for (size_t i = 0; i < expected.size(); i++) {
+    EXPECT_EQ(m.participants[i].toJson(), expected[i]);  // JSON.stringify byte-exact
+    EXPECT_EQ(GroupParticipant::fromJson(expected[i]).toJson(), expected[i]);
+  }
+}
+
+namespace {
+WAMessage messageFromJson(yyjson_val* in) {
+  WAMessage m;
+  yyjson_val* key = json::get(in, "key");
+  m.key.remoteJid = str(key, "remoteJid");
+  m.key.fromMe = json::getBool(json::get(key, "fromMe"));
+  m.key.id = str(key, "id");
+  m.key.participant = str(key, "participant");
+  m.key.participantAlt = str(key, "participantAlt");
+  if (yyjson_val* t = json::get(in, "messageTimestamp")) m.info.set_messagetimestamp(json::getInt(t));
+  if (yyjson_val* msg = json::get(in, "message")) {
+    EXPECT_TRUE(utils::protoFromJson(json::toText(msg), m.mutableMessage()));
+  }
+  if (yyjson_val* st = json::get(in, "messageStubType"))
+    m.info.set_messagestubtype(static_cast<proto::WebMessageInfo_StubType>(json::getInt(st)));
+  json::forEachElement(json::get(in, "messageStubParameters"),
+                       [&](yyjson_val* p) { m.info.add_messagestubparameters(json::getString(p)); });
+  return m;
+}
+}  // namespace
+
+TEST(Messages, ProcessMessageEventsMatchBaileys) {
+  auto mem = std::make_shared<auth::MemoryKeyStore>();
+  auth::TransactionalKeyStore keys(mem);
+  auth::AuthCreds creds = auth::initAuthCreds();
+  creds.me = auth::Me{"15550001111:7@s.whatsapp.net", "99990001111:7@lid", "Me", {}, {}};
+  signal::SignalRepository repo([&]() { return creds; }, keys);
+  utils::PlaceholderResendCache cache(std::chrono::minutes(1));
+
+  json::forEachElement(V("process"), [&](yyjson_val* c) {
+    const WAMessage msg = messageFromJson(json::get(c, "input"));
+    SCOPED_TRACE(msg.key.id);
+    EventEmitter ev;
+    std::vector<std::string> names;
+    std::vector<ChatsUpdate> chats;
+    std::vector<MessagesUpdate> updates;
+    std::vector<MessagesReaction> reactions;
+    std::vector<GroupParticipantsUpdate> parts;
+    std::vector<GroupsUpdate> groups;
+    ev.on<ChatsUpdate>([&](const ChatsUpdate& e) { names.push_back("chats.update"); chats.push_back(e); });
+    ev.on<MessagesUpdate>([&](const MessagesUpdate& e) { names.push_back("messages.update"); updates.push_back(e); });
+    ev.on<MessagesReaction>([&](const MessagesReaction& e) { names.push_back("messages.reaction"); reactions.push_back(e); });
+    ev.on<GroupParticipantsUpdate>([&](const GroupParticipantsUpdate& e) {
+      names.push_back("group-participants.update");
+      parts.push_back(e);
+    });
+    ev.on<GroupsUpdate>([&](const GroupsUpdate& e) { names.push_back("groups.update"); groups.push_back(e); });
+
+    utils::ProcessMessageContext ctx;
+    ctx.creds = creds;
+    ctx.keyStore = &keys;
+    ctx.signalRepository = &repo;
+    ctx.ev = &ev;
+    ctx.placeholderResendCache = &cache;
+    utils::processMessage(msg, ctx);
+
+    std::vector<std::string> expectedNames;
+    std::vector<yyjson_val*> data;
+    json::forEachElement(json::get(c, "events"), [&](yyjson_val* e) {
+      expectedNames.push_back(str(e, "name"));
+      data.push_back(json::get(e, "data"));
+    });
+    ASSERT_EQ(names, expectedNames);
+    size_t ci = 0, ui = 0;
+    for (size_t i = 0; i < names.size(); i++) {
+      yyjson_val* d = data[i];
+      if (names[i] == "chats.update") {
+        const Chat& chat = chats[ci++].updates.at(0);
+        yyjson_val* e = yyjson_arr_get(d, 0);
+        EXPECT_EQ(chat.id(), str(e, "id"));
+        if (auto* v = json::get(e, "unreadCount")) EXPECT_EQ(chat.unreadcount(), json::getInt(v));
+        if (auto* v = json::get(e, "conversationTimestamp")) EXPECT_EQ(chat.conversationtimestamp(), json::getInt(v));
+        if (auto* v = json::get(e, "ephemeralExpiration")) EXPECT_EQ(chat.ephemeralexpiration(), json::getInt(v));
+        if (auto* v = json::get(e, "ephemeralSettingTimestamp"))
+          EXPECT_EQ(chat.ephemeralsettingtimestamp(), json::getInt(v));
+        if (auto* v = json::get(e, "readOnly")) EXPECT_EQ(chat.readonly(), json::getBool(v));
+        if (auto* v = json::get(e, "name")) EXPECT_EQ(chat.name(), json::getString(v));
+        EXPECT_EQ(chat.messages_size(), json::get(e, "messages") ? 1 : 0);
+      } else if (names[i] == "messages.update") {
+        const WAMessageUpdate& u = updates[ui++].updates.at(0);
+        yyjson_val* e = yyjson_arr_get(d, 0);
+        EXPECT_EQ(u.key.id, str(json::get(e, "key"), "id"));
+        yyjson_val* up = json::get(e, "update");
+        EXPECT_EQ(u.messageDeleted, yyjson_is_null(json::get(up, "message")));
+        if (auto* v = json::get(up, "messageStubType")) EXPECT_EQ(u.update.messagestubtype(), json::getInt(v));
+        if (auto* v = json::get(up, "messageTimestamp")) EXPECT_EQ(u.update.messagetimestamp(), json::getInt(v));
+        if (auto* v = json::get(json::get(json::get(json::get(up, "message"), "editedMessage"), "message"),
+                                "conversation"))
+          EXPECT_EQ(u.update.message().editedmessage().message().conversation(), json::getString(v));
+      } else if (names[i] == "messages.reaction") {
+        const MessageReaction& r = reactions.at(0).reactions.at(0);
+        yyjson_val* e = yyjson_arr_get(d, 0);
+        EXPECT_EQ(r.key.id, str(json::get(e, "key"), "id"));
+        EXPECT_EQ(r.key.fromMe, json::getBool(json::get(json::get(e, "key"), "fromMe")));
+        EXPECT_EQ(r.reaction.text(), str(json::get(e, "reaction"), "text"));
+        EXPECT_EQ(r.reaction.key().id(), str(json::get(json::get(e, "reaction"), "key"), "id"));
+      } else if (names[i] == "group-participants.update") {
+        const auto& p = parts.at(0);
+        EXPECT_EQ(p.id, str(d, "id"));
+        EXPECT_EQ(p.author, str(d, "author"));
+        EXPECT_EQ(p.authorPn, str(d, "authorPn"));
+        EXPECT_EQ(p.action, str(d, "action"));
+        ASSERT_EQ(p.participants.size(), 1u);
+        EXPECT_EQ(p.participants[0].toJson(), json::toText(yyjson_arr_get(json::get(d, "participants"), 0)));
+      } else if (names[i] == "groups.update") {
+        const GroupMetadata& g = groups.at(0).updates.at(0);
+        yyjson_val* e = yyjson_arr_get(d, 0);
+        EXPECT_EQ(g.id, str(e, "id"));
+        EXPECT_EQ(g.author.value_or(""), str(e, "author"));
+        if (auto* v = json::get(e, "subject")) EXPECT_EQ(g.subject.value_or(""), json::getString(v));
+        if (auto* v = json::get(e, "restrict")) EXPECT_EQ(g.restrict.value_or(false), json::getBool(v));
+      }
+    }
+  });
+}
+
+TEST(Messages, CleanMessageMatchesBaileys) {
+  json::forEachElement(V("clean"), [&](yyjson_val* c) {
+    WAMessage m = messageFromJson(json::get(c, "input"));
+    utils::cleanMessage(m, "15550001111:7@s.whatsapp.net", "99990001111:7@lid");
+    yyjson_val* key = json::get(c, "key");
+    EXPECT_EQ(m.key.remoteJid, str(key, "remoteJid"));
+    EXPECT_EQ(m.key.participant, str(key, "participant"));
+    if (yyjson_val* inner = json::get(c, "innerKey"); yyjson_is_obj(inner)) {
+      const proto::MessageKey& k = m.message().reactionmessage().key();
+      EXPECT_EQ(k.remotejid(), str(inner, "remoteJid"));
+      EXPECT_EQ(k.fromme(), json::getBool(json::get(inner, "fromMe")));
+      EXPECT_EQ(k.participant(), str(inner, "participant"));
+    }
+  });
+}
+
+TEST(Messages, AppStateKeyJsonIsProtobufjsCompatible) {
+  yyjson_val* v = V("appStateKeyJson");
+  const Bytes bytes = b64(str(v, "bytes"));
+  proto::Message_AppStateSyncKeyData data;
+  ASSERT_TRUE(data.ParseFromArray(bytes.data(), static_cast<int>(bytes.size())));
+  // same JSON text as JSON.stringify(protobufjs message)
+  EXPECT_EQ(utils::protoToJson(data), str(v, "json"));
+  proto::Message_AppStateSyncKeyData back;
+  ASSERT_TRUE(utils::protoFromJson(str(v, "json"), &back));
+  EXPECT_EQ(back.SerializeAsString(), data.SerializeAsString());
+}
+
+TEST(Messages, ContentTypeAndNormalization) {
+  json::forEachElement(V("contentType"), [&](yyjson_val* c) {
+    const Bytes bytes = b64(str(c, "bytes"));
+    proto::Message m;
+    ASSERT_TRUE(m.ParseFromArray(bytes.data(), static_cast<int>(bytes.size())));
+    EXPECT_EQ(utils::getContentType(utils::normalizeMessageContent(&m)), str(c, "type"));
+  });
+}
+
+TEST(Messages, RandomPadding) {
+  for (int i = 0; i < 50; i++) {
+    const Bytes msg = crypto::randomBytes(i);
+    const Bytes padded = utils::writeRandomPadMax16(msg);
+    ASSERT_GT(padded.size(), msg.size());
+    ASSERT_LE(padded.size(), msg.size() + 16);
+    EXPECT_EQ(utils::unpadRandomMax16(padded), msg);
+  }
+  EXPECT_THROW(utils::unpadRandomMax16({}), std::runtime_error);
+  EXPECT_THROW(utils::unpadRandomMax16({1, 2, 9}), std::runtime_error);
+}
+
+TEST(Messages, ReceiptStatusAndCallStatus) {
+  using S = proto::WebMessageInfo_Status;
+  EXPECT_EQ(utils::getStatusFromReceiptType(std::nullopt), S::WebMessageInfo_Status_DELIVERY_ACK);
+  EXPECT_EQ(utils::getStatusFromReceiptType("read"), S::WebMessageInfo_Status_READ);
+  EXPECT_EQ(utils::getStatusFromReceiptType("read-self"), S::WebMessageInfo_Status_READ);
+  EXPECT_EQ(utils::getStatusFromReceiptType("played"), S::WebMessageInfo_Status_PLAYED);
+  EXPECT_EQ(utils::getStatusFromReceiptType("sender"), S::WebMessageInfo_Status_SERVER_ACK);
+  EXPECT_FALSE(utils::getStatusFromReceiptType("retry"));
+  EXPECT_EQ(utils::getCallStatusFromNode(BinaryNode{"terminate", {{"reason", "timeout"}}, {}}), "timeout");
+  EXPECT_EQ(utils::getCallStatusFromNode(BinaryNode{"offer_notice", {}, {}}), "offer");
+  EXPECT_EQ(utils::getCallStatusFromNode(BinaryNode{"whatever", {}, {}}), "ringing");
+}
+
+TEST(Messages, RetryManager) {
+  std::vector<std::pair<uint64_t, std::function<void()>>> timers;
+  std::set<uint64_t> cancelled;
+  utils::Scheduler sched{[&](std::chrono::milliseconds, std::function<void()> t) {
+                           timers.emplace_back(timers.size() + 1, std::move(t));
+                           return static_cast<uint64_t>(timers.size());
+                         },
+                         [&](uint64_t id) { cancelled.insert(id); }};
+  utils::MessageRetryManager m(3, sched);
+  proto::Message msg;
+  msg.set_conversation("hi");
+  m.addRecentMessage("a@s.whatsapp.net", "ID1", msg);
+  ASSERT_TRUE(m.getRecentMessage("a@s.whatsapp.net", "ID1"));
+  EXPECT_EQ(m.getRecentMessage("a@s.whatsapp.net", "ID1")->message.conversation(), "hi");
+  EXPECT_EQ(m.incrementRetryCount("ID1"), 1);
+  EXPECT_EQ(m.incrementRetryCount("ID1"), 2);
+  EXPECT_FALSE(m.hasExceededMaxRetries("ID1"));
+  EXPECT_EQ(m.incrementRetryCount("ID1"), 3);
+  EXPECT_TRUE(m.hasExceededMaxRetries("ID1"));
+  m.markRetrySuccess("ID1");
+  EXPECT_EQ(m.getRetryCount("ID1"), 0);
+  EXPECT_FALSE(m.getRecentMessage("a@s.whatsapp.net", "ID1"));
+
+  EXPECT_TRUE(m.shouldRecreateSession("b@s.whatsapp.net", false).recreate);
+  EXPECT_FALSE(m.shouldRecreateSession("b@s.whatsapp.net", true).recreate);  // recreated < 1h ago
+  EXPECT_TRUE(m.shouldRecreateSession("b@s.whatsapp.net", true, utils::RetryReason::SignalErrorBadMac).recreate);
+  EXPECT_TRUE(m.shouldRecreateSession("c@s.whatsapp.net", true).recreate);  // no history
+
+  EXPECT_EQ(m.parseRetryErrorCode("7"), utils::RetryReason::SignalErrorBadMac);
+  EXPECT_EQ(m.parseRetryErrorCode("99"), utils::RetryReason::UnknownError);
+  EXPECT_FALSE(m.parseRetryErrorCode(""));
+
+  bool fired = false;
+  m.schedulePhoneRequest("ID2", [&]() { fired = true; });
+  ASSERT_EQ(timers.size(), 1u);
+  m.cancelPendingPhoneRequest("ID2");
+  EXPECT_TRUE(cancelled.count(1));
+  m.schedulePhoneRequest("ID3", [&]() { fired = true; });
+  timers.back().second();
+  EXPECT_TRUE(fired);
+
+  const Bytes base{1, 2, 3};
+  m.saveBaseKey("addr", "ID4", base);
+  EXPECT_TRUE(m.hasSameBaseKey("addr", "ID4", base));
+  EXPECT_FALSE(m.hasSameBaseKey("addr", "ID4", Bytes{1, 2}));
+  m.deleteBaseKey("addr", "ID4");
+  EXPECT_FALSE(m.hasSameBaseKey("addr", "ID4", base));
+}
+
+TEST(Messages, TtlCacheExpiryAndLru) {
+  utils::TtlCache<std::string, int> lru(std::chrono::minutes(1), 2);
+  lru.set("a", 1);
+  lru.set("b", 2);
+  ASSERT_TRUE(lru.get("a"));  // a is now most recent
+  lru.set("c", 3);            // evicts b
+  EXPECT_TRUE(lru.has("a"));
+  EXPECT_FALSE(lru.has("b"));
+  EXPECT_TRUE(lru.has("c"));
+
+  utils::TtlCache<std::string, int> ttl(std::chrono::milliseconds(20));
+  ttl.set("x", 1);
+  EXPECT_TRUE(ttl.has("x"));
+  std::this_thread::sleep_for(std::chrono::milliseconds(40));
+  EXPECT_FALSE(ttl.has("x"));
+}
+
+TEST(Messages, TcTokenStorage) {
+  auto mem = std::make_shared<auth::MemoryKeyStore>();
+  auth::TransactionalKeyStore keys(mem);
+  auth::AuthCreds creds = auth::initAuthCreds();
+  signal::SignalRepository repo([&]() { return creds; }, keys);
+  repo.lidMapping().storeLIDPNMappings({{"15551234567@s.whatsapp.net", "88880002222@lid"}});
+
+  const std::string now = std::to_string(utils::unixTimestampSeconds());
+  BinaryNode result{"notification",
+                    {},
+                    std::vector<BinaryNode>{binary::node(
+                        "tokens", {},
+                        std::vector<BinaryNode>{
+                            binary::node("token", {{"type", "trusted_contact"}, {"t", now}}, Bytes{7, 7, 7}),
+                            binary::node("token", {{"type", "other"}, {"t", now}}, Bytes{1}),
+                        })}};
+  std::vector<std::string> stored;
+  utils::storeTcTokensFromIqResult(result, "15551234567@s.whatsapp.net", keys, repo.lidMapping(),
+                                   [&](const std::string& j) { stored.push_back(j); });
+  ASSERT_EQ(stored, std::vector<std::string>{"88880002222@lid"});  // stored under the LID
+  const auto nodes = utils::buildTcTokenFromJid("15551234567@s.whatsapp.net", keys, repo.lidMapping());
+  ASSERT_TRUE(nodes);
+  ASSERT_EQ(nodes->size(), 1u);
+  EXPECT_EQ((*nodes)[0].tag, "tctoken");
+  EXPECT_EQ((*nodes)[0].attrs.at("t"), now);
+  EXPECT_EQ(std::get<Bytes>((*nodes)[0].content), (Bytes{7, 7, 7}));
+
+  EXPECT_FALSE(utils::isTcTokenExpired(std::optional<int64_t>(utils::unixTimestampSeconds())));
+  EXPECT_TRUE(utils::isTcTokenExpired(std::optional<int64_t>(utils::unixTimestampSeconds() - 40LL * 86400)));
+  EXPECT_TRUE(utils::shouldSendNewTcToken(std::nullopt));
+  EXPECT_FALSE(utils::shouldSendNewTcToken(utils::unixTimestampSeconds()));
+
+  // index merge keeps order and dedupes
+  keys.setOne(auth::KeyType::TcToken, utils::TC_TOKEN_INDEX_KEY,
+              utils::buildMergedTcTokenIndexWrite(keys, {"a@lid", "b@lid"}));
+  keys.setOne(auth::KeyType::TcToken, utils::TC_TOKEN_INDEX_KEY,
+              utils::buildMergedTcTokenIndexWrite(keys, {"b@lid", "c@lid"}));
+  EXPECT_EQ(utils::readTcTokenIndex(keys), (std::vector<std::string>{"a@lid", "b@lid", "c@lid"}));
+}

@@ -11,9 +11,15 @@ again from disk. See
 
 **The Signal protocol is implemented in C++** (`src/signal/`). It ports
 libsignal-node, the implementation Baileys uses: X3DH sessions, the Double
-Ratchet and Baileys' sender-key group cipher. It is not wired into the socket
-yet. Messaging, the key store/repository layer and pre-key upload are left for
-the next milestone.
+Ratchet and Baileys' sender-key group cipher.
+
+**Receiving messages works (M2c).** Incoming 1:1, group, broadcast and
+newsletter messages are decrypted and emitted as `MessagesUpsert`, with
+delivery receipts, retry receipts for messages that fail to decrypt,
+receipts/acks, notifications (pre-key refill, identity changes, device lists,
+group changes, pictures, blocklist, privacy tokens, newsletters) and calls.
+Sending (M2d), media, history/app-state sync, groups API and newsletters API
+follow; see [the roadmap](docs/superpowers/plans/2026-09-24-baileys-cpp-roadmap.md).
 
 ## Dependencies
 
@@ -93,12 +99,20 @@ Exit conditions:
 
 ```cpp
 wa::auth::MultiFileAuthState auth("auth_info");
-wa::socket::WASocket sock(wa::auth::Config{}, auth.state());
-sock.ev.on<wa::socket::CredsUpdate>([&](auto&) { auth.saveCreds(); });
-sock.ev.on<wa::socket::ConnectionUpdate>([](const wa::socket::ConnectionUpdate& u) { /* qr, open, close */ });
-sock.connect();
-sock.waitForClose();  // then create a new WASocket to reconnect (as with makeWASocket)
+auto sock = wa::socket::makeWASocket(wa::auth::Config{}, auth.state());
+sock->ev.on<wa::socket::CredsUpdate>([&](auto&) { auth.saveCreds(); });
+sock->ev.on<wa::socket::ConnectionUpdate>([](const wa::socket::ConnectionUpdate& u) { /* qr, open, close */ });
+sock->ev.on<wa::MessagesUpsert>([](const wa::MessagesUpsert& u) { /* u.messages, u.type */ });
+sock->connect();
+sock->waitForClose();  // then create a new socket to reconnect (as with makeWASocket)
 ```
+
+The socket is built in layers like Baileys' `makeWASocket`: `WASocket`
+(connection) → `ChatsSocket` → `MessagesSendSocket` → `MessagesRecvSocket`.
+Events are the structs in `src/types/events.h` (`MessagesUpsert`,
+`MessagesUpdate`, `MessageReceiptUpdate`, `MessagesReaction`, `ContactsUpdate`,
+`ChatsUpdate`, `GroupsUpdate`, `GroupParticipantsUpdate`, `CallUpdate`, ...),
+one per Baileys event name.
 
 Listeners run on the socket's worker thread. They may call `sock.query(...)`
 and other blocking methods.
@@ -115,7 +129,8 @@ and other blocking methods.
 | `repository` | Signal addresses and sender-key names match Baileys, USync query/result, LID mapping store (including the USync fallback), and the repository end to end: session from a server bundle, pkmsg/msg, sessions under the LID address, identity change (TOFU), group sender keys, PN→LID migration, retry-receipt bundles |
 | `auth_state` | Auth folder written by Baileys loads, `creds.json` round-trips to Baileys' exact JSON, M1 format still reads, file key store, transactions, pre-key upload stanza, and Baileys reads a folder written from C++ |
 | `validate` | QR string format, registration and login `ClientPayload` |
-| `e2e` | **Whole login flow against a local fake WA server** (see below) |
+| `messages` | Message pipeline against vectors produced by Baileys (`tests/interop/messages_vectors.json`): `decodeMessageNode`, ack stanzas, poll-vote / event-response decryption, `extractGroupMetadata`, `processMessage` events, `cleanMessage`, protobufjs JSON of stored protos; retry manager, caches, tc-tokens |
+| `e2e` | **Whole login flow and message reception against a local fake WA server** (see below) |
 | `signal` | Signal port against vectors from the JS reference (`tests/interop/vectors.json`) plus C++↔C++ sessions and groups |
 | `signal_interop` | **Live conversation with the JS reference stack** (skipped without Node) |
 
@@ -125,7 +140,12 @@ of `Noise_XX_25519_AESGCM_SHA256` with a test certificate chain. It sends
 `pair-success` (ADV identity HMAC and account signature). It then checks the
 client's device signature, sends `stream:error 515`, and serves the relogin up
 to `success`, then answers the post-login pre-key count, the 812-key upload,
-`passive/active` and `digest`. It also checks that a bad HMAC is fatal and nothing gets saved,
+`passive/active` and `digest`. A C++ "peer" then encrypts messages to the
+uploaded pre-key bundle: the client decrypts a pkmsg and a group skmsg (with
+its sender-key distribution), sends delivery receipts, answers an
+undecryptable message with a retry receipt and a NACK, and handles a delivery
+receipt, a pre-key-low notification (uploads 5 more), a group subject change,
+a call offer and an error ack. It also checks that a bad HMAC is fatal and nothing gets saved,
 that `failure 401` stops reconnecting, and that a wrong certificate root is
 rejected. Only the pinned root key differs from production: the test sets it
 through `Config::noiseCertRootKey`.
@@ -156,6 +176,7 @@ Setup and regeneration (Node 22):
 ```bash
 cd tests/interop && npm ci        # enables test_signal_interop
 node gen_vectors.mjs > vectors.json
+node gen_messages.mjs > messages_vectors.json
 ```
 
 ## Layout
@@ -168,6 +189,10 @@ src/json.*    thin yyjson wrapper
 src/binary/   WABinary node codec, token dictionaries, JIDs
 src/noise/    Noise XX handshake + transport framing
 src/auth/     creds (Baileys creds.json), key store + auth folder, pre-keys, registration/login/pairing
-src/socket/   IXWebSocket client, WASocket (worker thread, query(), events), USync, WA version fetch
-src/main.cpp  Example app (terminal QR, reconnect loop)
+src/socket/   IXWebSocket client, WASocket (worker thread, query(), events, timers), USync,
+              WA version fetch; socket layers: chats, messages_send, messages_recv
+src/types/    WAMessage/WAMessageKey, contacts, groups, calls, event structs
+src/utils/    message pipeline (Baileys Utils/*): decode/decrypt, processMessage,
+              retry manager, tc-tokens, group metadata, protobufjs-style JSON
+src/main.cpp  Example app (terminal QR, reconnect loop, prints incoming messages)
 ```
