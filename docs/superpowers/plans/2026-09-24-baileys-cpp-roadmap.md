@@ -19,7 +19,7 @@ commits.
 | M4 | Chats: history sync, app-state sync (LTHash), chat modify, presence, profile, privacy, blocklist | `Socket/chats.ts`, `Utils/chat-utils.ts`, `history.ts`, `lt-hash.ts`, `sync-action-utils.ts` | done (profile pictures are not resized: pass a 640x640 JPEG) |
 | M5 | Groups and communities | `Socket/groups.ts`, `Socket/communities.ts` | done |
 | M6 | Newsletters (channels), MEX GraphQL queries | `Socket/newsletter.ts`, `Socket/mex.ts` | done (picture updates take a ready JPEG; untyped results are JSON text) |
-| M7 | Business, calls, bots, pairing code, remaining utilities | `Socket/business.ts`, `Utils/business.ts`, the remainder of `socket.ts` | |
+| M7 | Business, calls, bots, pairing code, remaining utilities | `Socket/business.ts`, `Utils/business.ts`, the remainder of `socket.ts` | done (see README "Not ported") |
 
 ## Testing approach
 
@@ -38,7 +38,7 @@ kinds of tests:
 
 - Layers are a class chain (`WASocket` → `ChatsSocket` → `GroupsSocket` →
   `NewsletterSocket` → `MessagesSendSocket` → `MessagesRecvSocket` →
-  `CommunitiesSocket`);
+  `BusinessSocket` → `CommunitiesSocket`);
   `makeWASocket()` returns the top one. Each layer's
   destructor calls `shutdown()` first, so no handler runs against a
   half-destroyed object.
@@ -56,11 +56,11 @@ kinds of tests:
   AwaitingInitialSync → Syncing → Online) and its timers (20 s initial-sync
   wait, 120 s history "paused") follow `chats.ts`.
 - Media is held in memory for upload (IXWebSocket's HTTP client posts a
-  string); downloads stream through `MediaDecryptor` to a sink. Automatic
-  thumbnails, audio durations and waveforms are not ported (they need image
-  and audio codecs); link previews are not fetched.
-- Parts of the message path that need later milestones are hooks for now:
-  `link_code_companion_reg` needs pairing codes (M7). Link previews are taken from the caller
-  (`AnyMessageContent::linkPreview`); nothing fetches web pages.
-- `CommunitiesSocket` sits directly on `MessagesRecvSocket` for now; the
-  business layer (M7) goes in between, as in Baileys.
+  string); downloads stream through `MediaDecryptor` to a sink. Images are
+  processed with stb (thumbnails, profile pictures) instead of sharp/jimp,
+  voice notes decoded with libopus for their waveform; video thumbnails
+  (ffmpeg) are not generated.
+- Link previews port link-preview-js' parsing; they are off by default
+  (`Config::linkPreviews`), as in Baileys without the optional dependency.
+- The chain ends like Baileys': `MessagesRecvSocket` → `BusinessSocket` →
+  `CommunitiesSocket` (what `makeWASocket()` returns).

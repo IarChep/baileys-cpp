@@ -1,13 +1,15 @@
 # baileys-cpp
 
-A C++20 port of the connection and login layer of
-[Baileys](https://github.com/WhiskeySockets/Baileys), the TypeScript WhatsApp Web
-library.
+A C++20 port of [Baileys](https://github.com/WhiskeySockets/Baileys), the
+TypeScript WhatsApp Web library: the same socket API (`makeWASocket()`), the
+same events, and a Baileys-compatible auth folder.
 
-**Status: Milestone 1 is done.** The port connects, completes the Noise
-handshake, shows a QR code, pairs with the phone, saves the creds, and logs in
-again from disk. See
-[the M1 design spec](docs/superpowers/specs/2026-07-20-baileys-cpp-m1-qr-pairing-design.md).
+**Status: every milestone of
+[the roadmap](docs/superpowers/plans/2026-09-24-baileys-cpp-roadmap.md) is
+done.** It logs in with a QR code or a pairing code, sends and receives
+messages and media, syncs history and app state, and covers groups,
+communities, channels and WhatsApp Business. What is deliberately left out is
+listed [at the end of this file](#not-ported).
 
 **The Signal protocol is implemented in C++** (`src/signal/`). It ports
 libsignal-node, the implementation Baileys uses: X3DH sessions, the Double
@@ -54,8 +56,15 @@ messages, live updates, admins, owner change and delete, over WhatsApp's
 GraphQL (`executeWMexQuery`, `w:mex`), which also backs
 `fetchAccountReachoutTimelock` and `fetchNewChatMessageCap`.
 
-Business features, calls and pairing codes follow; see
-[the roadmap](docs/superpowers/plans/2026-09-24-baileys-cpp-roadmap.md).
+**Business, pairing codes and the rest (M7).** Catalog, collections, orders,
+product create/update/delete, business profile and cover photo; pairing-code
+login (`requestPairingCode`); link previews (`getUrlInfo`, off by default like
+Baileys without link-preview-js); image thumbnails, profile pictures, audio
+durations and voice-note waveforms; Baileys' event buffer (`ev.buffer()` /
+`ev.flush()`, `eventBuffer().process()`); WAM analytics (`encodeWAM`,
+`sendWAMBuffer`); `mediaCache`, `CacheableKeyStore`
+(makeCacheableSignalKeyStore), `Browsers`, a custom log sink, and the poll /
+event / receipt / reaction helpers of `Utils/messages.ts`.
 
 ## Dependencies
 
@@ -258,3 +267,13 @@ src/main.cpp  Example app (terminal QR, reconnect loop, prints incoming messages
               --echo answers every new message with the same message,
               --download saves incoming media)
 ```
+
+## Not ported
+
+- **Video thumbnails** (Baileys runs ffmpeg): pass `jpegThumbnail` for videos.
+- **Proxies** (`agent` / `fetchAgent`): IXWebSocket has no client proxy
+  support.
+- **Pluggable caches and Signal repository** (`msgRetryCounterCache`,
+  `userDevicesCache`, `makeSignalRepository`, ...): the port uses its own
+  in-memory caches; the key store (`SignalKeyStore`) is pluggable.
+- Node-specific options (`options` for fetch, `printQRInTerminal`, `mobile`).
