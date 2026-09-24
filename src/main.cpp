@@ -7,6 +7,7 @@
 #include <thread>
 
 #include "auth/auth_state.h"
+#include "binary/jid.h"
 #include "config.h"
 #include "socket/make_socket.h"
 #include "socket/version.h"
@@ -49,12 +50,20 @@ int main(int argc, char** argv) {
   std::cout << std::unitbuf;  // progress lines show up immediately even when piped
   // Same layout as Baileys' useMultiFileAuthState('auth_info'): the folder can
   // be moved between Baileys and baileys-cpp.
-  const std::string authFolder = argc > 1 ? argv[1] : "auth_info";
+  // usage: baileys_cpp [--echo] [auth-folder]
+  bool echo = std::getenv("WA_ECHO") != nullptr;
+  std::string authFolder = "auth_info";
+  for (int i = 1; i < argc; i++) {
+    const std::string arg = argv[i];
+    if (arg == "--echo") echo = true;
+    else authFolder = arg;
+  }
   wa::auth::Config cfg;
 
   if (!std::getenv("WA_INTEGRATION")) {
     std::cout << "baileys_cpp: set WA_INTEGRATION=1 to connect to WhatsApp.\n"
-                 "usage: WA_INTEGRATION=1 [WA_ECHO=1] baileys_cpp [auth-folder]\n";
+                 "usage: WA_INTEGRATION=1 baileys_cpp [--echo] [auth-folder]\n"
+                 "  --echo  answer every new message with the same message (also WA_ECHO=1)\n";
     return 0;
   }
 
@@ -104,7 +113,6 @@ int main(int argc, char** argv) {
     });
 
     // Print incoming messages (Baileys example: sock.ev.on('messages.upsert', ...)).
-    const bool echo = std::getenv("WA_ECHO") != nullptr;
     sock.ev.on<wa::MessagesUpsert>([&sock, echo](const wa::MessagesUpsert& u) {
       for (const wa::WAMessage& m : u.messages) {
         const std::string from = m.key.fromMe ? "me" : (m.key.participant.empty() ? m.key.remoteJid : m.key.participant);
@@ -116,17 +124,21 @@ int main(int argc, char** argv) {
         else text = "<" + wa::utils::getContentType(content) + ">";
         std::cout << "[" << u.type << "] " << m.key.remoteJid << " " << from
                   << (m.info.pushname().empty() ? "" : " (" + m.info.pushname() + ")") << ": " << text << "\n";
-        // WA_ECHO=1: answer new text messages from others, quoting them
-        if (echo && u.type == "notify" && !m.key.fromMe && content &&
-            (content->has_conversation() || content->has_extendedtextmessage())) {
-          try {
-            wa::utils::AnyMessageContent reply;
-            reply.text = "echo: " + text;
-            wa::socket::SendMessageOptions opts;
-            opts.quoted = m;
-            sock.sendMessage(m.key.remoteJid, reply, opts);
-          } catch (const std::exception& e) {
-            std::cout << "echo failed: " << e.what() << "\n";
+        // --echo: answer every new message from someone else with the same
+        // message (text, stickers, media, locations, ...). Status updates and
+        // channels are left alone.
+        const std::string& chat = m.key.remoteJid;
+        if (echo && u.type == "notify" && !m.key.fromMe && !chat.empty() &&
+            !wa::binary::isJidStatusBroadcast(chat) && !wa::binary::isJidNewsletter(chat)) {
+          if (auto copy = wa::utils::resendableContent(m)) {
+            try {
+              wa::utils::AnyMessageContent reply;
+              reply.raw = *copy;
+              const wa::WAMessage sent = sock.sendMessage(chat, reply);
+              std::cout << "echo -> " << chat << " (" << sent.key.id << ")\n";
+            } catch (const std::exception& e) {
+              std::cout << "echo to " << chat << " failed: " << e.what() << "\n";
+            }
           }
         }
       }
@@ -135,6 +147,7 @@ int main(int argc, char** argv) {
       for (const auto& c : u.calls) std::cout << "call " << c.status << " from " << c.from << "\n";
     });
 
+    if (echo) std::cout << "echo bot: on\n";
     sock.connect();
     wa::socket::NextAction next = sock.waitForClose();
     const int reason = sock.lastDisconnectReason().value_or(0);

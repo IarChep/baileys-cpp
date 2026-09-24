@@ -124,6 +124,13 @@ WAMessage generateWAMessage(const std::string& jid, const AnyMessageContent& con
 proto::Message generateForwardMessageContent(const WAMessage& message, bool forceForward = false);
 proto::Message prepareDisappearingMessageSettingContent(uint32_t ephemeralExpiration);
 
+// The content of a received message, ready to be sent again as-is (echo /
+// copy): transport-only parts (sender-key distribution, messageContextInfo
+// with its secrets) are dropped. nullopt for things that are not content
+// (protocol messages, reactions, poll votes, event responses, empty stubs).
+// Media keeps its url/directPath/mediaKey, so it is re-sent without upload.
+std::optional<proto::Message> resendableContent(const WAMessage& message);
+
 // messages-send.ts getMessageType / getMediaType: the <message type=...> and
 // <enc mediatype=...> attributes.
 std::string getMessageType(const proto::Message& message);

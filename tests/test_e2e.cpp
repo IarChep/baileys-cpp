@@ -13,6 +13,7 @@
 #include <unistd.h>
 #include <ixwebsocket/IXWebSocketServer.h>
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -32,6 +33,7 @@
 #include "socket/socket.h"
 #include "socket/version.h"
 #include "utils/generics.h"
+#include "utils/messages.h"
 
 using namespace wa;
 using namespace std::chrono_literals;
@@ -1054,6 +1056,52 @@ TEST(E2E, SendsMessagesToContactsAndGroupsAndResendsOnRetry) {
   got = peer.open(*stanza, peerJid, me);
   EXPECT_EQ(got.pollcreationmessagev3().name(), "Lunch?");
   EXPECT_EQ(got.pollcreationmessagev3().options_size(), 2);
+
+  // ---- LID-addressed chat (most chats today), echo of a received message ----
+  // Our own LID lists our phone (0) and this device (12); me.lid came from
+  // <success lid="123456789@lid"> without a device, and we must still skip 12.
+  const std::string peerLid = "88880009999@lid";
+  BundlePeer ownPhone;
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    server.usyncDevices[peerLid] = {0};
+    server.usyncDevices["123456789@lid"] = {0, 12};
+    server.keyBundles["123456789@lid"] = ownPhone.bundle();
+  }
+  WAMessage received;  // what an incoming message looks like after decryption
+  received.key.remoteJid = peerLid;
+  received.key.id = "IN-LID-1";
+  received.mutableMessage()->set_conversation("Привет");
+  received.mutableMessage()->mutable_senderkeydistributionmessage()->set_groupid("x");
+  received.mutableMessage()->mutable_messagecontextinfo()->set_messagesecret(std::string(32, 'k'));
+  const auto copy = utils::resendableContent(received);
+  ASSERT_TRUE(copy);
+  utils::AnyMessageContent echo;
+  echo.raw = *copy;
+  const WAMessage echoed = sock->sendMessage(peerLid, echo);
+  stanza = sentMessage(echoed.key.id);
+  ASSERT_TRUE(stanza);
+  EXPECT_EQ(binary::attrOr(*stanza, "to"), peerLid);
+  {
+    std::vector<std::string> targets;
+    for (const BinaryNode* to : binary::getChildren(*binary::getChild(*stanza, "participants"), "to"))
+      targets.push_back(binary::attrOr(*to, "jid"));
+    std::sort(targets.begin(), targets.end());
+    EXPECT_EQ(targets, (std::vector<std::string>{"123456789@lid", peerLid}));  // not :12
+  }
+  got = peer.open(*stanza, peerLid, me);
+  EXPECT_EQ(got.conversation(), "Привет");
+  EXPECT_FALSE(got.has_senderkeydistributionmessage());
+  EXPECT_EQ(got.messagecontextinfo().messagesecret().size(), 32u);
+  EXPECT_NE(got.messagecontextinfo().messagesecret(), std::string(32, 'k'));
+  // our phone gets the copy wrapped in a DeviceSentMessage
+  const proto::Message dsm = ownPhone.open(*stanza, "123456789@lid", me);
+  EXPECT_EQ(dsm.devicesentmessage().destinationjid(), peerLid);
+  EXPECT_EQ(dsm.devicesentmessage().message().conversation(), "Привет");
+  // non-content is never echoed
+  WAMessage reaction;
+  reaction.mutableMessage()->mutable_reactionmessage()->set_text("x");
+  EXPECT_FALSE(utils::resendableContent(reaction));
 
   // ---- group: sender key to each device + skmsg ----
   utils::AnyMessageContent gtext;

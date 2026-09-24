@@ -74,7 +74,8 @@ WhatsApp's certificate chain either way.
 ## Running
 
 ```bash
-WA_INTEGRATION=1 ./build/baileys_cpp [auth-folder]   # default: auth_info/
+WA_INTEGRATION=1 ./build/baileys_cpp [auth-folder]          # default: auth_info/
+WA_INTEGRATION=1 ./build/baileys_cpp --echo [auth-folder]   # echo bot: replies with the same message
 ```
 
 1. On startup the app fetches the current WA Web version from
@@ -206,6 +207,6 @@ src/socket/   IXWebSocket client, WASocket (worker thread, query(), events, time
 src/types/    WAMessage/WAMessageKey, contacts, groups, calls, event structs
 src/utils/    message pipeline (Baileys Utils/*): decode/decrypt, processMessage,
               retry manager, tc-tokens, group metadata, protobufjs-style JSON
-src/main.cpp  Example app (terminal QR, reconnect loop, prints incoming messages,
-              WA_ECHO=1 replies to them)
+src/main.cpp  Example app (terminal QR, reconnect loop, prints incoming messages;
+              --echo answers every new message with the same message)
 ```

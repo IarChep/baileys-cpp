@@ -59,6 +59,8 @@ bool isJidBot(const std::string& jid) {
 std::vector<FullJid> extractDeviceJids(const std::vector<USyncResultItem>& result, const std::string& myJid,
                                        const std::string& myLid, bool excludeZeroDevices) {
   const FullJid me = jidDecode(myJid);
+  // creds.me.lid may come without a device (`<success lid=..>`); compare users
+  const std::string myLidUser = myLid.empty() ? "" : jidDecode(myLid).user;
   std::vector<FullJid> extracted;
   for (const USyncResultItem& item : result) {
     if (!item.devices) continue;
@@ -67,7 +69,7 @@ std::vector<FullJid> extractDeviceJids(const std::vector<USyncResultItem>& resul
     for (const DeviceListData& d : item.devices->deviceList) {
       const int device = static_cast<int>(d.id);
       if ((!excludeZeroDevices || device != 0) &&
-          ((me.user != decoded.user && myLid != decoded.user) || me.device != device) &&
+          ((me.user != decoded.user && myLidUser != decoded.user) || me.device != device) &&
           (device == 0 || d.keyIndex)) {
         if (d.isHosted) domainType = domainType == LID ? HOSTED_LID : HOSTED;
         FullJid j;
@@ -280,7 +282,7 @@ MessagesSendSocket::ParticipantNodes MessagesSendSocket::createParticipantNodes(
       if (dsmMessage) {
         const std::string targetUser = jidDecode(jid).user;
         const bool isOwnUser = targetUser == jidDecode(meId).user || (!meLidUser.empty() && targetUser == meLidUser);
-        const bool isExactSenderDevice = jid == meId || (!meLid.empty() && jid == meLid);
+        const bool isExactSenderDevice = isOwnUser && jidDecode(jid).device == jidDecode(meId).device;
         if (isOwnUser && !isExactSenderDevice) toEncrypt = dsmMessage;
       }
       const auto enc = signalRepository().encryptMessage(jid, utils::encodeWAMessage(*toEncrypt));
@@ -437,11 +439,13 @@ std::string MessagesSendSocket::relayMessage(const std::string& jid, const proto
 
           std::vector<std::string> allRecipients, meRecipients, otherRecipients;
           const std::string mePnUser = jidDecode(meId).user;
+          const int myDevice = jidDecode(meId).device;
           const std::string meLidUser = meLid.empty() ? "" : jidDecode(meLid).user;
           for (const DeviceWithJid& d : devices) {
-            const bool isExactSenderDevice = d.jid == meId || (!meLid.empty() && d.jid == meLid);
-            if (isExactSenderDevice) continue;
             const bool isMe = d.user == mePnUser || (!meLidUser.empty() && d.user == meLidUser);
+            // never encrypt to the device we are sending from (PN or LID form;
+            // me.lid may lack the device, so compare user + device)
+            if (isMe && jidDecode(d.jid).device == myDevice) continue;
             (isMe ? meRecipients : otherRecipients).push_back(d.jid);
             allRecipients.push_back(d.jid);
           }

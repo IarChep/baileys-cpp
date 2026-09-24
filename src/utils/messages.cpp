@@ -323,6 +323,18 @@ WAMessage generateWAMessage(const std::string& jid, const AnyMessageContent& con
   return generateWAMessageFromContent(jid, generateWAMessageContent(content, opts), opts);
 }
 
+std::optional<proto::Message> resendableContent(const WAMessage& message) {
+  if (!message.hasMessage()) return std::nullopt;
+  proto::Message copy = message.message();
+  copy.clear_senderkeydistributionmessage();
+  copy.clear_messagecontextinfo();
+  const proto::Message* n = normalizeMessageContent(&copy);
+  if (!n || getContentType(n).empty() || n->has_protocolmessage() || n->has_reactionmessage() ||
+      n->has_pollupdatemessage() || n->has_enceventresponsemessage() || n->has_encreactionmessage())
+    return std::nullopt;
+  return copy;
+}
+
 std::string getMediaType(const proto::Message& m) {
   if (m.has_imagemessage()) return "image";
   if (m.has_videomessage()) return m.videomessage().gifplayback() ? "gif" : "video";
