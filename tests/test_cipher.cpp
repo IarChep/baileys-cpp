@@ -1,0 +1,78 @@
+#include <gtest/gtest.h>
+#include "crypto/cipher.h"
+#include "common.h"
+using namespace wa;
+using namespace wa::crypto;
+
+TEST(Cipher, Sha256Empty) {
+  EXPECT_EQ(toHex(sha256({})),
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+}
+
+TEST(Cipher, HkdfRfc5869Case1) {
+  Bytes ikm(22, 0x0b);
+  Bytes salt = fromHex("000102030405060708090a0b0c");
+  Bytes info = fromHex("f0f1f2f3f4f5f6f7f8f9");
+  Bytes okm = hkdf(ikm, 42, salt, info);
+  EXPECT_EQ(toHex(okm),
+    "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf"
+    "34007208d5b887185865");
+}
+
+TEST(Cipher, AesGcmRoundTrip) {
+  Bytes key(32, 0x42), iv(12, 0x24), aad = {1, 2, 3};
+  Bytes pt = {'h', 'e', 'l', 'l', 'o'};
+  Bytes ct = aesGcmEncrypt(pt, key, iv, aad);
+  EXPECT_EQ(ct.size(), pt.size() + 16);
+  EXPECT_EQ(aesGcmDecrypt(ct, key, iv, aad), pt);
+}
+
+TEST(Cipher, AesGcmTamperFails) {
+  Bytes key(32, 0x42), iv(12, 0x24), aad{};
+  Bytes ct = aesGcmEncrypt({'x'}, key, iv, aad);
+  ct[0] ^= 0xff;
+  EXPECT_THROW(aesGcmDecrypt(ct, key, iv, aad), std::exception);
+}
+
+TEST(Cipher, Sha512Abc) {
+  EXPECT_EQ(toHex(sha512({'a', 'b', 'c'})),
+    "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a"
+    "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f");
+}
+
+TEST(Cipher, Md5Abc) {
+  EXPECT_EQ(toHex(md5({'a', 'b', 'c'})), "900150983cd24fb0d6963f7d28e17f72");
+}
+
+TEST(Cipher, HmacSha256Rfc4231Case2) {
+  Bytes key{'J', 'e', 'f', 'e'};
+  std::string msg = "what do ya want for nothing?";
+  EXPECT_EQ(toHex(hmacSha256(key, Bytes(msg.begin(), msg.end()))),
+    "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+}
+
+TEST(Cipher, AesCbcNistSp80038aWithPkcs7) {
+  // SP 800-38A F.2.5 (CBC-AES256) first block; PKCS#7 then adds one block.
+  Bytes key = fromHex("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4");
+  Bytes iv = fromHex("000102030405060708090a0b0c0d0e0f");
+  Bytes pt = fromHex("6bc1bee22e409f96e93d7e117393172a");
+  Bytes ct = aesCbcEncrypt(pt, key, iv);
+  ASSERT_EQ(ct.size(), 32u);
+  EXPECT_EQ(toHex(Bytes(ct.begin(), ct.begin() + 16)), "f58c4c04d6e5f1ba779eabfb5f7bfbd6");
+  EXPECT_EQ(aesCbcDecrypt(ct, key, iv), pt);
+  ct[31] ^= 1;  // corrupts the padding block
+  EXPECT_THROW(aesCbcDecrypt(ct, key, iv), std::exception);
+}
+
+TEST(Cipher, AesGcmNistVector) {
+  // GCM spec test case 16 (AES-256, 60-byte PT, 20-byte AAD).
+  Bytes key = fromHex("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308");
+  Bytes iv = fromHex("cafebabefacedbaddecaf888");
+  Bytes pt = fromHex("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72"
+                     "1c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39");
+  Bytes aad = fromHex("feedfacedeadbeeffeedfacedeadbeefabaddad2");
+  EXPECT_EQ(toHex(aesGcmEncrypt(pt, key, iv, aad)),
+    "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa"
+    "8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662"
+    "76fc6ece0f4e1768cddf8853bb2d551b");
+}

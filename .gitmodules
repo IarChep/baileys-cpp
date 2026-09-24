@@ -1,0 +1,35 @@
+# Third-party dependencies (see third_party/CMakeLists.txt for what each is for).
+# Fetch with: git submodule update --init --recursive --depth 1
+# (--depth 1 also keeps mbedtls' own nested submodule shallow: ~16 MB total)
+# Versions are pinned by the recorded commits; the tag is noted per entry.
+
+# mbedTLS 3.6.7 (LTS) - crypto primitives, CSPRNG, TLS. Has a nested submodule.
+[submodule "third_party/mbedtls"]
+	path = third_party/mbedtls
+	url = https://github.com/Mbed-TLS/mbedtls.git
+	shallow = true
+# IXWebSocket v11.4.5 - WebSocket client
+[submodule "third_party/IXWebSocket"]
+	path = third_party/IXWebSocket
+	url = https://github.com/machinezone/IXWebSocket.git
+	shallow = true
+# yyjson 0.13.0 - JSON
+[submodule "third_party/yyjson"]
+	path = third_party/yyjson
+	url = https://github.com/ibireme/yyjson.git
+	shallow = true
+# Monocypher 4.0.3 - Curve25519 arithmetic
+[submodule "third_party/monocypher"]
+	path = third_party/monocypher
+	url = https://github.com/LoupVaillant/Monocypher.git
+	shallow = true
+# QR-Code-generator (master 3c6d0b3, after v1.8.0) - terminal QR
+[submodule "third_party/qrcodegen"]
+	path = third_party/qrcodegen
+	url = https://github.com/nayuki/QR-Code-generator.git
+	shallow = true
+# GoogleTest v1.15.2 - tests only
+[submodule "third_party/googletest"]
+	path = third_party/googletest
+	url = https://github.com/google/googletest.git
+	shallow = true

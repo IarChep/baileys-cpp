@@ -1,0 +1,539 @@
+// Offline end-to-end test of the whole M1 flow against a fake WhatsApp server:
+//   connect -> Noise XX -> registration payload -> pair-device (QR) ->
+//   pair-success (phone-signed ADV identity) -> 515 -> relogin -> success.
+//
+// The fake server speaks the server side of Noise_XX_25519_AESGCM_SHA256 with a
+// test certificate chain; the client pins the test root via
+// Config::noiseCertRootKey. Everything else (framing, WABinary, ClientPayload,
+// pairing crypto, creds persistence, reconnect decision) is production code.
+#include <arpa/inet.h>
+#include <gtest/gtest.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <ixwebsocket/IXWebSocketServer.h>
+
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <filesystem>
+#include <mutex>
+#include <optional>
+#include <sstream>
+
+#include "WAProto.pb.h"
+#include "auth/creds.h"
+#include "binary/binary.h"
+#include "binary/jid.h"
+#include "crypto/cipher.h"
+#include "crypto/curve.h"
+#include "socket/socket.h"
+#include "socket/version.h"
+
+using namespace wa;
+using namespace std::chrono_literals;
+using binary::BinaryNode;
+
+namespace {
+
+Bytes toBytes(const std::string& s) { return Bytes(s.begin(), s.end()); }
+std::string toStr(const Bytes& b) { return std::string(b.begin(), b.end()); }
+Bytes cat(std::initializer_list<Bytes> parts) {
+  Bytes out;
+  for (const auto& p : parts) out.insert(out.end(), p.begin(), p.end());
+  return out;
+}
+Bytes iv(uint32_t c) {
+  Bytes v(12, 0);
+  v[8] = c >> 24;
+  v[9] = c >> 16;
+  v[10] = c >> 8;
+  v[11] = c;
+  return v;
+}
+
+// Server half of the Noise XX handshake (mirror of noise-handler.ts).
+struct ServerNoise {
+  Bytes hash, salt, key;
+  uint32_t counter = 0;
+  bool transport = false;
+  Bytes txEnc, txDec;
+  uint32_t writeCounter = 0, readCounter = 0;
+
+  ServerNoise() {
+    const char mode[] = "Noise_XX_25519_AESGCM_SHA256\0\0\0";  // + implicit NUL = 32
+    hash = Bytes(mode, mode + 32);
+    salt = key = hash;
+  }
+  void authenticate(const Bytes& d) { hash = crypto::sha256(cat({hash, d})); }
+  void mixIntoKey(const Bytes& d) {
+    Bytes k = crypto::hkdf(d, 64, salt, {});
+    salt.assign(k.begin(), k.begin() + 32);
+    key.assign(k.begin() + 32, k.end());
+    counter = 0;
+  }
+  Bytes encrypt(const Bytes& pt) {
+    if (transport) return crypto::aesGcmEncrypt(pt, txEnc, iv(writeCounter++), {});
+    Bytes ct = crypto::aesGcmEncrypt(pt, key, iv(counter++), hash);
+    authenticate(ct);
+    return ct;
+  }
+  Bytes decrypt(const Bytes& ct) {
+    if (transport) return crypto::aesGcmDecrypt(ct, txDec, iv(readCounter++), {});
+    Bytes pt = crypto::aesGcmDecrypt(ct, key, iv(counter++), hash);
+    authenticate(ct);
+    return pt;
+  }
+  void finishInit() {
+    Bytes k = crypto::hkdf({}, 64, salt, {});
+    txDec.assign(k.begin(), k.begin() + 32);  // client's write key
+    txEnc.assign(k.begin() + 32, k.end());    // client's read key
+    transport = true;
+  }
+};
+
+enum class Scenario { Normal, BadHmac, LoggedOut };
+
+// What the phone knows after scanning: parsed from the QR string.
+struct QrData {
+  std::string ref, noiseKeyB64, identityKeyB64, advB64, platform;
+};
+QrData parseQr(const std::string& qr) {
+  const std::string prefix = "https://wa.me/settings/linked_devices#";
+  EXPECT_EQ(qr.rfind(prefix, 0), 0u);
+  std::vector<std::string> parts;
+  std::stringstream ss(qr.substr(prefix.size()));
+  for (std::string p; std::getline(ss, p, ',');) parts.push_back(p);
+  EXPECT_EQ(parts.size(), 5u);
+  parts.resize(5);
+  return {parts[0], parts[1], parts[2], parts[3], parts[4]};
+}
+
+class FakeWaServer {
+ public:
+  static constexpr const char* kJid = "15551234567:12@s.whatsapp.net";
+  static constexpr const char* kLid = "123456789:12@lid";
+
+  explicit FakeWaServer(Scenario scenario)
+      : scenario_(scenario), port_(freePort()), server_(port_, "127.0.0.1") {
+    root_ = crypto::generateKeyPair();
+    intermediate_ = crypto::generateKeyPair();
+    static_ = crypto::generateKeyPair();
+    account_ = crypto::generateKeyPair();
+
+    server_.setOnClientMessageCallback(
+        [this](std::shared_ptr<ix::ConnectionState>, ix::WebSocket& ws,
+               const ix::WebSocketMessagePtr& msg) {
+          std::lock_guard<std::mutex> lk(mtx_);
+          if (msg->type == ix::WebSocketMessageType::Close) {
+            conns_.erase(&ws);  // the address may be reused by the next client
+            if (pairingWs_ == &ws) pairingWs_ = nullptr;
+            return;
+          }
+          if (msg->type != ix::WebSocketMessageType::Message) return;
+          try {
+            onBytes(ws, toBytes(msg->str));
+          } catch (const std::exception& e) {
+            ADD_FAILURE() << "fake server: " << e.what();
+          }
+        });
+    auto res = server_.listen();
+    if (!res.first) throw std::runtime_error("listen failed: " + res.second);
+    server_.start();
+  }
+  ~FakeWaServer() { server_.stop(); }
+
+  std::string url() const {
+    return "ws://127.0.0.1:" + std::to_string(port_) + "/ws/chat";
+  }
+  const Bytes& rootKey() const { return root_.pub; }
+
+  // Phone side: scan the QR and send pair-success on the pairing connection.
+  void pair(const std::string& qr) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    ASSERT_NE(pairingWs_, nullptr);
+    QrData q = parseQr(qr);
+    EXPECT_EQ(q.ref, "ref-1");
+    EXPECT_EQ(q.platform, "1");  // Chrome
+    identityPub_ = base64Decode(q.identityKeyB64);
+
+    proto::ADVDeviceIdentity di;
+    di.set_rawid(1234);
+    di.set_timestamp(1700000000);
+    di.set_keyindex(3);
+    Bytes deviceDetails = toBytes(di.SerializeAsString());
+
+    proto::ADVSignedDeviceIdentity signedId;
+    signedId.set_details(toStr(deviceDetails));
+    signedId.set_accountsignaturekey(toStr(account_.pub));
+    signedId.set_accountsignature(
+        toStr(crypto::sign(account_.priv, cat({{6, 0}, deviceDetails, identityPub_}))));
+    Bytes details = toBytes(signedId.SerializeAsString());
+
+    proto::ADVSignedDeviceIdentityHMAC hmacMsg;
+    hmacMsg.set_details(toStr(details));
+    Bytes hmac = crypto::hmacSha256(base64Decode(q.advB64), details);
+    if (scenario_ == Scenario::BadHmac) hmac[0] ^= 1;
+    hmacMsg.set_hmac(toStr(hmac));
+
+    BinaryNode pairSuccess{
+        "pair-success",
+        {},
+        std::vector<BinaryNode>{
+            {"device-identity", {}, toBytes(hmacMsg.SerializeAsString())},
+            {"platform", {{"name", "android"}}, std::monostate{}},
+            {"device", {{"jid", kJid}, {"lid", kLid}}, std::monostate{}},
+        }};
+    sendNode(*pairingWs_, {"iq",
+                           {{"from", "s.whatsapp.net"}, {"type", "set"}, {"id", "pair-1"}},
+                           std::vector<BinaryNode>{pairSuccess}});
+  }
+
+  // --- observations for assertions (read after the flow finished) ---
+  std::mutex mtx_;
+  int connections = 0;
+  std::optional<proto::ClientPayload> registration, login;
+  bool pairDeviceAcked = false;
+  bool deviceSignatureValid = false;
+  std::string replyKeyIndex;
+  bool gotActiveIq = false;
+
+ private:
+  struct Conn {
+    ServerNoise noise;
+    Bytes in;
+    bool introStripped = false;
+    int stage = 0;  // 0 hello, 1 finish, 2 transport
+    crypto::KeyPair eph;
+  };
+
+  void sendFrame(ix::WebSocket& ws, const Bytes& payload) {
+    Bytes frame{uint8_t(payload.size() >> 16), uint8_t(payload.size() >> 8),
+                uint8_t(payload.size())};
+    frame.insert(frame.end(), payload.begin(), payload.end());
+    ws.sendBinary(toStr(frame));
+  }
+  void sendNode(ix::WebSocket& ws, const BinaryNode& n) {
+    sendFrame(ws, conns_[&ws].noise.encrypt(binary::encodeBinaryNode(n)));
+  }
+
+  void onBytes(ix::WebSocket& ws, Bytes data) {
+    Conn& c = conns_[&ws];
+    c.in.insert(c.in.end(), data.begin(), data.end());
+    if (!c.introStripped) {
+      if (c.in.size() < 4) return;
+      EXPECT_EQ(Bytes(c.in.begin(), c.in.begin() + 4), (Bytes{'W', 'A', 6, 3}));
+      c.noise.authenticate(Bytes(c.in.begin(), c.in.begin() + 4));
+      c.in.erase(c.in.begin(), c.in.begin() + 4);
+      c.introStripped = true;
+    }
+    while (c.in.size() >= 3) {
+      size_t len = (c.in[0] << 16) | (c.in[1] << 8) | c.in[2];
+      if (c.in.size() < len + 3) return;
+      Bytes frame(c.in.begin() + 3, c.in.begin() + 3 + len);
+      c.in.erase(c.in.begin(), c.in.begin() + 3 + len);
+      onFrame(ws, c, frame);
+    }
+  }
+
+  void onFrame(ix::WebSocket& ws, Conn& c, const Bytes& frame) {
+    if (c.stage == 0) {
+      proto::HandshakeMessage hello;
+      ASSERT_TRUE(hello.ParseFromArray(frame.data(), int(frame.size())));
+      Bytes clientEph = toBytes(hello.clienthello().ephemeral());
+      c.noise.authenticate(clientEph);
+
+      c.eph = crypto::generateKeyPair();
+      c.noise.authenticate(c.eph.pub);
+      c.noise.mixIntoKey(crypto::sharedKey(c.eph.priv, clientEph));
+      Bytes staticEnc = c.noise.encrypt(static_.pub);
+      c.noise.mixIntoKey(crypto::sharedKey(static_.priv, clientEph));
+      Bytes certEnc = c.noise.encrypt(toBytes(certChain().SerializeAsString()));
+
+      proto::HandshakeMessage sh;
+      sh.mutable_serverhello()->set_ephemeral(toStr(c.eph.pub));
+      sh.mutable_serverhello()->set_static_(toStr(staticEnc));
+      sh.mutable_serverhello()->set_payload(toStr(certEnc));
+      sendFrame(ws, toBytes(sh.SerializeAsString()));
+      c.stage = 1;
+      return;
+    }
+    if (c.stage == 1) {
+      proto::HandshakeMessage fin;
+      ASSERT_TRUE(fin.ParseFromArray(frame.data(), int(frame.size())));
+      Bytes clientStatic = c.noise.decrypt(toBytes(fin.clientfinish().static_()));
+      c.noise.mixIntoKey(crypto::sharedKey(c.eph.priv, clientStatic));
+      proto::ClientPayload payload;
+      ASSERT_TRUE(payload.ParseFromString(toStr(c.noise.decrypt(toBytes(fin.clientfinish().payload())))));
+      c.noise.finishInit();
+      c.stage = 2;
+      ++connections;
+
+      if (payload.has_devicepairingdata()) {
+        registration = payload;
+        pairingWs_ = &ws;
+        BinaryNode pairDevice{"pair-device",
+                              {},
+                              std::vector<BinaryNode>{{"ref", {}, toBytes("ref-1")},
+                                                      {"ref", {}, toBytes("ref-2")}}};
+        sendNode(ws, {"iq",
+                      {{"from", "s.whatsapp.net"}, {"type", "set"}, {"id", "pd-1"}},
+                      std::vector<BinaryNode>{pairDevice}});
+      } else {
+        login = payload;
+        if (scenario_ == Scenario::LoggedOut) {
+          sendNode(ws, {"failure", {{"reason", "401"}, {"location", "rva"}}, std::monostate{}});
+        } else {
+          sendNode(ws, {"success", {{"lid", "123456789@lid"}, {"t", "1700000000"}}, std::monostate{}});
+        }
+      }
+      return;
+    }
+
+    BinaryNode node = binary::decodeBinaryNode(c.noise.decrypt(frame));
+    auto attr = [&](const char* k) {
+      auto it = node.attrs.find(k);
+      return it == node.attrs.end() ? std::string() : it->second;
+    };
+    if (node.tag == "iq" && attr("id") == "pd-1" && attr("type") == "result") {
+      pairDeviceAcked = true;
+    } else if (node.tag == "iq" && attr("id") == "pair-1" && attr("type") == "result") {
+      const BinaryNode* sign = binary::getChild(node, "pair-device-sign");
+      const BinaryNode* id = sign ? binary::getChild(*sign, "device-identity") : nullptr;
+      ASSERT_NE(id, nullptr);
+      replyKeyIndex = id->attrs.at("key-index");
+      proto::ADVSignedDeviceIdentity acc;
+      ASSERT_TRUE(acc.ParseFromString(toStr(std::get<Bytes>(id->content))));
+      EXPECT_FALSE(acc.has_accountsignaturekey());  // stripped in the reply
+      Bytes msg = cat({{6, 1}, toBytes(acc.details()), identityPub_, account_.pub});
+      deviceSignatureValid = crypto::verify(identityPub_, msg, toBytes(acc.devicesignature()));
+      // As WA does: restart the stream so the client logs in with its new identity.
+      sendNode(ws, {"stream:error", {{"code", "515"}}, std::monostate{}});
+      ws.close();
+    } else if (node.tag == "iq" && attr("xmlns") == "passive") {
+      gotActiveIq = binary::getChild(node, "active") != nullptr;
+    }
+  }
+
+  proto::CertChain certChain() {
+    proto::CertChain_NoiseCertificate_Details interDetails;
+    interDetails.set_serial(1);
+    interDetails.set_issuerserial(0);  // WA_CERT_DETAILS.SERIAL
+    interDetails.set_key(toStr(intermediate_.pub));
+    std::string interBytes = interDetails.SerializeAsString();
+
+    proto::CertChain_NoiseCertificate_Details leafDetails;
+    leafDetails.set_serial(2);
+    leafDetails.set_issuerserial(1);
+    leafDetails.set_key(toStr(static_.pub));
+    std::string leafBytes = leafDetails.SerializeAsString();
+
+    proto::CertChain chain;
+    chain.mutable_intermediate()->set_details(interBytes);
+    chain.mutable_intermediate()->set_signature(
+        toStr(crypto::sign(root_.priv, toBytes(interBytes))));
+    chain.mutable_leaf()->set_details(leafBytes);
+    chain.mutable_leaf()->set_signature(
+        toStr(crypto::sign(intermediate_.priv, toBytes(leafBytes))));
+    return chain;
+  }
+
+  // IXWebSocketServer cannot listen on port 0, so ask the kernel for a free one.
+  static int freePort() {
+    int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t len = sizeof(a);
+    if (::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0 ||
+        ::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len) != 0) {
+      ::close(fd);
+      throw std::runtime_error("no free port");
+    }
+    ::close(fd);
+    return ntohs(a.sin_port);
+  }
+
+  Scenario scenario_;
+  int port_;
+  ix::WebSocketServer server_;
+  crypto::KeyPair root_, intermediate_, static_, account_;
+  Bytes identityPub_;
+  std::map<ix::WebSocket*, Conn> conns_;
+  ix::WebSocket* pairingWs_ = nullptr;
+};
+
+// Collects connection updates from the socket's threads.
+struct Updates {
+  std::mutex m;
+  std::condition_variable cv;
+  std::vector<std::string> qrs;
+  bool open = false, newLogin = false;
+
+  void operator()(const socket::ConnectionUpdate& u) {
+    std::lock_guard<std::mutex> lk(m);
+    if (u.qr) qrs.push_back(*u.qr);
+    if (u.isNewLogin) newLogin = true;
+    if (u.connection == "open") open = true;
+    cv.notify_all();
+  }
+  template <class Pred>
+  bool waitFor(Pred p, std::chrono::seconds t = 10s) {
+    std::unique_lock<std::mutex> lk(m);
+    return cv.wait_for(lk, t, p);
+  }
+};
+
+auth::Config testConfig(const FakeWaServer& s) {
+  auth::Config cfg;
+  cfg.waWebSocketUrl = s.url();
+  cfg.noiseCertRootKey = s.rootKey();
+  cfg.connectTimeoutMs = 5'000;
+  return cfg;
+}
+
+std::string tempCredsPath(const char* name) {
+  auto p = std::filesystem::temp_directory_path() / name;
+  std::filesystem::remove(p);
+  return p.string();
+}
+
+// Runs the pairing connection; returns the socket's creds + decision.
+std::pair<socket::NextAction, auth::AuthCreds> runPairing(FakeWaServer& server,
+                                                          const std::string& credsPath,
+                                                          std::optional<int>* reason = nullptr) {
+  Updates up;
+  socket::WASocket sock(auth::initAuthCreds(), credsPath, testConfig(server));
+  sock.onConnectionUpdate = std::ref(up);
+  sock.connect();
+  EXPECT_TRUE(up.waitFor([&] { return !up.qrs.empty(); })) << "no QR emitted";
+  std::string qr;
+  {
+    std::lock_guard<std::mutex> lk(up.m);
+    if (!up.qrs.empty()) qr = up.qrs.front();
+  }
+  if (!qr.empty()) server.pair(qr);
+  socket::NextAction next = sock.waitForClose();
+  if (reason) *reason = sock.lastDisconnectReason();
+  return {next, sock.creds()};
+}
+
+}  // namespace
+
+TEST(E2E, PairThenReloginFromDisk) {
+  FakeWaServer server(Scenario::Normal);
+  const std::string credsPath = tempCredsPath("wa_e2e_creds.json");
+
+  std::optional<int> reason;
+  auto [next, creds] = runPairing(server, credsPath, &reason);
+
+  // Pairing connection: registration payload, QR, verified pairing, 515 restart.
+  EXPECT_EQ(next, socket::NextAction::Reconnect);
+  EXPECT_EQ(reason, socket::kRestartRequired);
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    ASSERT_TRUE(server.registration.has_value());
+    EXPECT_FALSE(server.registration->passive());
+    EXPECT_EQ(server.registration->devicepairingdata().eident(), toStr(creds.signedIdentityKey.pub));
+    EXPECT_TRUE(server.pairDeviceAcked);
+    EXPECT_TRUE(server.deviceSignatureValid);
+    EXPECT_EQ(server.replyKeyIndex, "3");
+  }
+  EXPECT_TRUE(creds.registered);
+  ASSERT_TRUE(creds.me.has_value());
+  EXPECT_EQ(creds.me->id, FakeWaServer::kJid);
+  EXPECT_EQ(creds.me->lid, std::optional<std::string>(FakeWaServer::kLid));
+  EXPECT_EQ(creds.platform, std::optional<std::string>("android"));
+  ASSERT_EQ(creds.signalIdentities.size(), 1u);
+  EXPECT_EQ(creds.signalIdentities[0].identifier, FakeWaServer::kLid);
+
+  // Relogin exactly like main(): from what was persisted on disk.
+  auto loaded = auth::loadCreds(credsPath);
+  ASSERT_TRUE(loaded.has_value());
+  EXPECT_TRUE(loaded->registered);
+  EXPECT_EQ(loaded->me->id, FakeWaServer::kJid);
+  EXPECT_EQ(loaded->account, creds.account);
+
+  Updates up;
+  {
+    socket::WASocket sock(*loaded, credsPath, testConfig(server));
+    sock.onConnectionUpdate = std::ref(up);
+    sock.connect();
+    EXPECT_TRUE(up.waitFor([&] { return up.open; })) << "relogin never reached open";
+    EXPECT_TRUE(up.qrs.empty());  // no QR on relogin
+    EXPECT_EQ(sock.creds().me->lid, std::optional<std::string>("123456789@lid"));
+    // give the passive/active iq time to arrive
+    for (int i = 0; i < 50; ++i) {
+      {
+        std::lock_guard<std::mutex> lk(server.mtx_);
+        if (server.gotActiveIq) break;
+      }
+      std::this_thread::sleep_for(20ms);
+    }
+  }
+  std::lock_guard<std::mutex> lk(server.mtx_);
+  ASSERT_TRUE(server.login.has_value());
+  EXPECT_TRUE(server.login->passive());
+  EXPECT_EQ(server.login->username(), 15551234567ull);
+  EXPECT_EQ(server.login->device(), 12u);
+  EXPECT_FALSE(server.login->has_devicepairingdata());
+  EXPECT_TRUE(server.gotActiveIq);
+  EXPECT_EQ(server.connections, 2);
+  std::filesystem::remove(credsPath);
+}
+
+TEST(E2E, BadPairingHmacIsFatalAndNotPersisted) {
+  FakeWaServer server(Scenario::BadHmac);
+  const std::string credsPath = tempCredsPath("wa_e2e_badhmac.json");
+  std::optional<int> reason;
+  auto [next, creds] = runPairing(server, credsPath, &reason);
+  EXPECT_EQ(next, socket::NextAction::Exit);
+  EXPECT_FALSE(creds.registered);
+  EXPECT_FALSE(std::filesystem::exists(credsPath));
+}
+
+TEST(E2E, LoggedOutFailureStopsReconnecting) {
+  FakeWaServer server(Scenario::LoggedOut);
+  auth::AuthCreds creds = auth::initAuthCreds();
+  creds.me = auth::Me{FakeWaServer::kJid, std::nullopt, std::nullopt};
+  creds.registered = true;
+  socket::WASocket sock(creds, tempCredsPath("wa_e2e_401.json"), testConfig(server));
+  sock.connect();
+  EXPECT_EQ(sock.waitForClose(), socket::NextAction::Exit);
+  EXPECT_EQ(sock.lastDisconnectReason(), socket::kLoggedOut);
+}
+
+TEST(E2E, WrongCertRootIsFatal) {
+  FakeWaServer server(Scenario::Normal);
+  auth::Config cfg = testConfig(server);
+  cfg.noiseCertRootKey = crypto::generateKeyPair().pub;  // not the server's root
+  socket::WASocket sock(auth::initAuthCreds(), tempCredsPath("wa_e2e_cert.json"), cfg);
+  sock.connect();
+  EXPECT_EQ(sock.waitForClose(), socket::NextAction::Exit);
+}
+
+TEST(Socket, DisconnectPolicy) {
+  EXPECT_EQ(socket::actionForDisconnect(515), socket::NextAction::Reconnect);
+  EXPECT_EQ(socket::actionForDisconnect(428), socket::NextAction::Reconnect);
+  EXPECT_EQ(socket::actionForDisconnect(408), socket::NextAction::Reconnect);
+  EXPECT_EQ(socket::actionForDisconnect(500), socket::NextAction::Reconnect);
+  EXPECT_EQ(socket::actionForDisconnect(401), socket::NextAction::Exit);
+  EXPECT_EQ(socket::actionForDisconnect(440), socket::NextAction::Exit);
+  EXPECT_EQ(socket::actionForDisconnect(405), socket::NextAction::Exit);
+}
+
+TEST(Socket, StreamErrorCodes) {
+  EXPECT_EQ(socket::statusCodeFromStreamError({"stream:error", {{"code", "515"}}, std::monostate{}}), 515);
+  EXPECT_EQ(socket::statusCodeFromStreamError(
+                {"stream:error", {}, std::vector<BinaryNode>{{"conflict", {{"type", "replaced"}}, std::monostate{}}}}),
+            440);
+  EXPECT_EQ(socket::statusCodeFromStreamError({"stream:error", {}, std::monostate{}}), 500);
+}
+
+TEST(Version, ParsesSwJsClientRevision) {
+  EXPECT_EQ(socket::parseWaWebVersion(R"(foo,"client_revision":1043857760,bar)"),
+            (std::array<int, 3>{2, 3000, 1043857760}));
+  EXPECT_EQ(socket::parseWaWebVersion(R"(x={\"client_revision\": 1012345678})"),
+            (std::array<int, 3>{2, 3000, 1012345678}));
+  EXPECT_FALSE(socket::parseWaWebVersion("no revision here").has_value());
+}

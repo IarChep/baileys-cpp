@@ -3,3 +3,7 @@ Baileys/
 build/
 *.o
 *.a
+.superpowers/
+compile_commands.json
+creds.json
+tests/interop/node_modules/

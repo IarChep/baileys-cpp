@@ -1,0 +1,54 @@
+# Built when BAILEYS_BUILD_TESTS=ON (default for a top-level build).
+
+add_executable(test_curve test_curve.cpp)
+target_link_libraries(test_curve PRIVATE wa_common GTest::gtest_main)
+add_test(NAME curve COMMAND test_curve)
+
+add_executable(test_proto test_proto.cpp)
+target_link_libraries(test_proto PRIVATE wa_proto GTest::gtest_main)
+add_test(NAME proto COMMAND test_proto)
+
+add_executable(test_cipher test_cipher.cpp)
+target_link_libraries(test_cipher PRIVATE wa_common GTest::gtest_main)
+add_test(NAME cipher COMMAND test_cipher)
+
+add_executable(test_jid test_jid.cpp)
+target_link_libraries(test_jid PRIVATE wa_binary GTest::gtest_main)
+add_test(NAME jid COMMAND test_jid)
+
+add_executable(test_binary test_binary.cpp)
+target_link_libraries(test_binary PRIVATE wa_binary GTest::gtest_main)
+add_test(NAME binary COMMAND test_binary)
+
+add_executable(test_noise test_noise.cpp)
+target_link_libraries(test_noise PRIVATE wa_noise GTest::gtest_main)
+add_test(NAME noise COMMAND test_noise)
+
+add_executable(test_creds test_creds.cpp)
+target_link_libraries(test_creds PRIVATE wa_auth GTest::gtest_main)
+add_test(NAME creds COMMAND test_creds)
+
+add_executable(test_validate_connection test_validate_connection.cpp)
+target_link_libraries(test_validate_connection PRIVATE wa_validate GTest::gtest_main)
+add_test(NAME validate COMMAND test_validate_connection)
+
+# Offline end-to-end: fake WA server (server-side Noise XX + test cert root)
+# drives connect -> QR -> pair-success -> 515 -> relogin -> success.
+add_executable(test_e2e test_e2e.cpp)
+target_link_libraries(test_e2e PRIVATE wa_socket GTest::gtest_main)
+add_test(NAME e2e COMMAND test_e2e)
+set_tests_properties(e2e PROPERTIES TIMEOUT 120)
+
+# Signal port: byte-exact vectors from libsignal-node / Baileys (tests/interop)
+# plus C++<->C++ sessions and groups.
+add_executable(test_signal test_signal.cpp)
+target_link_libraries(test_signal PRIVATE wa_signal GTest::gtest_main)
+target_compile_definitions(test_signal PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
+add_test(NAME signal COMMAND test_signal)
+
+# Live interop against the JS reference stack (skips without node + npm ci).
+add_executable(test_signal_interop test_signal_interop.cpp)
+target_link_libraries(test_signal_interop PRIVATE wa_signal GTest::gtest_main)
+target_compile_definitions(test_signal_interop PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
+add_test(NAME signal_interop COMMAND test_signal_interop)
+set_tests_properties(signal_interop PROPERTIES TIMEOUT 120)

@@ -1,0 +1,36 @@
+#pragma once
+#include <string_view>
+#include <vector>
+
+#include "common.h"
+
+// Port of libsignal-node src/crypto.js + src/curve.js (the implementation
+// Baileys uses). Public keys here are Signal's 33-byte `0x05 || key` form,
+// exactly as libsignal-node passes them around; 32-byte keys are accepted too.
+namespace wa::signal {
+
+struct KeyPair {
+  Bytes pubKey;   // 33 bytes, 0x05-prefixed
+  Bytes privKey;  // 32 bytes
+};
+
+// curve.js
+KeyPair generateKeyPair();
+Bytes calculateAgreement(const Bytes& pubKey, const Bytes& privKey);
+Bytes calculateSignature(const Bytes& privKey, const Bytes& message);
+bool verifySignature(const Bytes& pubKey, const Bytes& message, const Bytes& signature);
+
+// crypto.js
+Bytes encrypt(const Bytes& key, const Bytes& data, const Bytes& iv);  // AES-256-CBC
+Bytes decrypt(const Bytes& key, const Bytes& data, const Bytes& iv);
+Bytes calculateMAC(const Bytes& key, const Bytes& data);             // HMAC-SHA256
+Bytes hash(const Bytes& data);                                       // SHA-512
+// HKDF-SHA256 returning `chunks` (1..3) 32-byte blocks; salt must be 32 bytes.
+std::vector<Bytes> deriveSecrets(const Bytes& input, const Bytes& salt, const Bytes& info,
+                                 int chunks = 3);
+// Throws SignalError("Bad MAC") unless mac == HMAC(key, data)[0..length).
+void verifyMAC(const Bytes& data, const Bytes& key, const Bytes& mac, size_t length);
+
+Bytes toBytes(std::string_view s);
+
+}  // namespace wa::signal

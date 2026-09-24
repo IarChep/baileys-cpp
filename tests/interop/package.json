@@ -1,0 +1,10 @@
+{
+  "name": "baileys-cpp-signal-interop",
+  "private": true,
+  "description": "Generates Signal test vectors with libsignal-node (the implementation Baileys uses) for the C++ port.",
+  "dependencies": {
+    "libsignal": "6.0.0",
+    "curve25519-js": "0.0.4",
+    "baileys": "7.0.0-rc14"
+  }
+}
