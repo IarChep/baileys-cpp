@@ -38,3 +38,8 @@
 	path = third_party/stb
 	url = https://github.com/nothings/stb.git
 	shallow = true
+# opus v1.5.2 - voice-note waveforms (Ogg/Opus decoding); optional (BAILEYS_WITH_OPUS)
+[submodule "third_party/opus"]
+	path = third_party/opus
+	url = https://github.com/xiph/opus.git
+	shallow = true

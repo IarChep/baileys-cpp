@@ -27,9 +27,10 @@ with device fan-out, sender keys, tc-tokens and resends on retry receipts.
 documents and stickers are encrypted (streaming AES-CBC + HMAC, byte-identical
 to Baileys), uploaded to the `media_conn` hosts and sent; incoming media is
 downloaded and decrypted (MAC checked, byte ranges supported), and expired
-media is re-requested from the phone automatically. Thumbnails, durations and
-waveforms are not generated (Baileys uses sharp/ffmpeg): pass them in if you
-have them.
+media is re-requested from the phone automatically. Like Baileys, image
+thumbnails and sizes, audio durations and voice-note waveforms are computed
+when you do not pass them; video thumbnails need a video decoder, so pass
+`jpegThumbnail` for videos yourself.
 
 **Chats work (M4).** History sync (`MessagingHistorySet`, inline bootstrap
 payloads and downloaded blobs, LID mappings, tc-tokens), app-state sync
@@ -70,6 +71,8 @@ Third-party code lives in `third_party/` as **git submodules**, pinned in
 | `third_party/yyjson` ([ibireme/yyjson](https://github.com/ibireme/yyjson)) | 0.13.0 | `creds.json`, Signal session and sender-key records | MIT |
 | `third_party/monocypher` ([LoupVaillant/Monocypher](https://github.com/LoupVaillant/Monocypher)) | 4.0.3 | Curve25519 field/group arithmetic under our X25519 + XEdDSA | CC0 / BSD-2-Clause |
 | `third_party/qrcodegen` ([nayuki/QR-Code-generator](https://github.com/nayuki/QR-Code-generator)) | master `3c6d0b3` | terminal QR | MIT |
+| `third_party/stb` ([nothings/stb](https://github.com/nothings/stb)) | master `2c980bb` | image thumbnails, profile pictures (decode, resize, JPEG) | MIT / Public Domain |
+| `third_party/opus` ([xiph/opus](https://github.com/xiph/opus)) | v1.5.2 | voice-note waveforms (Ogg/Opus decoding); `-DBAILEYS_WITH_OPUS=OFF` drops it | BSD-3-Clause |
 | `third_party/googletest` ([google/googletest](https://github.com/google/googletest)) | v1.15.2 | tests only | BSD-3-Clause |
 
 Protobuf (WAProto) and zlib (compressed stanzas) come from the system.

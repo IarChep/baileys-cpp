@@ -1,6 +1,13 @@
 #include "utils/audio.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <vector>
+
+#ifdef BAILEYS_HAS_OPUS
+#include <opus.h>
+#endif
 
 namespace wa::utils {
 
@@ -153,7 +160,119 @@ std::optional<double> mp3Duration(const Bytes& b) {
   return seconds;
 }
 
+// The first channel of a PCM / float WAV as -1..1 samples.
+std::optional<std::vector<float>> wavSamples(const Bytes& b) {
+  if (b.size() < 12 || std::memcmp(b.data(), "RIFF", 4) != 0 || std::memcmp(b.data() + 8, "WAVE", 4) != 0)
+    return std::nullopt;
+  int format = 0, channels = 0, bits = 0;
+  for (size_t i = 12; i + 8 <= b.size();) {
+    const uint32_t size = le32(b.data() + i + 4);
+    if (std::memcmp(b.data() + i, "fmt ", 4) == 0 && i + 24 <= b.size()) {
+      format = le16(b.data() + i + 8);
+      channels = le16(b.data() + i + 10);
+      bits = le16(b.data() + i + 22);
+      if (format == 0xfffe && i + 34 <= b.size()) format = le16(b.data() + i + 32);  // WAVE_FORMAT_EXTENSIBLE
+    }
+    if (std::memcmp(b.data() + i, "data", 4) == 0) {
+      if (!channels || !bits || (format != 1 && format != 3)) return std::nullopt;
+      const size_t bytes = bits / 8, frame = bytes * channels;
+      const size_t end = std::min<size_t>(b.size(), i + 8 + size);
+      std::vector<float> out;
+      for (size_t p = i + 8; p + frame <= end; p += frame) {
+        const uint8_t* s = b.data() + p;
+        float v = 0;
+        if (format == 3 && bits == 32) std::memcpy(&v, s, 4);
+        else if (bits == 8) v = (float(s[0]) - 128.f) / 128.f;
+        else if (bits == 16) v = float(int16_t(le16(s))) / 32768.f;
+        else if (bits == 24) v = float(int32_t(uint32_t(s[0]) << 8 | uint32_t(s[1]) << 16 | uint32_t(s[2]) << 24) >> 8) / 8388608.f;
+        else if (bits == 32) v = float(double(int32_t(le32(s))) / 2147483648.0);
+        out.push_back(v);
+      }
+      return out;
+    }
+    i += 8 + size + (size & 1);
+  }
+  return std::nullopt;
+}
+
+#ifdef BAILEYS_HAS_OPUS
+// Ogg/Opus: the first channel, decoded at 48 kHz (pre-skip dropped).
+std::optional<std::vector<float>> opusSamples(const Bytes& b) {
+  if (b.size() < 28 || std::memcmp(b.data(), "OggS", 4) != 0) return std::nullopt;
+  std::vector<Bytes> packets;  // the first logical stream's packets
+  Bytes current;
+  uint32_t serial = 0;
+  bool haveSerial = false;
+  for (size_t i = 0; i + 27 <= b.size();) {
+    if (std::memcmp(b.data() + i, "OggS", 4) != 0) return std::nullopt;
+    const uint32_t pageSerial = le32(b.data() + i + 14);
+    const size_t segs = b[i + 26];
+    if (i + 27 + segs > b.size()) break;
+    size_t body = i + 27 + segs;
+    const bool mine = !haveSerial || pageSerial == serial;
+    if (!haveSerial) {
+      serial = pageSerial;
+      haveSerial = true;
+    }
+    for (size_t s = 0; s < segs; ++s) {
+      const size_t len = b[i + 27 + s];
+      if (body + len > b.size()) break;
+      if (mine) current.insert(current.end(), b.begin() + body, b.begin() + body + len);
+      body += len;
+      if (len < 255 && mine) {
+        packets.push_back(std::move(current));
+        current.clear();
+      }
+    }
+    i = body;
+  }
+  if (packets.size() < 2 || packets[0].size() < 19 || std::memcmp(packets[0].data(), "OpusHead", 8) != 0)
+    return std::nullopt;
+  const int channels = std::max(1, int(packets[0][9]));
+  size_t preSkip = le16(packets[0].data() + 10);
+  int err = 0;
+  OpusDecoder* dec = opus_decoder_create(48000, std::min(channels, 2), &err);
+  if (err != OPUS_OK || !dec) return std::nullopt;
+  const int ch = std::min(channels, 2);
+  std::vector<float> pcm(5760 * ch), out;
+  for (size_t p = 2; p < packets.size(); ++p) {  // after OpusHead + OpusTags
+    const int n = opus_decode_float(dec, packets[p].data(), int(packets[p].size()), pcm.data(), 5760, 0);
+    if (n < 0) continue;
+    for (int f = 0; f < n; ++f) {
+      if (preSkip) {
+        --preSkip;
+        continue;
+      }
+      out.push_back(pcm[size_t(f) * ch]);
+    }
+  }
+  opus_decoder_destroy(dec);
+  if (out.empty()) return std::nullopt;
+  return out;
+}
+#endif
+
 }  // namespace
+
+std::optional<Bytes> getAudioWaveform(const Bytes& audio) {
+  std::optional<std::vector<float>> raw = wavSamples(audio);
+#ifdef BAILEYS_HAS_OPUS
+  if (!raw) raw = opusSamples(audio);
+#endif
+  if (!raw || raw->empty()) return std::nullopt;
+  constexpr size_t samples = 64;
+  const size_t blockSize = raw->size() / samples;
+  std::vector<double> filtered;
+  for (size_t i = 0; i < samples; ++i) {
+    double sum = 0;
+    for (size_t j = 0; j < blockSize; ++j) sum += std::fabs((*raw)[blockSize * i + j]);
+    filtered.push_back(blockSize ? sum / double(blockSize) : 0);  // (Baileys: NaN -> 0)
+  }
+  const double max = *std::max_element(filtered.begin(), filtered.end());
+  Bytes waveform;
+  for (double v : filtered) waveform.push_back(max > 0 ? uint8_t(std::floor(100 * (v / max))) : 0);
+  return waveform;
+}
 
 std::optional<double> getAudioDuration(const Bytes& audio) {
   if (auto d = oggDuration(audio)) return d;

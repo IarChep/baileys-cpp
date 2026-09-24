@@ -199,6 +199,7 @@ proto::Message prepareWAMessageMedia(const MediaMessageInput& in, const MediaTyp
   // extra info Baileys computes from the original (failures only logged)
   std::optional<Bytes> jpegThumbnail = in.jpegThumbnail;
   std::optional<uint32_t> width = in.width, height = in.height, seconds = in.seconds;
+  std::optional<Bytes> waveform = in.waveform;
   if (!cacheHit && !binary::isJidNewsletter(opts.jid)) {
     try {
       if (mediaType == "image" && !jpegThumbnail) {
@@ -212,6 +213,7 @@ proto::Message prepareWAMessageMedia(const MediaMessageInput& in, const MediaTyp
       // (video thumbnails need a video decoder: pass jpegThumbnail yourself)
       if (mediaType == "audio" && !seconds)
         if (auto d = getAudioDuration(plain)) seconds = static_cast<uint32_t>(*d);  // uint32 field: truncated
+      if (mediaType == "audio" && in.ptt && !waveform) waveform = getAudioWaveform(plain);
     } catch (const std::exception& e) {
       log::warn(std::string("failed to obtain extra info: ") + e.what());
     }
@@ -226,7 +228,7 @@ proto::Message prepareWAMessageMedia(const MediaMessageInput& in, const MediaTyp
   if (seconds) setField(media, "seconds", static_cast<uint64_t>(*seconds));
   if (in.ptt) setBool(media, "ptt", true);
   if (in.gifPlayback) setBool(media, "gifPlayback", true);
-  if (in.waveform) setField(media, "waveform", toStr(*in.waveform));
+  if (waveform) setField(media, "waveform", toStr(*waveform));
   if (in.isAnimated) setBool(media, "isAnimated", true);
   if (!cacheKey.empty() && !cacheHit) {
     log::debug("set media cache " + cacheKey);

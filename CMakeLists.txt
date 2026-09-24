@@ -11,6 +11,7 @@ else()
   set(_baileys_top OFF)
 endif()
 option(BAILEYS_BUILD_TESTS "Build the unit/integration tests" ${_baileys_top})
+option(BAILEYS_WITH_OPUS "Decode Ogg/Opus voice notes for their waveform (third_party/opus)" ON)
 
 find_package(Protobuf REQUIRED)
 find_package(ZLIB REQUIRED)  # WABinary: compressed stanzas
@@ -90,6 +91,10 @@ add_library(wa_utils src/types/types.cpp src/utils/generics.cpp src/utils/proto_
 target_include_directories(wa_utils PUBLIC src)
 target_link_libraries(wa_utils PUBLIC wa_common wa_binary wa_proto wa_auth wa_signal ixwebsocket
   PRIVATE stb)
+if(BAILEYS_WITH_OPUS)
+  target_link_libraries(wa_utils PRIVATE opus)
+  target_compile_definitions(wa_utils PRIVATE BAILEYS_HAS_OPUS=1)
+endif()
 
 target_include_directories(wa_socket PUBLIC src)
 target_link_libraries(wa_socket PUBLIC wa_common wa_binary wa_noise wa_validate wa_signal wa_utils

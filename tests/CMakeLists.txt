@@ -75,6 +75,10 @@ add_test(NAME messages COMMAND test_messages)
 add_executable(test_media test_media.cpp)
 target_link_libraries(test_media PRIVATE wa_utils GTest::gtest_main)
 target_compile_definitions(test_media PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
+if(BAILEYS_WITH_OPUS)  # encodes a test voice note
+  target_link_libraries(test_media PRIVATE opus)
+  target_compile_definitions(test_media PRIVATE BAILEYS_HAS_OPUS=1)
+endif()
 add_test(NAME media COMMAND test_media)
 
 # M4: app-state sync (LTHash, patches, snapshots, chat modifications, sync

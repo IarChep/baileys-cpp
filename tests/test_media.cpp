@@ -475,3 +475,106 @@ TEST(MessageContent, ProductCardUploadsItsImage) {
   EXPECT_EQ(utils::getMessageType(m), "media");  // getMediaType: "product"
   EXPECT_EQ(utils::getMediaType(m), "product");
 }
+
+// ---------------------------------------------------------------- voice-note waveforms
+
+#ifdef BAILEYS_HAS_OPUS
+#include <opus.h>
+#endif
+#include <cmath>
+
+namespace {
+// A 1 s tone whose loudness ramps up 0 -> 1 (48 kHz mono).
+std::vector<float> rampTone() {
+  std::vector<float> s(48000);
+  for (size_t i = 0; i < s.size(); ++i) s[i] = float(double(i) / s.size() * std::sin(2 * M_PI * 440 * double(i) / 48000));
+  return s;
+}
+}  // namespace
+
+TEST(Audio, WaveformFromWav) {
+  const auto tone = rampTone();
+  Bytes wav{'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0,
+            1, 0, 1, 0, 0x80, 0xbb, 0, 0, 0, 0x77, 1, 0, 2, 0, 16, 0, 'd', 'a', 't', 'a', 0, 0, 0, 0};
+  const uint32_t dataSize = uint32_t(tone.size() * 2);
+  for (int i = 0; i < 4; ++i) wav[40 + i] = uint8_t(dataSize >> (8 * i));
+  for (float v : tone) {
+    const int16_t x = int16_t(std::lround(v * 32767));
+    wav.push_back(uint8_t(x & 0xff));
+    wav.push_back(uint8_t((x >> 8) & 0xff));
+  }
+  const auto w = utils::getAudioWaveform(wav);
+  ASSERT_TRUE(w);
+  ASSERT_EQ(w->size(), 64u);
+  EXPECT_EQ(w->back(), 100);       // the loudest block scales to 100
+  EXPECT_LE((*w)[0], 2);           // silence at the start
+  EXPECT_NEAR((*w)[31], 49, 3);    // halfway: about half as loud
+  for (size_t i = 1; i < w->size(); ++i) EXPECT_GE((*w)[i] + 1, (*w)[i - 1]);  // rising
+  EXPECT_NEAR(*utils::getAudioDuration(wav), 1.0, 1e-9);
+  EXPECT_FALSE(utils::getAudioWaveform(Bytes(64, 1)));
+}
+
+#ifdef BAILEYS_HAS_OPUS
+TEST(Audio, WaveformFromOggOpusVoiceNote) {
+  int err = 0;
+  OpusEncoder* enc = opus_encoder_create(48000, 1, OPUS_APPLICATION_VOIP, &err);
+  ASSERT_EQ(err, OPUS_OK);
+  const auto tone = rampTone();
+  auto page = [](uint64_t granule, int seq, uint8_t flags, const std::vector<Bytes>& packets) {
+    Bytes p{'O', 'g', 'g', 'S', 0, flags};
+    for (int i = 0; i < 8; ++i) p.push_back(uint8_t(granule >> (8 * i)));
+    for (int i = 0; i < 4; ++i) p.push_back(i == 0 ? 7 : 0);  // serial
+    for (int i = 0; i < 4; ++i) p.push_back(uint8_t(seq >> (8 * i)));
+    p.insert(p.end(), 4, 0);  // CRC (not checked)
+    Bytes lacing;
+    for (const auto& pk : packets) {
+      size_t n = pk.size();
+      while (n >= 255) {
+        lacing.push_back(255);
+        n -= 255;
+      }
+      lacing.push_back(uint8_t(n));
+    }
+    p.push_back(uint8_t(lacing.size()));
+    p.insert(p.end(), lacing.begin(), lacing.end());
+    for (const auto& pk : packets) p.insert(p.end(), pk.begin(), pk.end());
+    return p;
+  };
+  Bytes head{'O', 'p', 'u', 's', 'H', 'e', 'a', 'd', 1, 1, 0x38, 0x01, 0x80, 0xbb, 0, 0, 0, 0, 0};
+  Bytes tags{'O', 'p', 'u', 's', 'T', 'a', 'g', 's', 4, 0, 0, 0, 't', 'e', 's', 't', 0, 0, 0, 0};
+  Bytes ogg = page(0, 0, 2, {head});
+  const Bytes t = page(0, 1, 0, {tags});
+  ogg.insert(ogg.end(), t.begin(), t.end());
+  std::vector<Bytes> packets;
+  for (size_t off = 0; off + 960 <= tone.size(); off += 960) {  // 20 ms frames
+    Bytes pk(4000);
+    const int n = opus_encode_float(enc, tone.data() + off, 960, pk.data(), int(pk.size()));
+    ASSERT_GT(n, 0);
+    pk.resize(size_t(n));
+    packets.push_back(pk);
+  }
+  opus_encoder_destroy(enc);
+  const Bytes audio = page(312 + tone.size(), 2, 4, packets);
+  ogg.insert(ogg.end(), audio.begin(), audio.end());
+
+  EXPECT_NEAR(*utils::getAudioDuration(ogg), 1.0, 1e-9);
+  const auto w = utils::getAudioWaveform(ogg);
+  ASSERT_TRUE(w);
+  ASSERT_EQ(w->size(), 64u);
+  EXPECT_GE(*std::max_element(w->begin() + 48, w->end()), 95);  // loud at the end
+  EXPECT_LE((*w)[1], 10);                                        // quiet at the start
+  EXPECT_LT((*w)[16], (*w)[48]);
+
+  // a voice note gets its waveform (and duration) when sent
+  utils::MediaMessageInput ptt;
+  ptt.media = utils::MediaInput::fromBytes(ogg);
+  ptt.ptt = true;
+  utils::MessageGenerationOptions opts;
+  opts.upload = [](const Bytes&, const utils::MediaType&, const std::string&) {
+    return utils::MediaUploadResult{"https://mmg.whatsapp.net/v/x", "/v/x", "", 0, ""};
+  };
+  const proto::Message m = utils::prepareWAMessageMedia(ptt, "audio", opts);
+  EXPECT_EQ(m.audiomessage().waveform(), std::string(w->begin(), w->end()));
+  EXPECT_EQ(m.audiomessage().seconds(), 1u);
+}
+#endif
