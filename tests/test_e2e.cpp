@@ -2372,11 +2372,9 @@ TEST(E2E, PairsWithPairingCode) {
     };
   }
 
-  auto sock = socket::makeWASocket(testConfig(server), state);
-  Updates up;
-  sock->ev.on<socket::ConnectionUpdate>(std::ref(up));
-  std::optional<std::string> requested;
+  std::optional<std::string> requested;  // declared before the socket: outlives its worker
   std::mutex reqMtx;
+  auto sock = socket::makeWASocket(testConfig(server), state);
   sock->ev.on<socket::ConnectionUpdate>([&](const socket::ConnectionUpdate& u) {
     std::lock_guard<std::mutex> lk(reqMtx);
     if (u.qr && !requested) requested = sock->requestPairingCode("15551234567", code);
@@ -2385,7 +2383,7 @@ TEST(E2E, PairsWithPairingCode) {
   ASSERT_TRUE(server.waitForNode([](const BinaryNode& n) {
     const BinaryNode* reg = binary::getChild(n, "link_code_companion_reg");
     return reg && binary::attrOr(*reg, "stage") == "companion_finish";
-  }));
+  }, 120s));  // three PBKDF2 runs (2^17 rounds): slow under sanitizers
   {
     std::lock_guard<std::mutex> lk(reqMtx);
     EXPECT_EQ(requested, std::optional<std::string>(code));
@@ -2414,7 +2412,7 @@ TEST(E2E, PairsWithPairingCode) {
                              {}, Bytes(advInfo.begin(), advInfo.end()));
   }
   auto c = sock->creds();
-  for (int i = 0; i < 100 && !c.registered; ++i) {  // set once the finish iq is answered
+  for (int i = 0; i < 500 && !c.registered; ++i) {  // set once the finish iq is answered
     std::this_thread::sleep_for(20ms);
     c = sock->creds();
   }
