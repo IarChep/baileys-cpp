@@ -18,4 +18,37 @@ Bytes aesCbcEncrypt(const Bytes& plaintext, const Bytes& key, const Bytes& iv);
 Bytes aesCbcDecrypt(const Bytes& ciphertext, const Bytes& key, const Bytes& iv);
 // Constant-time equality (MAC checks).
 bool constantTimeEqual(const Bytes& a, const Bytes& b);
+
+// ---- streaming (media files) ----
+
+// AES-256-CBC in pieces. With `padding` PKCS#7 is added/checked on finish();
+// without it every update must stay block-aligned overall.
+class AesCbcStream {
+ public:
+  AesCbcStream(const Bytes& key, const Bytes& iv, bool encrypt, bool padding = true);
+  ~AesCbcStream();
+  AesCbcStream(const AesCbcStream&) = delete;
+  AesCbcStream& operator=(const AesCbcStream&) = delete;
+  Bytes update(const uint8_t* data, size_t len);
+  Bytes finish();
+
+ private:
+  void* ctx_;  // mbedtls_cipher_context_t
+};
+
+// SHA-256 / HMAC-SHA256 over pieces.
+class Sha256Stream {
+ public:
+  explicit Sha256Stream(const Bytes* hmacKey = nullptr);  // HMAC when a key is given
+  ~Sha256Stream();
+  Sha256Stream(const Sha256Stream&) = delete;
+  Sha256Stream& operator=(const Sha256Stream&) = delete;
+  void update(const uint8_t* data, size_t len);
+  void update(const Bytes& b) { update(b.data(), b.size()); }
+  Bytes digest();
+
+ private:
+  void* ctx_;  // mbedtls_md_context_t
+  bool hmac_;
+};
 }  // namespace wa::crypto

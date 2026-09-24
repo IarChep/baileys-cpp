@@ -169,6 +169,83 @@ Bytes aesCbcDecrypt(const Bytes& ciphertext, const Bytes& key, const Bytes& iv) 
   return aesCbc(ciphertext, key, iv, MBEDTLS_DECRYPT);
 }
 
+AesCbcStream::AesCbcStream(const Bytes& key, const Bytes& iv, bool encrypt, bool padding) {
+  checkKey(key);
+  if (iv.size() != 16) fail("AES-CBC IV must be 16 bytes");
+  auto* ctx = new mbedtls_cipher_context_t;
+  mbedtls_cipher_init(ctx);
+  ctx_ = ctx;
+  int rc = mbedtls_cipher_setup(ctx, mbedtls_cipher_info_from_type(MBEDTLS_CIPHER_AES_256_CBC));
+  if (rc == 0) rc = mbedtls_cipher_setkey(ctx, key.data(), 256, encrypt ? MBEDTLS_ENCRYPT : MBEDTLS_DECRYPT);
+  if (rc == 0) rc = mbedtls_cipher_set_padding_mode(ctx, padding ? MBEDTLS_PADDING_PKCS7 : MBEDTLS_PADDING_NONE);
+  if (rc == 0) rc = mbedtls_cipher_set_iv(ctx, iv.data(), iv.size());
+  if (rc == 0) rc = mbedtls_cipher_reset(ctx);
+  if (rc != 0) {
+    mbedtls_cipher_free(ctx);
+    delete ctx;
+    fail("AES-CBC setup failed", rc);
+  }
+}
+
+AesCbcStream::~AesCbcStream() {
+  auto* ctx = static_cast<mbedtls_cipher_context_t*>(ctx_);
+  mbedtls_cipher_free(ctx);
+  delete ctx;
+}
+
+Bytes AesCbcStream::update(const uint8_t* data, size_t len) {
+  auto* ctx = static_cast<mbedtls_cipher_context_t*>(ctx_);
+  Bytes out(len + 16);
+  size_t olen = 0;
+  if (len && mbedtls_cipher_update(ctx, data, len, out.data(), &olen) != 0) fail("AES-CBC update failed");
+  out.resize(olen);
+  return out;
+}
+
+Bytes AesCbcStream::finish() {
+  auto* ctx = static_cast<mbedtls_cipher_context_t*>(ctx_);
+  Bytes out(16);
+  size_t olen = 0;
+  const int rc = mbedtls_cipher_finish(ctx, out.data(), &olen);
+  if (rc != 0) fail("AES-CBC finish failed (bad padding?)", rc);
+  out.resize(olen);
+  return out;
+}
+
+Sha256Stream::Sha256Stream(const Bytes* hmacKey) : hmac_(hmacKey != nullptr) {
+  auto* ctx = new mbedtls_md_context_t;
+  mbedtls_md_init(ctx);
+  ctx_ = ctx;
+  int rc = mbedtls_md_setup(ctx, mbedtls_md_info_from_type(MBEDTLS_MD_SHA256), hmac_ ? 1 : 0);
+  if (rc == 0) rc = hmac_ ? mbedtls_md_hmac_starts(ctx, hmacKey->data(), hmacKey->size()) : mbedtls_md_starts(ctx);
+  if (rc != 0) {
+    mbedtls_md_free(ctx);
+    delete ctx;
+    fail("SHA-256 setup failed", rc);
+  }
+}
+
+Sha256Stream::~Sha256Stream() {
+  auto* ctx = static_cast<mbedtls_md_context_t*>(ctx_);
+  mbedtls_md_free(ctx);
+  delete ctx;
+}
+
+void Sha256Stream::update(const uint8_t* data, size_t len) {
+  auto* ctx = static_cast<mbedtls_md_context_t*>(ctx_);
+  if (!len) return;
+  const int rc = hmac_ ? mbedtls_md_hmac_update(ctx, data, len) : mbedtls_md_update(ctx, data, len);
+  if (rc != 0) fail("SHA-256 update failed", rc);
+}
+
+Bytes Sha256Stream::digest() {
+  auto* ctx = static_cast<mbedtls_md_context_t*>(ctx_);
+  Bytes out(32);
+  const int rc = hmac_ ? mbedtls_md_hmac_finish(ctx, out.data()) : mbedtls_md_finish(ctx, out.data());
+  if (rc != 0) fail("SHA-256 finish failed", rc);
+  return out;
+}
+
 bool constantTimeEqual(const Bytes& a, const Bytes& b) {
   if (a.size() != b.size()) return false;
   uint8_t diff = 0;
