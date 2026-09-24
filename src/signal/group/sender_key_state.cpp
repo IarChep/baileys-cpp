@@ -91,38 +91,6 @@ void SenderKeyRecord::setSenderKeyState(uint32_t id, uint32_t iteration, const B
 
 namespace {
 
-yyjson_mut_val* bufferJson(json::Writer& w, const Bytes& b) {
-  yyjson_mut_val* o = w.object();
-  w.set(o, "type", w.str("Buffer"));
-  w.set(o, "data", w.str(base64Encode(b)));
-  return o;
-}
-
-// Every shape a Buffer takes in Baileys' stores: BufferJSON {type,data:base64},
-// Buffer.toJSON {type,data:[bytes]}, a Uint8Array's {"0":..,"1":..}, a bare
-// array, or a base64 string. Missing/null -> empty (Buffer.from([])).
-Bytes bufferFrom(yyjson_val* v) {
-  if (json::isNullish(v)) return {};
-  if (yyjson_is_str(v)) return base64Decode(json::getString(v));
-  if (yyjson_is_arr(v)) {
-    Bytes out;
-    json::forEachElement(v, [&](yyjson_val* e) { out.push_back(static_cast<uint8_t>(json::getInt(e))); });
-    return out;
-  }
-  if (yyjson_is_obj(v)) {
-    if (yyjson_val* data = json::get(v, "data")) return bufferFrom(data);
-    std::vector<std::pair<long, uint8_t>> items;  // numeric-key object
-    json::forEachMember(v, [&](std::string_view k, yyjson_val* e) {
-      items.emplace_back(std::stol(std::string(k)), static_cast<uint8_t>(json::getInt(e)));
-    });
-    std::sort(items.begin(), items.end());
-    Bytes out;
-    for (auto& [_, b] : items) out.push_back(b);
-    return out;
-  }
-  throw std::runtime_error("unrecognised buffer encoding in sender key record");
-}
-
 uint32_t u32(yyjson_val* v) { return json::isNullish(v) ? 0 : static_cast<uint32_t>(json::getInt(v)); }
 
 }  // namespace
@@ -136,17 +104,17 @@ std::string SenderKeyRecord::serialize() const {
     w.set(o, "senderKeyId", w.integer(s.senderKeyId));
     yyjson_mut_val* chain = w.object();
     w.set(chain, "iteration", w.integer(s.chainIteration));
-    w.set(chain, "seed", bufferJson(w, s.chainSeed));
+    w.set(chain, "seed", w.buffer(s.chainSeed));
     w.set(o, "senderChainKey", chain);
     yyjson_mut_val* signing = w.object();
-    w.set(signing, "public", bufferJson(w, s.signingPublic));
-    w.set(signing, "private", bufferJson(w, s.signingPrivate));
+    w.set(signing, "public", w.buffer(s.signingPublic));
+    w.set(signing, "private", w.buffer(s.signingPrivate));
     w.set(o, "senderSigningKey", signing);
     yyjson_mut_val* keys = w.array();
     for (const auto& [iteration, seed] : s.senderMessageKeys) {
       yyjson_mut_val* k = w.object();
       w.set(k, "iteration", w.integer(iteration));
-      w.set(k, "seed", bufferJson(w, seed));
+      w.set(k, "seed", w.buffer(seed));
       w.push(keys, k);
     }
     w.set(o, "senderMessageKeys", keys);
@@ -163,12 +131,12 @@ SenderKeyRecord SenderKeyRecord::deserialize(std::string_view text) {
     s.senderKeyId = u32(json::get(o, "senderKeyId"));
     yyjson_val* chain = json::get(o, "senderChainKey");
     s.chainIteration = u32(json::get(chain, "iteration"));
-    s.chainSeed = bufferFrom(json::get(chain, "seed"));
+    s.chainSeed = json::getBuffer(json::get(chain, "seed"));
     yyjson_val* signing = json::get(o, "senderSigningKey");
-    s.signingPublic = bufferFrom(json::get(signing, "public"));
-    s.signingPrivate = bufferFrom(json::get(signing, "private"));
+    s.signingPublic = json::getBuffer(json::get(signing, "public"));
+    s.signingPrivate = json::getBuffer(json::get(signing, "private"));
     json::forEachElement(json::get(o, "senderMessageKeys"), [&](yyjson_val* k) {
-      s.senderMessageKeys.emplace_back(u32(json::get(k, "iteration")), bufferFrom(json::get(k, "seed")));
+      s.senderMessageKeys.emplace_back(u32(json::get(k, "iteration")), json::getBuffer(json::get(k, "seed")));
     });
     record.states_.emplace_back(std::move(s));
   });

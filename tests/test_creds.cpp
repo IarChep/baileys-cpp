@@ -16,7 +16,7 @@ TEST(Creds, InitShape) {
 
 TEST(Creds, SaveLoadRoundTrip) {
   AuthCreds c = initAuthCreds();
-  c.me = Me{"12345@s.whatsapp.net", std::string("12345@lid"), std::string("Tester")};
+  c.me = Me{.id = "12345@s.whatsapp.net", .lid = std::string("12345@lid"), .name = std::string("Tester")};
   c.registered = true;
   const std::string path = "/tmp/wa_creds_test.json";
   saveCreds(path, c);

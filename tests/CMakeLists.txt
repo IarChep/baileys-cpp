@@ -52,3 +52,9 @@ target_link_libraries(test_signal_interop PRIVATE wa_signal GTest::gtest_main)
 target_compile_definitions(test_signal_interop PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
 add_test(NAME signal_interop COMMAND test_signal_interop)
 set_tests_properties(signal_interop PROPERTIES TIMEOUT 120)
+
+# Auth state: Baileys-compatible auth folder, key store, transactions, pre-keys.
+add_executable(test_auth_state test_auth_state.cpp)
+target_link_libraries(test_auth_state PRIVATE wa_auth wa_signal GTest::gtest_main)
+target_compile_definitions(test_auth_state PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
+add_test(NAME auth_state COMMAND test_auth_state)

@@ -244,7 +244,8 @@ PairingResult configureSuccessfulPairing(const BinaryNode& stanza, const AuthCre
 
   // signal.ts createSignalIdentity — identifierKey = signalPubKey(accountSignatureKey).
   SignalIdentity identity;
-  identity.identifier = attr(deviceNode, "lid").value_or("");
+  identity.name = attr(deviceNode, "lid").value_or("");
+  identity.deviceId = 0;
   identity.identifierKey = crypto::signalPubKey(accountSignatureKey);
 
   Bytes accountEnc = encodeSignedDeviceIdentity(account, /*includeSignatureKey=*/false);

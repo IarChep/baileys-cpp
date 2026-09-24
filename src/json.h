@@ -5,6 +5,8 @@
 #include <string>
 #include <string_view>
 
+#include "common.h"
+
 // Thin C++ layer over yyjson (C99, used for its size and speed on mobile).
 // yyjson keeps object members in document order, which the Signal records rely
 // on to mirror JavaScript object iteration order.
@@ -35,7 +37,14 @@ yyjson_val* require(yyjson_val* obj, std::string_view key);
 // True for a missing value or JSON null (JavaScript `undefined`/`null`).
 inline bool isNullish(yyjson_val* v) { return !v || yyjson_is_null(v); }
 
-std::string getString(yyjson_val* v);  // throws unless a string
+std::string getString(yyjson_val* v);
+// Serializes a parsed value back to compact JSON text.
+std::string toText(yyjson_val* v);  // throws unless a string
+// A Node Buffer in any shape Baileys stores it: BufferJSON {"type":"Buffer",
+// "data":"<base64>"}, Buffer.toJSON {"type":"Buffer","data":[..]}, a
+// Uint8Array's {"0":..,"1":..}, a bare byte array, or a base64 string.
+// Missing/null -> empty.
+Bytes getBuffer(yyjson_val* v);
 int64_t getInt(yyjson_val* v);         // any JSON number; throws otherwise
 bool getBool(yyjson_val* v);           // throws unless a bool
 
@@ -72,6 +81,13 @@ class Writer {
   yyjson_mut_val* str(std::string_view s);
   yyjson_mut_val* integer(int64_t v);
   yyjson_mut_val* boolean(bool v);
+  yyjson_mut_val* null();
+  // Baileys BufferJSON.replacer form: {"type":"Buffer","data":"<base64>"}.
+  yyjson_mut_val* buffer(const Bytes& b);
+  // Deep-copies a value from a parsed document (e.g. to keep unknown fields).
+  yyjson_mut_val* copy(yyjson_val* v);
+  // Parses JSON text and deep-copies its root into this document.
+  yyjson_mut_val* raw(std::string_view jsonText);
 
   // Appends `key: value` (callers never repeat a key).
   void set(yyjson_mut_val* obj, std::string_view key, yyjson_mut_val* value);

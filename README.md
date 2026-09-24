@@ -64,24 +64,44 @@ WhatsApp's certificate chain either way.
 ## Running
 
 ```bash
-WA_INTEGRATION=1 ./build/baileys_cpp [creds.json]
+WA_INTEGRATION=1 ./build/baileys_cpp [auth-folder]   # default: auth_info/
 ```
 
 1. On startup the app fetches the current WA Web version from
    `web.whatsapp.com/sw.js`. If that fails, it uses the bundled
    `kDefaultWaVersion`.
-2. With no `creds.json`, the app prints a QR code. Scan it in WhatsApp under
-   **Settings → Linked Devices**. After the scan the app prints
-   `pairing configured` and saves `creds.json` with permissions 0600.
-3. The server then restarts the stream (515). The app reconnects, logs in, and
-   prints `connection open`.
-4. On later runs the app logs in from `creds.json` without a QR code.
+2. With an empty auth folder, the app prints a QR code. Scan it in WhatsApp
+   under **Settings → Linked Devices**. After the scan the app prints
+   `pairing configured`.
+3. The server then restarts the stream (515). The app reconnects, logs in,
+   uploads its pre-keys, and prints `connection open`.
+4. On later runs the app logs in from the auth folder without a QR code.
+
+**The auth folder is Baileys' `useMultiFileAuthState` format.** It holds
+`creds.json` plus one file per key (`pre-key-1.json`, `session-….json`, …),
+and every file is written atomically with mode 0600. A folder created by
+Baileys works here, and one created here works in Baileys. Both directions are
+covered by the tests.
 
 Exit conditions:
 
-- `logged out` (401): delete `creds.json` and pair again.
+- `logged out` (401): delete the auth folder and pair again.
 - `405`: WhatsApp rejected the client version.
 - Any other disconnect: the app reconnects with backoff.
+
+### Using the library
+
+```cpp
+wa::auth::MultiFileAuthState auth("auth_info");
+wa::socket::WASocket sock(wa::auth::Config{}, auth.state());
+sock.ev.on<wa::socket::CredsUpdate>([&](auto&) { auth.saveCreds(); });
+sock.ev.on<wa::socket::ConnectionUpdate>([](const wa::socket::ConnectionUpdate& u) { /* qr, open, close */ });
+sock.connect();
+sock.waitForClose();  // then create a new WASocket to reconnect (as with makeWASocket)
+```
+
+Listeners run on the socket's worker thread. They may call `sock.query(...)`
+and other blocking methods.
 
 ## Tests
 
@@ -92,8 +112,9 @@ Exit conditions:
 | `jid`, `binary` | WABinary codec: tokens, nibble/hex packing, AD_JID domains (lid/hosted), zlib-compressed frames |
 | `noise` | Framing, intro header, split-frame reassembly |
 | `creds` | `initAuthCreds` shape, save/load round-trip, 0600 permissions |
+| `auth_state` | Auth folder written by Baileys loads, `creds.json` round-trips to Baileys' exact JSON, M1 format still reads, file key store, transactions, pre-key upload stanza, and Baileys reads a folder written from C++ |
 | `validate` | QR string format, registration and login `ClientPayload` |
-| `e2e` | **Whole M1 flow against a local fake WA server** (see below) |
+| `e2e` | **Whole login flow against a local fake WA server** (see below) |
 | `signal` | Signal port against vectors from the JS reference (`tests/interop/vectors.json`) plus C++↔C++ sessions and groups |
 | `signal_interop` | **Live conversation with the JS reference stack** (skipped without Node) |
 
@@ -102,7 +123,8 @@ of `Noise_XX_25519_AESGCM_SHA256` with a test certificate chain. It sends
 `pair-device`, reads the QR string the way a phone would, and signs a
 `pair-success` (ADV identity HMAC and account signature). It then checks the
 client's device signature, sends `stream:error 515`, and serves the relogin up
-to `success`. It also checks that a bad HMAC is fatal and nothing gets saved,
+to `success`, then answers the post-login pre-key count, the 812-key upload,
+`passive/active` and `digest`. It also checks that a bad HMAC is fatal and nothing gets saved,
 that `failure 401` stops reconnecting, and that a wrong certificate root is
 rejected. Only the pinned root key differs from production: the test sets it
 through `Config::noiseCertRootKey`.
@@ -143,7 +165,7 @@ src/signal/   Signal protocol: sessions (X3DH, Double Ratchet), group sender key
 src/json.*    thin yyjson wrapper
 src/binary/   WABinary node codec, token dictionaries, JIDs
 src/noise/    Noise XX handshake + transport framing
-src/auth/     AuthCreds, creds.json persistence, registration/login/pairing
-src/socket/   IXWebSocket client, WASocket orchestration, WA version fetch
+src/auth/     creds (Baileys creds.json), key store + auth folder, pre-keys, registration/login/pairing
+src/socket/   IXWebSocket client, WASocket (worker thread, query(), events), WA version fetch
 src/main.cpp  Example app (terminal QR, reconnect loop)
 ```

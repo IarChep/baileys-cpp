@@ -12,12 +12,13 @@ uint32_t generateRegistrationId() {
 SignedPreKey signedKeyPair(const crypto::KeyPair& identity, uint32_t keyId) {
   crypto::KeyPair preKey = crypto::generateKeyPair();
   Bytes signature = crypto::sign(identity.priv, crypto::signalPubKey(preKey.pub));
-  return SignedPreKey{keyId, preKey, signature};
+  return SignedPreKey{keyId, preKey, signature, std::nullopt};
 }
 
 AuthCreds initAuthCreds() {
   AuthCreds c;
   c.noiseKey = crypto::generateKeyPair();
+  c.pairingEphemeralKeyPair = crypto::generateKeyPair();
   c.signedIdentityKey = crypto::generateKeyPair();
   c.signedPreKey = signedKeyPair(c.signedIdentityKey, 1);
   c.registrationId = generateRegistrationId();

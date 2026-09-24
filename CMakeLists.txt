@@ -27,7 +27,7 @@ target_link_libraries(wa_common PUBLIC mbedcrypto monocypher yyjson)
 
 # WABinary data layer: BinaryNode, token dictionaries, JID helpers
 add_library(wa_binary src/binary/constants.cpp src/binary/jid.cpp
-  src/binary/encode.cpp src/binary/decode.cpp)
+  src/binary/encode.cpp src/binary/decode.cpp src/binary/node_utils.cpp)
 target_include_directories(wa_binary PUBLIC src)
 target_link_libraries(wa_binary PUBLIC wa_common ZLIB::ZLIB)
 
@@ -49,10 +49,11 @@ add_library(wa_noise src/noise/noise_handler.cpp)
 target_include_directories(wa_noise PUBLIC src)
 target_link_libraries(wa_noise PUBLIC wa_common wa_proto)
 
-# Auth credentials: init + JSON persistence
-add_library(wa_auth src/auth/creds_init.cpp src/auth/creds_store.cpp)
+# Auth state: creds (Baileys creds.json), key store, auth folder, pre-keys
+add_library(wa_auth src/auth/creds_init.cpp src/auth/creds_store.cpp src/auth/keys.cpp
+  src/auth/auth_state.cpp src/auth/prekeys.cpp)
 target_include_directories(wa_auth PUBLIC src)
-target_link_libraries(wa_auth PUBLIC wa_common)
+target_link_libraries(wa_auth PUBLIC wa_common wa_binary wa_proto)
 
 # Signal protocol (C++ port of libsignal-node + Baileys' sender-key group cipher)
 add_library(wa_signal

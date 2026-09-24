@@ -6,7 +6,7 @@
 #include <string>
 #include <thread>
 
-#include "auth/creds.h"
+#include "auth/auth_state.h"
 #include "config.h"
 #include "socket/socket.h"
 #include "socket/version.h"
@@ -46,12 +46,14 @@ void printQr(const std::string& data) {
 
 int main(int argc, char** argv) {
   std::cout << std::unitbuf;  // progress lines show up immediately even when piped
-  const std::string credsPath = argc > 1 ? argv[1] : "creds.json";
+  // Same layout as Baileys' useMultiFileAuthState('auth_info'): the folder can
+  // be moved between Baileys and baileys-cpp.
+  const std::string authFolder = argc > 1 ? argv[1] : "auth_info";
   wa::auth::Config cfg;
 
   if (!std::getenv("WA_INTEGRATION")) {
     std::cout << "baileys_cpp: set WA_INTEGRATION=1 to connect to WhatsApp.\n"
-                 "usage: WA_INTEGRATION=1 baileys_cpp [creds.json]\n";
+                 "usage: WA_INTEGRATION=1 baileys_cpp [auth-folder]\n";
     return 0;
   }
 
@@ -72,15 +74,15 @@ int main(int argc, char** argv) {
 
   // Reconnect loop lives on the main thread. Each iteration builds a fresh
   // WASocket so no callback ever tears down its own socket.
-  std::optional<wa::auth::AuthCreds> loaded = wa::auth::loadCreds(credsPath);
-  wa::auth::AuthCreds creds = loaded ? std::move(*loaded) : wa::auth::initAuthCreds();
+  wa::auth::MultiFileAuthState auth(authFolder);
 
   int failures = 0;
   while (true) {
     bool opened = false;
-    wa::socket::WASocket sock(creds, credsPath, cfg);
+    wa::socket::WASocket sock(cfg, auth.state());
 
-    sock.onConnectionUpdate = [&opened](const wa::socket::ConnectionUpdate& u) {
+    sock.ev.on<wa::socket::CredsUpdate>([&auth](const wa::socket::CredsUpdate&) { auth.saveCreds(); });
+    sock.ev.on<wa::socket::ConnectionUpdate>([&opened](const wa::socket::ConnectionUpdate& u) {
       if (u.qr) {
         std::cout << "\nScan this QR with WhatsApp (Settings > Linked Devices):\n\n";
         printQr(*u.qr);
@@ -97,12 +99,10 @@ int main(int argc, char** argv) {
           std::cout << "connection open\n";
         }
       }
-    };
-    sock.onCredsUpdate = [](const wa::auth::AuthCreds&) { std::cout << "creds saved\n"; };
+    });
 
     sock.connect();
     wa::socket::NextAction next = sock.waitForClose();
-    creds = sock.creds();  // carry post-pairing creds into a reconnect
     const int reason = sock.lastDisconnectReason().value_or(0);
 
     if (next == wa::socket::NextAction::Reconnect) {
@@ -116,7 +116,7 @@ int main(int argc, char** argv) {
     }
 
     if (reason == wa::socket::kLoggedOut)
-      std::cout << "logged out: delete " << credsPath << " and run again to pair.\n";
+      std::cout << "logged out: delete " << authFolder << "/ and run again to pair.\n";
     else if (reason == 405)
       std::cout << "WhatsApp rejected client version; update kDefaultWaVersion.\n";
     return 1;

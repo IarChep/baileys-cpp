@@ -22,7 +22,8 @@
 #include <sstream>
 
 #include "WAProto.pb.h"
-#include "auth/creds.h"
+#include "auth/auth_state.h"
+#include "binary/node_utils.h"
 #include "binary/binary.h"
 #include "binary/jid.h"
 #include "crypto/cipher.h"
@@ -197,6 +198,8 @@ class FakeWaServer {
   bool deviceSignatureValid = false;
   std::string replyKeyIndex;
   bool gotActiveIq = false;
+  size_t uploadedPreKeys = 0;
+  bool gotDigest = false;
 
  private:
   struct Conn {
@@ -312,7 +315,25 @@ class FakeWaServer {
       ws.close();
     } else if (node.tag == "iq" && attr("xmlns") == "passive") {
       gotActiveIq = binary::getChild(node, "active") != nullptr;
+      reply(ws, node, {});
+    } else if (node.tag == "iq" && attr("xmlns") == "encrypt" && binary::getChild(node, "count")) {
+      reply(ws, node, {binary::node("count", {{"value", "0"}})});  // fresh account: no pre-keys
+    } else if (node.tag == "iq" && attr("xmlns") == "encrypt" && binary::getChild(node, "list")) {
+      uploadedPreKeys = binary::getChildren(*binary::getChild(node, "list"), "key").size();
+      EXPECT_TRUE(binary::getChild(node, "skey"));
+      EXPECT_EQ(binary::getChildBuffer(node, "type"), (Bytes{5}));
+      reply(ws, node, {});
+    } else if (node.tag == "iq" && attr("xmlns") == "encrypt" && binary::getChild(node, "digest")) {
+      gotDigest = true;
+      reply(ws, node, {binary::node("digest")});
     }
+  }
+
+  void reply(ix::WebSocket& ws, const BinaryNode& request, std::vector<BinaryNode> children) {
+    BinaryNode r{"iq", {{"from", "s.whatsapp.net"}, {"type", "result"}, {"id", request.attrs.at("id")}},
+                 std::monostate{}};
+    if (!children.empty()) r.content = std::move(children);
+    sendNode(ws, r);
   }
 
   proto::CertChain certChain() {
@@ -392,19 +413,20 @@ auth::Config testConfig(const FakeWaServer& s) {
   return cfg;
 }
 
-std::string tempCredsPath(const char* name) {
+std::filesystem::path tempDir(const char* name) {
   auto p = std::filesystem::temp_directory_path() / name;
-  std::filesystem::remove(p);
-  return p.string();
+  std::filesystem::remove_all(p);
+  return p;
 }
 
-// Runs the pairing connection; returns the socket's creds + decision.
+// Runs the pairing connection like main(): creds persisted on every update.
 std::pair<socket::NextAction, auth::AuthCreds> runPairing(FakeWaServer& server,
-                                                          const std::string& credsPath,
+                                                          auth::MultiFileAuthState& auth,
                                                           std::optional<int>* reason = nullptr) {
   Updates up;
-  socket::WASocket sock(auth::initAuthCreds(), credsPath, testConfig(server));
-  sock.onConnectionUpdate = std::ref(up);
+  socket::WASocket sock(testConfig(server), auth.state());
+  sock.ev.on<socket::CredsUpdate>([&](const socket::CredsUpdate&) { auth.saveCreds(); });
+  sock.ev.on<socket::ConnectionUpdate>(std::ref(up));
   sock.connect();
   EXPECT_TRUE(up.waitFor([&] { return !up.qrs.empty(); })) << "no QR emitted";
   std::string qr;
@@ -422,10 +444,11 @@ std::pair<socket::NextAction, auth::AuthCreds> runPairing(FakeWaServer& server,
 
 TEST(E2E, PairThenReloginFromDisk) {
   FakeWaServer server(Scenario::Normal);
-  const std::string credsPath = tempCredsPath("wa_e2e_creds.json");
+  const auto folder = tempDir("wa_e2e_auth");
+  auth::MultiFileAuthState pairingAuth(folder);
 
   std::optional<int> reason;
-  auto [next, creds] = runPairing(server, credsPath, &reason);
+  auto [next, creds] = runPairing(server, pairingAuth, &reason);
 
   // Pairing connection: registration payload, QR, verified pairing, 515 restart.
   EXPECT_EQ(next, socket::NextAction::Reconnect);
@@ -445,32 +468,39 @@ TEST(E2E, PairThenReloginFromDisk) {
   EXPECT_EQ(creds.me->lid, std::optional<std::string>(FakeWaServer::kLid));
   EXPECT_EQ(creds.platform, std::optional<std::string>("android"));
   ASSERT_EQ(creds.signalIdentities.size(), 1u);
-  EXPECT_EQ(creds.signalIdentities[0].identifier, FakeWaServer::kLid);
+  EXPECT_EQ(creds.signalIdentities[0].name, FakeWaServer::kLid);
+  EXPECT_EQ(creds.signalIdentities[0].deviceId, 0u);
 
-  // Relogin exactly like main(): from what was persisted on disk.
-  auto loaded = auth::loadCreds(credsPath);
-  ASSERT_TRUE(loaded.has_value());
-  EXPECT_TRUE(loaded->registered);
-  EXPECT_EQ(loaded->me->id, FakeWaServer::kJid);
-  EXPECT_EQ(loaded->account, creds.account);
+  // Relogin exactly like main(): a fresh auth state read back from the folder.
+  auth::MultiFileAuthState auth(folder);
+  const auth::AuthCreds& loaded = auth.state().creds;
+  EXPECT_TRUE(loaded.registered);
+  EXPECT_EQ(loaded.me->id, FakeWaServer::kJid);
+  EXPECT_EQ(loaded.account, creds.account);
 
   Updates up;
   {
-    socket::WASocket sock(*loaded, credsPath, testConfig(server));
-    sock.onConnectionUpdate = std::ref(up);
+    socket::WASocket sock(testConfig(server), auth.state());
+    sock.ev.on<socket::CredsUpdate>([&](const socket::CredsUpdate&) { auth.saveCreds(); });
+    sock.ev.on<socket::ConnectionUpdate>(std::ref(up));
     sock.connect();
+    // "open" is emitted after pre-keys, passive/active and digest are done.
     EXPECT_TRUE(up.waitFor([&] { return up.open; })) << "relogin never reached open";
     EXPECT_TRUE(up.qrs.empty());  // no QR on relogin
     EXPECT_EQ(sock.creds().me->lid, std::optional<std::string>("123456789@lid"));
-    // give the passive/active iq time to arrive
-    for (int i = 0; i < 50; ++i) {
-      {
-        std::lock_guard<std::mutex> lk(server.mtx_);
-        if (server.gotActiveIq) break;
-      }
-      std::this_thread::sleep_for(20ms);
-    }
   }
+  // Server said 0 pre-keys -> INITIAL_PREKEY_COUNT uploaded and persisted.
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    EXPECT_EQ(server.uploadedPreKeys, socket::INITIAL_PREKEY_COUNT);
+    EXPECT_TRUE(server.gotDigest);
+  }
+  auth::MultiFileAuthState reread(folder);
+  EXPECT_EQ(reread.state().creds.nextPreKeyId, socket::INITIAL_PREKEY_COUNT + 1);
+  EXPECT_EQ(reread.state().creds.firstUnuploadedPreKeyId, socket::INITIAL_PREKEY_COUNT + 1);
+  EXPECT_TRUE(std::filesystem::exists(folder / "pre-key-1.json"));
+  EXPECT_TRUE(std::filesystem::exists(folder / "pre-key-812.json"));
+  EXPECT_EQ(reread.state().creds.me->lid, std::optional<std::string>("123456789@lid"));
   std::lock_guard<std::mutex> lk(server.mtx_);
   ASSERT_TRUE(server.login.has_value());
   EXPECT_TRUE(server.login->passive());
@@ -479,25 +509,27 @@ TEST(E2E, PairThenReloginFromDisk) {
   EXPECT_FALSE(server.login->has_devicepairingdata());
   EXPECT_TRUE(server.gotActiveIq);
   EXPECT_EQ(server.connections, 2);
-  std::filesystem::remove(credsPath);
+  std::filesystem::remove_all(folder);
 }
 
 TEST(E2E, BadPairingHmacIsFatalAndNotPersisted) {
   FakeWaServer server(Scenario::BadHmac);
-  const std::string credsPath = tempCredsPath("wa_e2e_badhmac.json");
+  const auto folder = tempDir("wa_e2e_badhmac");
+  auth::MultiFileAuthState auth(folder);
   std::optional<int> reason;
-  auto [next, creds] = runPairing(server, credsPath, &reason);
+  auto [next, creds] = runPairing(server, auth, &reason);
   EXPECT_EQ(next, socket::NextAction::Exit);
   EXPECT_FALSE(creds.registered);
-  EXPECT_FALSE(std::filesystem::exists(credsPath));
+  EXPECT_FALSE(std::filesystem::exists(folder / "creds.json"));
+  std::filesystem::remove_all(folder);
 }
 
 TEST(E2E, LoggedOutFailureStopsReconnecting) {
   FakeWaServer server(Scenario::LoggedOut);
-  auth::AuthCreds creds = auth::initAuthCreds();
-  creds.me = auth::Me{FakeWaServer::kJid, std::nullopt, std::nullopt};
-  creds.registered = true;
-  socket::WASocket sock(creds, tempCredsPath("wa_e2e_401.json"), testConfig(server));
+  auth::AuthState state{auth::initAuthCreds(), std::make_shared<auth::MemoryKeyStore>()};
+  state.creds.me = auth::Me{.id = FakeWaServer::kJid};
+  state.creds.registered = true;
+  socket::WASocket sock(testConfig(server), state);
   sock.connect();
   EXPECT_EQ(sock.waitForClose(), socket::NextAction::Exit);
   EXPECT_EQ(sock.lastDisconnectReason(), socket::kLoggedOut);
@@ -507,7 +539,8 @@ TEST(E2E, WrongCertRootIsFatal) {
   FakeWaServer server(Scenario::Normal);
   auth::Config cfg = testConfig(server);
   cfg.noiseCertRootKey = crypto::generateKeyPair().pub;  // not the server's root
-  socket::WASocket sock(auth::initAuthCreds(), tempCredsPath("wa_e2e_cert.json"), cfg);
+  auth::AuthState state{auth::initAuthCreds(), std::make_shared<auth::MemoryKeyStore>()};
+  socket::WASocket sock(cfg, state);
   sock.connect();
   EXPECT_EQ(sock.waitForClose(), socket::NextAction::Exit);
 }

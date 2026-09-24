@@ -26,6 +26,7 @@ struct Config {
   std::string tlsCaFile;
   int connectTimeoutMs = 20'000;     // Noise handshake must finish within this
   int keepAliveIntervalMs = 30'000;  // ping cadence + dead-connection detection
+  int defaultQueryTimeoutMs = 60'000;  // query() timeout
   int qrTimeoutMs = 0;               // 0 = Baileys default: 60s first QR, 20s after
 
   // Pinned root key of the Noise certificate chain. Unset = WA_CERT_DETAILS.PUBLIC_KEY.
