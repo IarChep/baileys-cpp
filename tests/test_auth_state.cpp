@@ -249,3 +249,30 @@ TEST(AuthState, BaileysReadsFolderWrittenByCpp) {
   EXPECT_FALSE(json::isNullish(json::require(r, "preKey1Pub")));
   std::filesystem::remove_all(dir);
 }
+
+TEST(CacheableKeyStore, CachesReadsWritesAndDeletions) {
+  struct Counting : auth::MemoryKeyStore {
+    int gets = 0;
+    auth::KeyValues get(const std::string& type, const std::vector<std::string>& ids) override {
+      ++gets;
+      return MemoryKeyStore::get(type, ids);
+    }
+  };
+  auto inner = std::make_shared<Counting>();
+  inner->setOne("session", "a", "\"A\"");
+  auth::CacheableKeyStore store(inner);
+  EXPECT_EQ(store.getOne("session", "a"), std::optional<std::string>("\"A\""));
+  EXPECT_EQ(store.getOne("session", "a"), std::optional<std::string>("\"A\""));
+  EXPECT_EQ(inner->gets, 1);  // second read from the cache
+  store.setOne("session", "b", "\"B\"");
+  EXPECT_EQ(store.getOne("session", "b"), std::optional<std::string>("\"B\""));
+  EXPECT_EQ(inner->gets, 1);
+  EXPECT_EQ(inner->getOne("session", "b"), std::optional<std::string>("\"B\""));  // written through
+  store.setOne("session", "a", std::nullopt);
+  EXPECT_EQ(store.getOne("session", "a"), std::nullopt);
+  EXPECT_EQ(inner->gets, 2);  // (the inner check above)
+  EXPECT_EQ(store.getOne("session", "missing"), std::nullopt);
+  EXPECT_EQ(inner->gets, 3);  // misses are not cached
+  store.clear();
+  EXPECT_EQ(inner->getOne("session", "b"), std::nullopt);
+}

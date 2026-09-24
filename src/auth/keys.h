@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -11,6 +12,7 @@
 
 #include "common.h"
 #include "crypto/curve.h"
+#include "utils/cache.h"
 
 // Port of Baileys' key storage (Types/Auth.ts SignalKeyStore,
 // Utils/auth-utils.ts addTransactionCapability, use-multi-file-auth-state.ts).
@@ -73,6 +75,23 @@ class FileKeyStore : public SignalKeyStore {
  private:
   std::filesystem::path folder_;
   std::mutex mtx_;
+};
+
+// makeCacheableSignalKeyStore: an in-memory cache (5 min TTL, like Baileys'
+// DEFAULT_CACHE_TTLS.SIGNAL_STORE) in front of a slower store (files, a DB).
+// Reads fill the cache; writes go to both. Deletions are cached too.
+class CacheableKeyStore : public SignalKeyStore {
+ public:
+  explicit CacheableKeyStore(std::shared_ptr<SignalKeyStore> inner,
+                             std::chrono::milliseconds ttl = std::chrono::minutes(5));
+  KeyValues get(const std::string& type, const std::vector<std::string>& ids) override;
+  void set(const KeyDataSet& data) override;
+  void clear() override;
+
+ private:
+  std::shared_ptr<SignalKeyStore> inner_;
+  utils::TtlCache<std::string, std::optional<std::string>> cache_;  // "type.id" -> value (nullopt = deleted)
+  std::mutex mtx_;  // cacheMutex
 };
 
 // addTransactionCapability: inside transaction(work, key) reads are cached and

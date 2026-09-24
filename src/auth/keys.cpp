@@ -32,6 +32,46 @@ void SignalKeyStore::setOne(const std::string& type, const std::string& id,
 
 // ------------------------------------------------------------ MemoryKeyStore
 
+// ---------------------------------------------------------------- CacheableKeyStore
+
+CacheableKeyStore::CacheableKeyStore(std::shared_ptr<SignalKeyStore> inner, std::chrono::milliseconds ttl)
+    : inner_(std::move(inner)), cache_(ttl) {}
+
+KeyValues CacheableKeyStore::get(const std::string& type, const std::vector<std::string>& ids) {
+  std::lock_guard<std::mutex> lk(mtx_);
+  KeyValues data;
+  std::vector<std::string> toFetch;
+  for (const auto& id : ids) {
+    if (auto cached = cache_.get(type + "." + id)) {
+      if (*cached) data[id] = **cached;  // a cached deletion stays missing
+    } else {
+      toFetch.push_back(id);
+    }
+  }
+  if (!toFetch.empty()) {
+    const KeyValues fetched = inner_->get(type, toFetch);
+    for (const auto& id : toFetch) {
+      auto it = fetched.find(id);
+      if (it == fetched.end()) continue;
+      data[id] = it->second;
+      cache_.set(type + "." + id, it->second);
+    }
+  }
+  return data;
+}
+
+void CacheableKeyStore::set(const KeyDataSet& data) {
+  std::lock_guard<std::mutex> lk(mtx_);
+  for (const auto& [type, entries] : data)
+    for (const auto& [id, value] : entries) cache_.set(type + "." + id, value);
+  inner_->set(data);
+}
+
+void CacheableKeyStore::clear() {
+  cache_.clear();
+  inner_->clear();
+}
+
 KeyValues MemoryKeyStore::get(const std::string& type, const std::vector<std::string>& ids) {
   std::lock_guard<std::mutex> lk(mtx_);
   KeyValues out;
