@@ -57,22 +57,28 @@ int main(int argc, char** argv) {
   bool echo = std::getenv("WA_ECHO") != nullptr;
   bool download = false;
   bool listGroups = false;
+  std::string pairPhone;
   std::string authFolder = "auth_info";
   for (int i = 1; i < argc; i++) {
     const std::string arg = argv[i];
     if (arg == "--echo") echo = true;
     else if (arg == "--download") download = true;
     else if (arg == "--groups") listGroups = true;
+    else if (arg == "--pair" && i + 1 < argc) {
+      for (const char* p = argv[++i]; *p; ++p)
+        if (*p >= '0' && *p <= '9') pairPhone += *p;  // "+7 900 ..." -> digits
+    }
     else authFolder = arg;
   }
   wa::auth::Config cfg;
 
   if (!std::getenv("WA_INTEGRATION")) {
     std::cout << "baileys_cpp: set WA_INTEGRATION=1 to connect to WhatsApp.\n"
-                 "usage: WA_INTEGRATION=1 baileys_cpp [--echo] [--download] [--groups] [auth-folder]\n"
+                 "usage: WA_INTEGRATION=1 baileys_cpp [--echo] [--download] [--groups] [--pair PHONE] [auth-folder]\n"
                  "  --echo      answer every new message with the same message (also WA_ECHO=1)\n"
                  "  --download  save incoming photos/videos/voice notes/documents/stickers to media/\n"
-                 "  --groups    list the groups and communities we are in once connected\n";
+                 "  --groups    list the groups and communities we are in once connected\n"
+                 "  --pair PHONE  link with a pairing code instead of the QR (PHONE: digits with country code)\n";
     return 0;
   }
 
@@ -102,8 +108,20 @@ int main(int argc, char** argv) {
     auto& sock = *sockPtr;
 
     sock.ev.on<wa::socket::CredsUpdate>([&auth](const wa::socket::CredsUpdate&) { auth.saveCreds(); });
-    sock.ev.on<wa::socket::ConnectionUpdate>([&opened](const wa::socket::ConnectionUpdate& u) {
-      if (u.qr) {
+    bool codeRequested = false;
+    sock.ev.on<wa::socket::ConnectionUpdate>([&opened, &sock, &pairPhone, &codeRequested](const wa::socket::ConnectionUpdate& u) {
+      if (u.qr && !pairPhone.empty()) {
+        opened = true;
+        if (codeRequested) return;  // the code stays valid while the QR rotates
+        codeRequested = true;
+        try {
+          const std::string code = sock.requestPairingCode(pairPhone);
+          std::cout << "\nPairing code: " << code.substr(0, 4) << "-" << code.substr(4)
+                    << "\nOn the phone: Settings > Linked devices > Link a device > Link with phone number instead\n\n";
+        } catch (const std::exception& e) {
+          std::cout << "pairing code request failed: " << e.what() << "\n";
+        }
+      } else if (u.qr) {
         std::cout << "\nScan this QR with WhatsApp (Settings > Linked Devices):\n\n";
         printQr(*u.qr);
         opened = true;  // reached the server; not a network failure

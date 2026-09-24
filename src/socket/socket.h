@@ -121,6 +121,14 @@ class WASocket {
   auth::TransactionalKeyStore& keys() { return *keys_; }
   signal::SignalRepository& signalRepository() { return *signalRepository_; }
 
+  // Pairing-code login (instead of the QR): call once connected, before
+  // registration (e.g. on the first QR). `phoneNumber`: digits only, with
+  // the country code. Returns the 8-character code to type on the phone
+  // (Linked devices > Link with phone number). customPairingCode must be
+  // 8 characters.
+  std::string requestPairingCode(const std::string& phoneNumber,
+                                 const std::optional<std::string>& customPairingCode = std::nullopt);
+
   // mex.ts executeWMexQuery: a GraphQL query over <iq xmlns="w:mex">.
   // `variablesJson` is the variables object; returns data[dataPath] (or
   // data when dataPath is empty) as JSON text. Throws WaError on GraphQL

@@ -154,6 +154,73 @@ std::string getCompanionPlatformId(const std::array<std::string, 2>& browser) {
   return std::to_string(type);
 }
 
+std::string bytesToCrockford(const Bytes& data) {
+  static constexpr char kChars[] = "123456789ABCDEFGHJKLMNPQRSTVWXYZ";
+  uint32_t value = 0;  // JS numbers under << / >>>: only the low bits matter
+  int bitCount = 0;
+  std::string out;
+  for (uint8_t b : data) {
+    value = (value << 8) | b;
+    bitCount += 8;
+    while (bitCount >= 5) {
+      out += kChars[(value >> (bitCount - 5)) & 31];
+      bitCount -= 5;
+    }
+  }
+  if (bitCount > 0) out += kChars[(value << (5 - bitCount)) & 31];
+  return out;
+}
+
+Bytes derivePairingCodeKey(const std::string& pairingCode, const Bytes& salt) {
+  return crypto::pbkdf2Sha256(Bytes(pairingCode.begin(), pairingCode.end()), salt, 2u << 16, 32);
+}
+
+Bytes wrapCompanionEphemeralPub(const std::string& pairingCode, const Bytes& ephemeralPub) {
+  const Bytes salt = crypto::randomBytes(32);
+  const Bytes iv = crypto::randomBytes(16);
+  const Bytes ciphered = crypto::aesCtr(ephemeralPub, derivePairingCodeKey(pairingCode, salt), iv);
+  Bytes out = salt;
+  out.insert(out.end(), iv.begin(), iv.end());
+  out.insert(out.end(), ciphered.begin(), ciphered.end());
+  return out;
+}
+
+Bytes unwrapPrimaryEphemeralPub(const std::string& pairingCode, const Bytes& wrapped) {
+  if (wrapped.size() < 80) throw std::runtime_error("wrapped primary ephemeral key too short");
+  const Bytes salt(wrapped.begin(), wrapped.begin() + 32);
+  const Bytes iv(wrapped.begin() + 32, wrapped.begin() + 48);
+  const Bytes payload(wrapped.begin() + 48, wrapped.begin() + 80);
+  return crypto::aesCtr(payload, derivePairingCodeKey(pairingCode, salt), iv);
+}
+
+CompanionFinish companionFinish(const AuthCreds& creds, const Bytes& primaryIdentityPub,
+                                const Bytes& wrappedPrimaryEphemeralPub) {
+  if (!creds.pairingCode) throw std::runtime_error("no pairing code requested");
+  const Bytes codePairingPublicKey = unwrapPrimaryEphemeralPub(*creds.pairingCode, wrappedPrimaryEphemeralPub);
+  const Bytes companionSharedKey = crypto::sharedKey(creds.pairingEphemeralKeyPair.priv, codePairingPublicKey);
+  const Bytes random = crypto::randomBytes(32);
+  const Bytes linkCodeSalt = crypto::randomBytes(32);
+  const std::string info = "link_code_pairing_key_bundle_encryption_key";
+  const Bytes expanded = crypto::hkdf(companionSharedKey, 32, linkCodeSalt, Bytes(info.begin(), info.end()));
+  Bytes payload = creds.signedIdentityKey.pub;
+  payload.insert(payload.end(), primaryIdentityPub.begin(), primaryIdentityPub.end());
+  payload.insert(payload.end(), random.begin(), random.end());
+  const Bytes iv = crypto::randomBytes(12);
+  const Bytes encrypted = crypto::aesGcmEncrypt(payload, expanded, iv, {});
+
+  CompanionFinish f;
+  f.wrappedKeyBundle = linkCodeSalt;
+  f.wrappedKeyBundle.insert(f.wrappedKeyBundle.end(), iv.begin(), iv.end());
+  f.wrappedKeyBundle.insert(f.wrappedKeyBundle.end(), encrypted.begin(), encrypted.end());
+  const Bytes identitySharedKey = crypto::sharedKey(creds.signedIdentityKey.priv, primaryIdentityPub);
+  Bytes identityPayload = companionSharedKey;
+  identityPayload.insert(identityPayload.end(), identitySharedKey.begin(), identitySharedKey.end());
+  identityPayload.insert(identityPayload.end(), random.begin(), random.end());
+  const std::string advInfo = "adv_secret";
+  f.advSecretKey = base64Encode(crypto::hkdf(identityPayload, 32, {}, Bytes(advInfo.begin(), advInfo.end())));
+  return f;
+}
+
 std::string buildPairingQRData(const std::string& ref, const std::string& noiseKeyB64,
                                const std::string& identityKeyB64, const std::string& advB64,
                                const std::string& platformId) {

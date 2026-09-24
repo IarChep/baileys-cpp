@@ -497,6 +497,35 @@ void WASocket::updateCreds(const std::function<void(auth::AuthCreds&)>& mutate) 
   else post([this]() { ev.emit(CredsUpdate{auth_.creds}); });
 }
 
+std::string WASocket::requestPairingCode(const std::string& phoneNumber,
+                                        const std::optional<std::string>& customPairingCode) {
+  if (customPairingCode && customPairingCode->size() != 8)
+    throw WaError("Custom pairing code must be exactly 8 chars");
+  const std::string pairingCode = customPairingCode ? *customPairingCode : auth::bytesToCrockford(crypto::randomBytes(5));
+  const std::string meId = binary::jidEncode(phoneNumber, "s.whatsapp.net");
+  updateCreds([&](auth::AuthCreds& c) {
+    c.pairingCode = pairingCode;
+    c.me = auth::Me{.id = meId, .name = "~"};
+  });
+  const auth::AuthCreds c = creds();
+  const std::string display = cfg_.browser[1] + " (" + cfg_.browser[0] + ")";
+  const std::string platformId = auth::getCompanionPlatformId(cfg_.browser);
+  auto bytes = [](const std::string& s) { return Bytes(s.begin(), s.end()); };
+  sendNode(node(
+      "iq", {{"to", S_WHATSAPP_NET}, {"type", "set"}, {"id", generateMessageTag()}, {"xmlns", "md"}},
+      std::vector<BinaryNode>{node(
+          "link_code_companion_reg",
+          {{"jid", meId}, {"stage", "companion_hello"}, {"should_show_push_notification", "true"}},
+          std::vector<BinaryNode>{
+              node("link_code_pairing_wrapped_companion_ephemeral_pub", {},
+                   auth::wrapCompanionEphemeralPub(pairingCode, c.pairingEphemeralKeyPair.pub)),
+              node("companion_server_auth_key_pub", {}, c.noiseKey.pub),
+              node("companion_platform_id", {}, bytes(platformId)),
+              node("companion_platform_display", {}, bytes(display)),
+              node("link_code_pairing_nonce", {}, bytes("0"))})}));
+  return pairingCode;
+}
+
 // ============================================================== handlers
 
 void WASocket::registerCoreHandlers() {

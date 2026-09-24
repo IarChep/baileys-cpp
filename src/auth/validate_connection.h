@@ -23,6 +23,24 @@ std::string buildPairingQRData(const std::string& ref, const std::string& noiseK
 // CompanionWebClientType enum-to-string (Chrome -> "1").
 std::string getCompanionPlatformId(const std::array<std::string, 2>& browser);
 
+// ---- pairing-code login (link code) ----
+// generics.ts bytesToCrockford (alphabet without 0, I, O, U)
+std::string bytesToCrockford(const Bytes& data);
+// crypto.ts derivePairingCodeKey: PBKDF2-SHA256(code, salt, 2 << 16, 32)
+Bytes derivePairingCodeKey(const std::string& pairingCode, const Bytes& salt);
+// socket.ts generatePairingKey: salt(32) + iv(16) + AES-CTR(pairing ephemeral pub)
+Bytes wrapCompanionEphemeralPub(const std::string& pairingCode, const Bytes& ephemeralPub);
+// messages-recv.ts decipherLinkPublicKey: the phone's wrapped ephemeral key
+Bytes unwrapPrimaryEphemeralPub(const std::string& pairingCode, const Bytes& wrapped);
+// messages-recv.ts link_code_companion_reg: the companion_finish key bundle
+// and the new ADV secret. Throws when the phone's data is malformed.
+struct CompanionFinish {
+  Bytes wrappedKeyBundle;    // linkCodeSalt + iv + AES-GCM(identity pub + primary identity pub + random)
+  std::string advSecretKey;  // base64
+};
+CompanionFinish companionFinish(const AuthCreds& creds, const Bytes& primaryIdentityPub,
+                                const Bytes& wrappedPrimaryEphemeralPub);
+
 struct PairingResult {
   binary::BinaryNode reply;
   Me me;

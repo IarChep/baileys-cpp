@@ -17,6 +17,10 @@ Bytes aesGcmDecrypt(const Bytes& ciphertext, const Bytes& key, const Bytes& iv, 
 // AES-256-CBC with PKCS#7 padding (Node's 'aes-256-cbc' default; Signal messages)
 Bytes aesCbcEncrypt(const Bytes& plaintext, const Bytes& key, const Bytes& iv);
 Bytes aesCbcDecrypt(const Bytes& ciphertext, const Bytes& key, const Bytes& iv);
+// AES-256-CTR (encrypt == decrypt; Baileys aesEncryptCTR / aesDecryptCTR)
+Bytes aesCtr(const Bytes& data, const Bytes& key, const Bytes& iv);
+// PBKDF2-HMAC-SHA256
+Bytes pbkdf2Sha256(const Bytes& password, const Bytes& salt, uint32_t iterations, size_t length);
 // Constant-time equality (MAC checks).
 bool constantTimeEqual(const Bytes& a, const Bytes& b);
 

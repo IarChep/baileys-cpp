@@ -29,6 +29,7 @@
 
 #include "WAProto.pb.h"
 #include "auth/auth_state.h"
+#include "auth/validate_connection.h"
 #include "binary/node_utils.h"
 #include "binary/binary.h"
 #include "binary/jid.h"
@@ -169,7 +170,17 @@ class FakeWaServer {
     QrData q = parseQr(qr);
     EXPECT_EQ(q.ref, "ref-1");
     EXPECT_EQ(q.platform, "1");  // Chrome
-    identityPub_ = base64Decode(q.identityKeyB64);
+    pairLocked(base64Decode(q.identityKeyB64), base64Decode(q.advB64));
+  }
+  // Phone side, pairing-code login: the identity + ADV secret came from the
+  // link-code exchange instead of a QR.
+  void pairWith(const Bytes& companionIdentityPub, const Bytes& advSecret) {
+    std::lock_guard<std::mutex> lk(mtx_);
+    pairLocked(companionIdentityPub, advSecret);
+  }
+  void pairLocked(const Bytes& companionIdentityPub, const Bytes& advSecret) {
+    ASSERT_NE(pairingWs_, nullptr);
+    identityPub_ = companionIdentityPub;
 
     proto::ADVDeviceIdentity di;
     di.set_rawid(1234);
@@ -186,7 +197,7 @@ class FakeWaServer {
 
     proto::ADVSignedDeviceIdentityHMAC hmacMsg;
     hmacMsg.set_details(toStr(details));
-    Bytes hmac = crypto::hmacSha256(base64Decode(q.advB64), details);
+    Bytes hmac = crypto::hmacSha256(advSecret, details);
     if (scenario_ == Scenario::BadHmac) hmac[0] ^= 1;
     hmacMsg.set_hmac(toStr(hmac));
 
@@ -2286,4 +2297,139 @@ TEST(E2E, ManagesNewslettersOverMex) {
 
   sock.reset();
   std::filesystem::remove_all(folder);
+}
+
+// ---------------------------------------------------------------- M7: pairing code
+
+TEST(PairingCode, MatchesBaileysVectors) {
+  // produced by baileys@7.0.0-rc14 (bytesToCrockford, derivePairingCodeKey,
+  // aesEncryptCTR, hkdf 'adv_secret')
+  const std::vector<std::pair<std::string, std::string>> crockford = {
+      {"Og==", "89"}, {"5JA=", "WK91"}, {"aLEP", "E3RHY"}, {"s2xG4Q==", "PEP5ER9"}, {"tQZE35s=", "PM45AQWV"},
+      {"++l+QZs=", "ZGMQWHDV"}, {"oVW+s1M=", "M6BVXDTL"}, {"tojXxu7FYQ==", "PT5EGJQFRNHH"}};
+  for (const auto& [in, out] : crockford) EXPECT_EQ(auth::bytesToCrockford(base64Decode(in)), out) << in;
+  EXPECT_EQ(auth::derivePairingCodeKey("M6GS3S2J", base64Decode("5XibsY6H2t6zmPBSnYJfdP/zYrjl9YtdBNivhGbUZc0=")),
+            base64Decode("reD87sEgUHPYV4chog2x+Bm87sIj0/YTrZCVAJulxT8="));
+  EXPECT_EQ(auth::derivePairingCodeKey("YKZLRQKR", base64Decode("l3S4WaFxbckG+dT8t3UybSeS8JbDKHqPy8iq2CiUd30=")),
+            base64Decode("h9ZPSadm3kgWCn7aRTwXKIcFBosrIynMOcxkcCIR2Wo="));
+  EXPECT_EQ(crypto::aesCtr(base64Decode("5bH6BSrsh6g7h12toj9Lw384TPwHjJez+xgpdvCGdA8="),
+                           base64Decode("rWdInYih0VWSrWmvr+UxZYneAH5T+If64ux/228BvcE="),
+                           base64Decode("tHGpbMmy6Qd7WlszBPVKAQ==")),
+            base64Decode("JJby+RBXrnRizWJm9MDlOKI16TBBRGZtkSs+GT7womQ="));
+  EXPECT_EQ(crypto::aesCtr(base64Decode("g35VD6EEZc82rN+DdkbjMmfelHgepzWK76uxlj9PwzI="),
+                           base64Decode("raHBXs4VnGNJHiRYNa+NWn5O4cl2WISIFCGjYgjTGxQ="),
+                           base64Decode("8I7J47fscA1ljURDDMP2qg==")),
+            base64Decode("87zLSkJwCi3J/GjI0o7sgvVM26Qcj+eGr2m105XG5wI="));
+  const std::string info = "adv_secret";
+  EXPECT_EQ(crypto::hkdf(base64Decode("DKyU+1Cp9JneXrzfFetR1TE5238yVnt9lW1lP0WzJC+wp2kaDLmRAwcByem5K7dTY5EomqEI4pPsN06plDjBD8ZRXNPJxpgLUfCpc3WpGa2s56AvoEw7VNnrfSnv/cxo"),
+                         32, {}, Bytes(info.begin(), info.end())),
+            base64Decode("qdXn2Zml2b8I2k3fmdm2fwLk1eykg5QnupxXU5FAliY="));
+  // generated codes: 8 Crockford characters
+  const std::string code = auth::bytesToCrockford(crypto::randomBytes(5));
+  EXPECT_EQ(code.size(), 8u);
+  EXPECT_EQ(code.find_first_not_of("123456789ABCDEFGHJKLMNPQRSTVWXYZ"), std::string::npos);
+}
+
+TEST(E2E, PairsWithPairingCode) {
+  FakeWaServer server(Scenario::Normal);
+  auth::AuthState state{auth::initAuthCreds(), std::make_shared<auth::MemoryKeyStore>()};
+  const std::string code = "ABCD1234";
+  const crypto::KeyPair phoneEph = crypto::generateKeyPair(), phoneIdentity = crypto::generateKeyPair();
+  const Bytes ref = toBytes("LINK-REF");
+  Bytes companionEphPub;
+  std::optional<BinaryNode> finish;
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    server.stanzaHook = [&](const BinaryNode& n) -> std::optional<BinaryNode> {
+      const BinaryNode* reg = n.tag == "iq" ? binary::getChild(n, "link_code_companion_reg") : nullptr;
+      if (!reg) return std::nullopt;
+      EXPECT_EQ(binary::attrOr(n, "xmlns"), "md");
+      EXPECT_EQ(binary::attrOr(*reg, "jid"), "15551234567@s.whatsapp.net");
+      if (binary::attrOr(*reg, "stage") == "companion_hello") {
+        EXPECT_EQ(binary::attrOr(*reg, "should_show_push_notification"), "true");
+        EXPECT_EQ(binary::getChildBuffer(*reg, "companion_server_auth_key_pub"), std::optional<Bytes>(state.creds.noiseKey.pub));
+        EXPECT_EQ(binary::getChildBuffer(*reg, "companion_platform_id"), std::optional<Bytes>(toBytes("1")));
+        EXPECT_EQ(binary::getChildBuffer(*reg, "companion_platform_display"), std::optional<Bytes>(toBytes("Chrome (Ubuntu)")));
+        EXPECT_EQ(binary::getChildBuffer(*reg, "link_code_pairing_nonce"), std::optional<Bytes>(toBytes("0")));
+        // the phone unwraps the companion's ephemeral key with the typed code
+        const Bytes wrapped = *binary::getChildBuffer(*reg, "link_code_pairing_wrapped_companion_ephemeral_pub");
+        EXPECT_EQ(wrapped.size(), 80u);
+        const Bytes salt(wrapped.begin(), wrapped.begin() + 32), iv(wrapped.begin() + 32, wrapped.begin() + 48);
+        companionEphPub = crypto::aesCtr(Bytes(wrapped.begin() + 48, wrapped.end()), auth::derivePairingCodeKey(code, salt), iv);
+        // ... and answers with its own keys
+        const Bytes pSalt = crypto::randomBytes(32), pIv = crypto::randomBytes(16);
+        Bytes pWrapped = cat({pSalt, pIv, crypto::aesCtr(phoneEph.pub, auth::derivePairingCodeKey(code, pSalt), pIv)});
+        return BinaryNode{"notification",
+                          {{"from", "s.whatsapp.net"}, {"type", "link_code_companion_reg"}, {"id", "lc-1"}, {"t", "1700000000"}},
+                          std::vector<BinaryNode>{BinaryNode{
+                              "link_code_companion_reg", {},
+                              std::vector<BinaryNode>{binary::node("link_code_pairing_ref", {}, ref),
+                                                      binary::node("primary_identity_pub", {}, phoneIdentity.pub),
+                                                      binary::node("link_code_pairing_wrapped_primary_ephemeral_pub", {}, pWrapped)}}}};
+      }
+      finish = n;
+      return std::nullopt;
+    };
+  }
+
+  auto sock = socket::makeWASocket(testConfig(server), state);
+  Updates up;
+  sock->ev.on<socket::ConnectionUpdate>(std::ref(up));
+  std::optional<std::string> requested;
+  std::mutex reqMtx;
+  sock->ev.on<socket::ConnectionUpdate>([&](const socket::ConnectionUpdate& u) {
+    std::lock_guard<std::mutex> lk(reqMtx);
+    if (u.qr && !requested) requested = sock->requestPairingCode("15551234567", code);
+  });
+  sock->connect();
+  ASSERT_TRUE(server.waitForNode([](const BinaryNode& n) {
+    const BinaryNode* reg = binary::getChild(n, "link_code_companion_reg");
+    return reg && binary::attrOr(*reg, "stage") == "companion_finish";
+  }));
+  {
+    std::lock_guard<std::mutex> lk(reqMtx);
+    EXPECT_EQ(requested, std::optional<std::string>(code));
+  }
+  Bytes companionIdentityPub, advSecret;
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    ASSERT_TRUE(finish);
+    const BinaryNode& reg = *binary::getChild(*finish, "link_code_companion_reg");
+    EXPECT_EQ(binary::getChildBuffer(reg, "link_code_pairing_ref"), std::optional<Bytes>(ref));
+    companionIdentityPub = *binary::getChildBuffer(reg, "companion_identity_public");
+    EXPECT_EQ(companionIdentityPub, state.creds.signedIdentityKey.pub);
+    // the phone opens the key bundle and derives the same ADV secret
+    const Bytes bundle = *binary::getChildBuffer(reg, "link_code_pairing_wrapped_key_bundle");
+    const Bytes salt(bundle.begin(), bundle.begin() + 32), iv(bundle.begin() + 32, bundle.begin() + 44);
+    const Bytes companionShared = crypto::sharedKey(phoneEph.priv, companionEphPub);
+    const std::string info = "link_code_pairing_key_bundle_encryption_key";
+    const Bytes plain = crypto::aesGcmDecrypt(Bytes(bundle.begin() + 44, bundle.end()),
+                                              crypto::hkdf(companionShared, 32, salt, Bytes(info.begin(), info.end())), iv, {});
+    ASSERT_EQ(plain.size(), 96u);
+    EXPECT_EQ(Bytes(plain.begin(), plain.begin() + 32), companionIdentityPub);
+    EXPECT_EQ(Bytes(plain.begin() + 32, plain.begin() + 64), phoneIdentity.pub);
+    const Bytes random(plain.begin() + 64, plain.end());
+    const std::string advInfo = "adv_secret";
+    advSecret = crypto::hkdf(cat({companionShared, crypto::sharedKey(phoneIdentity.priv, companionIdentityPub), random}), 32,
+                             {}, Bytes(advInfo.begin(), advInfo.end()));
+  }
+  auto c = sock->creds();
+  for (int i = 0; i < 100 && !c.registered; ++i) {  // set once the finish iq is answered
+    std::this_thread::sleep_for(20ms);
+    c = sock->creds();
+  }
+  EXPECT_TRUE(c.registered);
+  EXPECT_EQ(c.pairingCode, std::optional<std::string>(code));
+  EXPECT_EQ(c.advSecretKey, base64Encode(advSecret));
+
+  // the phone confirms; the usual pair-success (HMAC'd with the new ADV secret) follows
+  server.pairWith(companionIdentityPub, advSecret);
+  EXPECT_EQ(sock->waitForClose(), socket::NextAction::Reconnect);
+  EXPECT_EQ(sock->lastDisconnectReason(), socket::kRestartRequired);
+  c = sock->creds();
+  ASSERT_TRUE(c.me);
+  EXPECT_EQ(c.me->id, FakeWaServer::kJid);
+  EXPECT_EQ(c.signalIdentities.size(), 1u);
+  std::lock_guard<std::mutex> lk(server.mtx_);
+  EXPECT_TRUE(server.deviceSignatureValid);
 }

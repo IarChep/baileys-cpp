@@ -6,6 +6,7 @@
 #include <mbedtls/gcm.h>
 #include <mbedtls/hkdf.h>
 #include <mbedtls/md.h>
+#include <mbedtls/pkcs5.h>
 
 #include <cstdio>
 #include <mutex>
@@ -165,6 +166,30 @@ Bytes aesGcmDecrypt(const Bytes& ciphertext, const Bytes& key, const Bytes& iv, 
   mbedtls_gcm_free(&ctx);
   if (rc == MBEDTLS_ERR_GCM_AUTH_FAILED) fail("AES-GCM decrypt: authentication tag mismatch");
   if (rc != 0) fail("AES-GCM decrypt failed", rc);
+  return out;
+}
+
+Bytes aesCtr(const Bytes& data, const Bytes& key, const Bytes& iv) {
+  checkKey(key);
+  if (iv.size() != 16) fail("AES-CTR IV must be 16 bytes");
+  mbedtls_cipher_context_t ctx;
+  mbedtls_cipher_init(&ctx);
+  Bytes out(data.size() + 16);
+  size_t olen = 0;
+  int rc = mbedtls_cipher_setup(&ctx, mbedtls_cipher_info_from_type(MBEDTLS_CIPHER_AES_256_CTR));
+  if (rc == 0) rc = mbedtls_cipher_setkey(&ctx, key.data(), 256, MBEDTLS_ENCRYPT);
+  if (rc == 0) rc = mbedtls_cipher_crypt(&ctx, iv.data(), iv.size(), data.data(), data.size(), out.data(), &olen);
+  mbedtls_cipher_free(&ctx);
+  if (rc != 0) fail("AES-CTR failed", rc);
+  out.resize(olen);
+  return out;
+}
+
+Bytes pbkdf2Sha256(const Bytes& password, const Bytes& salt, uint32_t iterations, size_t length) {
+  Bytes out(length);
+  int rc = mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256, password.data(), password.size(), salt.data(), salt.size(),
+                                         iterations, static_cast<uint32_t>(length), out.data());
+  if (rc != 0) fail("PBKDF2 failed", rc);
   return out;
 }
 

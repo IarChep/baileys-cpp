@@ -769,8 +769,26 @@ void MessagesRecvSocket::onServerSync(const std::string& collection) {
   }
 }
 
-void MessagesRecvSocket::onLinkCodeCompanionReg(const BinaryNode&) {
-  log::warn("link_code_companion_reg received, but pairing-code login is not implemented yet");
+void MessagesRecvSocket::onLinkCodeCompanionReg(const BinaryNode& n) {
+  const BinaryNode* reg = getChild(n, "link_code_companion_reg");
+  auto required = [&](const char* tag) {
+    std::optional<Bytes> b = reg ? binary::getChildBuffer(*reg, tag) : std::nullopt;
+    if (!b) throw WaError("Invalid buffer", 400);
+    return *b;
+  };
+  const Bytes ref = required("link_code_pairing_ref");
+  const Bytes primaryIdentityPub = required("primary_identity_pub");
+  const Bytes wrapped = required("link_code_pairing_wrapped_primary_ephemeral_pub");
+  const auth::AuthCreds c = creds();
+  const auth::CompanionFinish finish = auth::companionFinish(c, primaryIdentityPub, wrapped);
+  updateCreds([&](auth::AuthCreds& cr) { cr.advSecretKey = finish.advSecretKey; });
+  query(node("iq", {{"to", S_WHATSAPP_NET}, {"type", "set"}, {"id", generateMessageTag()}, {"xmlns", "md"}},
+             std::vector<BinaryNode>{node(
+                 "link_code_companion_reg", {{"jid", c.me ? c.me->id : ""}, {"stage", "companion_finish"}},
+                 std::vector<BinaryNode>{node("link_code_pairing_wrapped_key_bundle", {}, finish.wrappedKeyBundle),
+                                         node("companion_identity_public", {}, c.signedIdentityKey.pub),
+                                         node("link_code_pairing_ref", {}, ref)})}));
+  updateCreds([](auth::AuthCreds& cr) { cr.registered = true; });
 }
 
 void MessagesRecvSocket::handleGroupNotification(const BinaryNode& fullNode, const BinaryNode& child, WAMessage& msg) {
