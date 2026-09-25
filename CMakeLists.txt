@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(baileys_cpp LANGUAGES C CXX)
+project(baileys-cpp VERSION 0.1.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)  # for editor/clangd IntelliSense
@@ -11,6 +11,14 @@ else()
   set(_baileys_top OFF)
 endif()
 option(BAILEYS_BUILD_TESTS "Build the unit/integration tests" ${_baileys_top})
+option(BAILEYS_BUILD_EXAMPLES "Build the example programs (examples/)" ${_baileys_top})
+option(BAILEYS_WITH_OPUS "Decode Ogg/Opus voice notes for their waveform (third_party/opus)" ON)
+option(BAILEYS_SHARED "Build libbaileys-cpp as a shared library" OFF)
+option(BAILEYS_INSTALL "Generate install rules for the library and its headers" ${_baileys_top})
+if(BAILEYS_SHARED)
+  # the bundled third-party archives end up inside the shared library
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
 
 find_package(Protobuf REQUIRED)
 find_package(ZLIB REQUIRED)  # WABinary: compressed stanzas
@@ -18,64 +26,102 @@ find_package(ZLIB REQUIRED)  # WABinary: compressed stanzas
 # (e.g. Ubuntu 24.04's 3.21) has no abseil dependency.
 find_package(absl QUIET)
 
-# mbedtls, IXWebSocket, yyjson, monocypher, qrcodegen, googletest (submodules)
+# mbedtls, IXWebSocket, yyjson, monocypher, stb, opus, qrcodegen (examples),
+# googletest (tests): submodules
 add_subdirectory(third_party)
 
-add_library(wa_common src/common.cpp src/json.cpp src/crypto/cipher.cpp src/crypto/curve.cpp)
-target_include_directories(wa_common PUBLIC src)
-target_link_libraries(wa_common PUBLIC mbedcrypto monocypher yyjson)
-
-# WABinary data layer: BinaryNode, token dictionaries, JID helpers
-add_library(wa_binary src/binary/constants.cpp src/binary/jid.cpp
-  src/binary/encode.cpp src/binary/decode.cpp)
-target_include_directories(wa_binary PUBLIC src)
-target_link_libraries(wa_binary PUBLIC wa_common ZLIB::ZLIB)
+# ------------------------------------------------------------------ library
+# One library, libbaileys-cpp (static by default; -DBAILEYS_SHARED=ON for a
+# shared one). Consumers: add_subdirectory() + link baileys::baileys-cpp, or
+# install it (headers go to include/baileys-cpp/).
 
 # WhatsApp protobuf schema -> generated at build time (not committed)
-add_library(wa_proto STATIC)
+add_library(wa_proto OBJECT)
 protobuf_generate(TARGET wa_proto PROTOS proto/WAProto.proto
   IMPORT_DIRS proto LANGUAGE cpp)
 target_link_libraries(wa_proto PUBLIC protobuf::libprotobuf)
-if(absl_FOUND)
-  target_link_libraries(wa_proto PUBLIC absl::log_internal_check_op)
-endif()
 # protobuf's own protobuf_generate strips IMPORT_DIRS (-> build/WAProto.pb.h);
 # CMake's FindProtobuf version keeps the source subdir (-> build/proto/...).
-target_include_directories(wa_proto PUBLIC ${CMAKE_CURRENT_BINARY_DIR}
-  ${CMAKE_CURRENT_BINARY_DIR}/proto)
+target_include_directories(wa_proto PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/proto>)
 
-# Noise XX handshake + encrypted transport framing
-add_library(wa_noise src/noise/noise_handler.cpp)
-target_include_directories(wa_noise PUBLIC src)
-target_link_libraries(wa_noise PUBLIC wa_common wa_proto)
-
-# Auth credentials: init + JSON persistence
-add_library(wa_auth src/auth/creds_init.cpp src/auth/creds_store.cpp)
-target_include_directories(wa_auth PUBLIC src)
-target_link_libraries(wa_auth PUBLIC wa_common)
-
-# Signal protocol (C++ port of libsignal-node + Baileys' sender-key group cipher)
-add_library(wa_signal
+set(BAILEYS_SOURCES
+  # common: bytes/base64, JSON, logging, crypto primitives
+  src/common.cpp src/json.cpp src/logger.cpp src/crypto/cipher.cpp src/crypto/curve.cpp
+  # WABinary: nodes, token dictionaries, JIDs
+  src/binary/constants.cpp src/binary/jid.cpp src/binary/encode.cpp src/binary/decode.cpp
+  src/binary/node_utils.cpp
+  # Noise XX handshake + transport framing
+  src/noise/noise_handler.cpp
+  # auth: creds, key store + auth folder, pre-keys, registration/login/pairing
+  src/auth/creds_init.cpp src/auth/creds_store.cpp src/auth/keys.cpp src/auth/auth_state.cpp
+  src/auth/prekeys.cpp src/auth/validate_connection.cpp
+  # Signal protocol (libsignal-node port + Baileys' sender-key group cipher)
   src/signal/signal_crypto.cpp src/signal/protocol_address.cpp src/signal/keyhelper.cpp
   src/signal/session_record.cpp src/signal/session_builder.cpp src/signal/session_cipher.cpp
-  src/signal/group/sender_key_state.cpp src/signal/group/group_cipher.cpp)
-target_include_directories(wa_signal PUBLIC src)
-target_link_libraries(wa_signal PUBLIC wa_common wa_proto)
+  src/signal/group/sender_key_state.cpp src/signal/group/group_cipher.cpp
+  src/signal/lid_mapping.cpp src/signal/repository.cpp
+  # Baileys Utils/*: message pipeline, media, app state, history, event buffer, ...
+  src/types/types.cpp src/utils/generics.cpp src/utils/proto_json.cpp
+  src/utils/decode_wa_message.cpp src/utils/process_message.cpp src/utils/message_retry_manager.cpp
+  src/utils/group_metadata.cpp src/utils/tc_token.cpp src/utils/messages.cpp src/utils/reporting.cpp
+  src/utils/media.cpp src/utils/http.cpp src/utils/chat_utils.cpp src/utils/history.cpp
+  src/utils/business.cpp src/utils/image.cpp src/utils/audio.cpp src/utils/link_preview.cpp
+  src/utils/event_buffer.cpp
+  src/wam/encode.cpp src/wam/constants.cpp
+  # the socket layers (makeWASocket)
+  src/socket/ws_client.cpp src/socket/socket.cpp src/socket/version.cpp src/socket/usync.cpp
+  src/socket/chats.cpp src/socket/groups.cpp src/socket/newsletter.cpp src/socket/mex.cpp
+  src/socket/messages_send.cpp src/socket/messages_recv.cpp src/socket/business.cpp
+  src/socket/communities.cpp)
 
-# Auth registration/login/QR/pairing
-add_library(wa_validate src/auth/validate_connection.cpp)
-target_include_directories(wa_validate PUBLIC src)
-target_link_libraries(wa_validate PUBLIC wa_auth wa_binary wa_proto qrcodegen)
+if(BAILEYS_SHARED)
+  add_library(baileys-cpp SHARED ${BAILEYS_SOURCES} $<TARGET_OBJECTS:wa_proto>)
+else()
+  add_library(baileys-cpp STATIC ${BAILEYS_SOURCES} $<TARGET_OBJECTS:wa_proto>)
+endif()
+add_library(baileys::baileys-cpp ALIAS baileys-cpp)
+set_target_properties(baileys-cpp PROPERTIES OUTPUT_NAME baileys-cpp)
+target_include_directories(baileys-cpp PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/proto>
+  $<INSTALL_INTERFACE:include/baileys-cpp>)
+target_link_libraries(baileys-cpp
+  PUBLIC protobuf::libprotobuf yyjson
+  PRIVATE mbedcrypto monocypher ixwebsocket ZLIB::ZLIB stb)
+if(absl_FOUND)
+  # A shared libprotobuf does not re-export its abseil dependencies, so link
+  # the ones our code (generated code, util/json_util's absl::Status) uses.
+  foreach(lib log_internal_check_op log_internal_message status statusor strings)
+    if(TARGET absl::${lib})
+      target_link_libraries(baileys-cpp PUBLIC absl::${lib})
+    endif()
+  endforeach()
+endif()
+if(BAILEYS_WITH_OPUS)
+  target_link_libraries(baileys-cpp PRIVATE opus)
+  target_compile_definitions(baileys-cpp PRIVATE BAILEYS_HAS_OPUS=1)
+endif()
 
-# Binary WebSocket client + WASocket orchestration
-add_library(wa_socket src/socket/ws_client.cpp src/socket/socket.cpp src/socket/version.cpp)
-target_include_directories(wa_socket PUBLIC src)
-target_link_libraries(wa_socket PUBLIC wa_common wa_binary wa_noise wa_validate
-  ixwebsocket qrcodegen)
+if(BAILEYS_INSTALL)
+  include(GNUInstallDirs)
+  install(TARGETS baileys-cpp
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  install(DIRECTORY src/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/baileys-cpp FILES_MATCHING PATTERN "*.h")
+  install(FILES ${CMAKE_CURRENT_BINARY_DIR}/WAProto.pb.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/baileys-cpp
+    OPTIONAL)
+  install(FILES ${CMAKE_CURRENT_BINARY_DIR}/proto/WAProto.pb.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/baileys-cpp
+    OPTIONAL)
+  install(FILES third_party/yyjson/src/yyjson.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/baileys-cpp)
+endif()
 
-# Example app: QR pairing + relogin
-add_executable(baileys_cpp src/main.cpp)
-target_link_libraries(baileys_cpp PRIVATE wa_socket qrcodegen)
+# ------------------------------------------------------------------ examples
+if(BAILEYS_BUILD_EXAMPLES)
+  add_subdirectory(examples)
+endif()
 
 if(BAILEYS_BUILD_TESTS)
   enable_testing()

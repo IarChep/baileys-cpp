@@ -78,4 +78,47 @@ out.group = {
   messages: gmsgs, senderRecordBefore, next: { plaintext: b64(nextPt), ciphertext: b64(nextCt) },
   senderRecordAfter: aliceStore.senderKeys.get(senderName.toString()),
 }
+// --- auth folder exactly as useMultiFileAuthState writes it
+{
+  const baileys = await import('baileys')
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'baileys-auth-'))
+  const { state, saveCreds } = await baileys.useMultiFileAuthState(dir)
+  const c = state.creds
+  c.me = { id: '15551234567:12@s.whatsapp.net', lid: '123456789:12@lid', name: 'Tester' }
+  c.account = baileys.proto.ADVSignedDeviceIdentity.decode(baileys.proto.ADVSignedDeviceIdentity.encode({
+    details: crypto.randomBytes(40), accountSignatureKey: crypto.randomBytes(32),
+    accountSignature: crypto.randomBytes(64), deviceSignature: crypto.randomBytes(64) }).finish())
+  c.signalIdentities = [{ identifier: { name: '123456789:12@lid', deviceId: 0 },
+    identifierKey: Buffer.concat([Buffer.from([5]), crypto.randomBytes(32)]) }]
+  c.platform = 'android'; c.registered = true; c.routingInfo = Buffer.from('routing-info')
+  c.myAppStateKeyId = 'AAAAAPlT'; c.lastAccountSyncTimestamp = 1700000000
+  c.nextPreKeyId = 813; c.firstUnuploadedPreKeyId = 813
+  await saveCreds()
+  await state.keys.set({
+    'pre-key': { 1: baileys.Curve.generateKeyPair(), 812: baileys.Curve.generateKeyPair() },
+    'lid-mapping': { '15551234567': '123456789', '123456789_reverse': '15551234567' },
+    'device-list': { '15551234567': ['0', '12'] },
+    'identity-key': { '123456789_1.12': Buffer.concat([Buffer.from([5]), crypto.randomBytes(32)]) },
+    session: { 'bob.1': JSON.parse(bobRecordSnapshot) },
+  })
+  out.authFolder = Object.fromEntries(fs.readdirSync(dir).sort().map(f => [f, fs.readFileSync(path.join(dir, f), 'utf8')]))
+  fs.rmSync(dir, { recursive: true })
+}
+// --- Signal addresses / sender-key names exactly as Baileys' repository builds them
+{
+  const baileys = await import('baileys')
+  const { makeLibSignalRepository } = await import('baileys/lib/Signal/libsignal.js')
+  const noop = () => {}
+  const logger = { child() { return this }, trace: noop, debug: noop, info: noop, warn: noop, error: noop, level: 'silent' }
+  const repo = makeLibSignalRepository({ creds: baileys.initAuthCreds(), keys: { get: async () => ({}), set: async () => {} } }, logger)
+  const jids = ['15551234567@s.whatsapp.net', '15551234567:12@s.whatsapp.net', '123456789@lid', '123456789:7@lid',
+    '555:99@hosted', '777:99@hosted.lid', '15551234567:0@s.whatsapp.net', '42@c.us']
+  out.signalAddresses = jids.map(jid => ({ jid, address: repo.jidToSignalProtocolAddress(jid) }))
+  const { SenderKeyName } = Group
+  out.senderKeyNames = ['123456789:7@lid', '15551234567:12@s.whatsapp.net'].map(user => {
+    const [id, dev] = repo.jidToSignalProtocolAddress(user).split('.')
+    return { group: '120363000@g.us', user, name: new SenderKeyName('120363000@g.us', { id, deviceId: +dev, toString() { return `${id}.${dev}` } }).toString() }
+  })
+}
 process.stdout.write(JSON.stringify(out, null, 1) + '\n')

@@ -23,3 +23,21 @@ TEST(Validate, LoginNodeHasUsername) {
   proto::ClientPayload p = generateLoginNode("12345@s.whatsapp.net", Config{});
   EXPECT_EQ(p.username(), 12345u);
 }
+
+TEST(ValidateConnection, AndroidBrowserAndPushName) {
+  wa::auth::Config cfg;
+  cfg.browser = wa::auth::Browsers::android("Chrome");  // ["Chrome", "Android"]
+  cfg.pushName = "Bot";
+  const auto p = wa::auth::generateLoginNode("15551234567:3@s.whatsapp.net", cfg);
+  EXPECT_EQ(p.useragent().platform(), proto::ClientPayload_UserAgent_Platform_ANDROID);
+  EXPECT_FALSE(p.has_webinfo());
+  EXPECT_EQ(p.pushname(), "Bot");
+  cfg.browser = wa::auth::Browsers::macOS("Desktop");
+  cfg.syncFullHistory = true;
+  const auto d = wa::auth::generateLoginNode("15551234567:3@s.whatsapp.net", cfg);
+  EXPECT_EQ(d.useragent().platform(), proto::ClientPayload_UserAgent_Platform_WEB);
+  EXPECT_EQ(d.webinfo().websubplatform(), proto::ClientPayload_WebInfo_WebSubPlatform_DARWIN);
+  EXPECT_EQ(wa::auth::getPlatformId("chrome"), "1");
+  EXPECT_EQ(wa::auth::getPlatformId("Firefox"), "2");
+  EXPECT_EQ(wa::auth::getPlatformId("nope"), "1");
+}

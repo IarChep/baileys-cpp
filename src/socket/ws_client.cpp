@@ -1,5 +1,7 @@
 #include "socket/ws_client.h"
 
+#include "utils/http.h"
+
 #include <ixwebsocket/IXWebSocket.h>
 
 #include <filesystem>
@@ -7,21 +9,7 @@
 
 namespace wa::socket {
 
-std::string resolveTlsCaFile(const std::string& configured) {
-  if (!configured.empty()) return configured;
-  static const char* kBundles[] = {
-      "/etc/ssl/certs/ca-certificates.crt",                 // Debian/Ubuntu/Alpine/Arch
-      "/etc/pki/tls/certs/ca-bundle.crt",                   // Fedora/RHEL
-      "/etc/ssl/ca-bundle.pem",                             // openSUSE
-      "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",  // CentOS/RHEL 7+
-      "/etc/ssl/cert.pem",                                  // macOS/BSD/Alpine
-  };
-  for (const char* path : kBundles) {
-    if (std::filesystem::exists(path)) return path;
-  }
-  throw std::runtime_error(
-      "no TLS CA bundle found: set Config::tlsCaFile to a PEM file or PEM text");
-}
+std::string resolveTlsCaFile(const std::string& configured) { return utils::resolveTlsCaFile(configured); }
 
 WsClient::WsClient(std::string url, std::string caFile)
     : ws_(std::make_unique<ix::WebSocket>()) {

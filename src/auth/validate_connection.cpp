@@ -1,5 +1,6 @@
 #include "auth/validate_connection.h"
 
+#include <cctype>
 #include <stdexcept>
 
 #include "binary/jid.h"
@@ -35,13 +36,20 @@ Bytes concat(std::initializer_list<Bytes> parts) {
   return out;
 }
 
+bool isAndroidBrowser(const Config& cfg) {  // browser[1].toLocaleLowerCase().includes('android')
+  std::string b = cfg.browser[1];
+  for (char& c : b) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return b.find("android") != std::string::npos;
+}
+
 // validate-connection.ts:16 getUserAgent — the config subset the pairing path needs.
 void fillUserAgent(proto::ClientPayload_UserAgent* ua, const Config& cfg) {
   auto* v = ua->mutable_appversion();
   v->set_primary(cfg.version[0]);
   v->set_secondary(cfg.version[1]);
   v->set_tertiary(cfg.version[2]);
-  ua->set_platform(proto::ClientPayload_UserAgent_Platform_WEB);
+  ua->set_platform(isAndroidBrowser(cfg) ? proto::ClientPayload_UserAgent_Platform_ANDROID
+                                         : proto::ClientPayload_UserAgent_Platform_WEB);
   ua->set_releasechannel(proto::ClientPayload_UserAgent_ReleaseChannel_RELEASE);
   ua->set_osversion("0.1");
   ua->set_device("Desktop");
@@ -58,13 +66,16 @@ proto::ClientPayload baseClientPayload(const Config& cfg) {
   p.set_connecttype(proto::ClientPayload_ConnectType_WIFI_UNKNOWN);
   p.set_connectreason(proto::ClientPayload_ConnectReason_USER_ACTIVATED);
   fillUserAgent(p.mutable_useragent(), cfg);
-  // validate-connection.ts getWebInfo (PLATFORM_MAP).
-  auto sub = proto::ClientPayload_WebInfo_WebSubPlatform_WEB_BROWSER;
-  if (cfg.syncFullHistory && cfg.browser[1] == "Desktop") {
-    if (cfg.browser[0] == "Mac OS") sub = proto::ClientPayload_WebInfo_WebSubPlatform_DARWIN;
-    if (cfg.browser[0] == "Windows") sub = proto::ClientPayload_WebInfo_WebSubPlatform_WIN_HYBRID;
+  // validate-connection.ts getWebInfo (PLATFORM_MAP); none for Android.
+  if (!isAndroidBrowser(cfg)) {
+    auto sub = proto::ClientPayload_WebInfo_WebSubPlatform_WEB_BROWSER;
+    if (cfg.syncFullHistory && cfg.browser[1] == "Desktop") {
+      if (cfg.browser[0] == "Mac OS") sub = proto::ClientPayload_WebInfo_WebSubPlatform_DARWIN;
+      if (cfg.browser[0] == "Windows") sub = proto::ClientPayload_WebInfo_WebSubPlatform_WIN_HYBRID;
+    }
+    p.mutable_webinfo()->set_websubplatform(sub);
   }
-  p.mutable_webinfo()->set_websubplatform(sub);
+  if (cfg.pushName && !cfg.pushName->empty()) p.set_pushname(*cfg.pushName);
   return p;
 }
 
@@ -138,6 +149,14 @@ proto::ClientPayload generateRegistrationNode(const AuthCreds& creds, const Conf
 }
 
 // companion-reg-client-utils.ts — CompanionWebClientType mapping.
+std::string getPlatformId(const std::string& browser) {
+  std::string up = browser;
+  for (char& c : up) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+  proto::DeviceProps_PlatformType t;
+  if (proto::DeviceProps_PlatformType_Parse(up, &t) && t != 0) return std::to_string(static_cast<int>(t));
+  return "1";  // chrome
+}
+
 std::string getCompanionPlatformId(const std::array<std::string, 2>& browser) {
   const std::string& os = browser[0];
   const std::string& name = browser[1];
@@ -154,6 +173,73 @@ std::string getCompanionPlatformId(const std::array<std::string, 2>& browser) {
   return std::to_string(type);
 }
 
+std::string bytesToCrockford(const Bytes& data) {
+  static constexpr char kChars[] = "123456789ABCDEFGHJKLMNPQRSTVWXYZ";
+  uint32_t value = 0;  // JS numbers under << / >>>: only the low bits matter
+  int bitCount = 0;
+  std::string out;
+  for (uint8_t b : data) {
+    value = (value << 8) | b;
+    bitCount += 8;
+    while (bitCount >= 5) {
+      out += kChars[(value >> (bitCount - 5)) & 31];
+      bitCount -= 5;
+    }
+  }
+  if (bitCount > 0) out += kChars[(value << (5 - bitCount)) & 31];
+  return out;
+}
+
+Bytes derivePairingCodeKey(const std::string& pairingCode, const Bytes& salt) {
+  return crypto::pbkdf2Sha256(Bytes(pairingCode.begin(), pairingCode.end()), salt, 2u << 16, 32);
+}
+
+Bytes wrapCompanionEphemeralPub(const std::string& pairingCode, const Bytes& ephemeralPub) {
+  const Bytes salt = crypto::randomBytes(32);
+  const Bytes iv = crypto::randomBytes(16);
+  const Bytes ciphered = crypto::aesCtr(ephemeralPub, derivePairingCodeKey(pairingCode, salt), iv);
+  Bytes out = salt;
+  out.insert(out.end(), iv.begin(), iv.end());
+  out.insert(out.end(), ciphered.begin(), ciphered.end());
+  return out;
+}
+
+Bytes unwrapPrimaryEphemeralPub(const std::string& pairingCode, const Bytes& wrapped) {
+  if (wrapped.size() < 80) throw std::runtime_error("wrapped primary ephemeral key too short");
+  const Bytes salt(wrapped.begin(), wrapped.begin() + 32);
+  const Bytes iv(wrapped.begin() + 32, wrapped.begin() + 48);
+  const Bytes payload(wrapped.begin() + 48, wrapped.begin() + 80);
+  return crypto::aesCtr(payload, derivePairingCodeKey(pairingCode, salt), iv);
+}
+
+CompanionFinish companionFinish(const AuthCreds& creds, const Bytes& primaryIdentityPub,
+                                const Bytes& wrappedPrimaryEphemeralPub) {
+  if (!creds.pairingCode) throw std::runtime_error("no pairing code requested");
+  const Bytes codePairingPublicKey = unwrapPrimaryEphemeralPub(*creds.pairingCode, wrappedPrimaryEphemeralPub);
+  const Bytes companionSharedKey = crypto::sharedKey(creds.pairingEphemeralKeyPair.priv, codePairingPublicKey);
+  const Bytes random = crypto::randomBytes(32);
+  const Bytes linkCodeSalt = crypto::randomBytes(32);
+  const std::string info = "link_code_pairing_key_bundle_encryption_key";
+  const Bytes expanded = crypto::hkdf(companionSharedKey, 32, linkCodeSalt, Bytes(info.begin(), info.end()));
+  Bytes payload = creds.signedIdentityKey.pub;
+  payload.insert(payload.end(), primaryIdentityPub.begin(), primaryIdentityPub.end());
+  payload.insert(payload.end(), random.begin(), random.end());
+  const Bytes iv = crypto::randomBytes(12);
+  const Bytes encrypted = crypto::aesGcmEncrypt(payload, expanded, iv, {});
+
+  CompanionFinish f;
+  f.wrappedKeyBundle = linkCodeSalt;
+  f.wrappedKeyBundle.insert(f.wrappedKeyBundle.end(), iv.begin(), iv.end());
+  f.wrappedKeyBundle.insert(f.wrappedKeyBundle.end(), encrypted.begin(), encrypted.end());
+  const Bytes identitySharedKey = crypto::sharedKey(creds.signedIdentityKey.priv, primaryIdentityPub);
+  Bytes identityPayload = companionSharedKey;
+  identityPayload.insert(identityPayload.end(), identitySharedKey.begin(), identitySharedKey.end());
+  identityPayload.insert(identityPayload.end(), random.begin(), random.end());
+  const std::string advInfo = "adv_secret";
+  f.advSecretKey = base64Encode(crypto::hkdf(identityPayload, 32, {}, Bytes(advInfo.begin(), advInfo.end())));
+  return f;
+}
+
 std::string buildPairingQRData(const std::string& ref, const std::string& noiseKeyB64,
                                const std::string& identityKeyB64, const std::string& advB64,
                                const std::string& platformId) {
@@ -163,8 +249,7 @@ std::string buildPairingQRData(const std::string& ref, const std::string& noiseK
 
 // validate-connection.ts:256 — re-encode ADVSignedDeviceIdentity WITHOUT the
 // accountSignatureKey field (unless includeSignatureKey && non-empty).
-static Bytes encodeSignedDeviceIdentity(proto::ADVSignedDeviceIdentity account,
-                                        bool includeSignatureKey) {
+Bytes encodeSignedDeviceIdentity(proto::ADVSignedDeviceIdentity account, bool includeSignatureKey) {
   if (!includeSignatureKey || account.accountsignaturekey().empty()) {
     account.clear_accountsignaturekey();
   }
@@ -244,7 +329,8 @@ PairingResult configureSuccessfulPairing(const BinaryNode& stanza, const AuthCre
 
   // signal.ts createSignalIdentity — identifierKey = signalPubKey(accountSignatureKey).
   SignalIdentity identity;
-  identity.identifier = attr(deviceNode, "lid").value_or("");
+  identity.name = attr(deviceNode, "lid").value_or("");
+  identity.deviceId = 0;
   identity.identifierKey = crypto::signalPubKey(accountSignatureKey);
 
   Bytes accountEnc = encodeSignedDeviceIdentity(account, /*includeSignatureKey=*/false);

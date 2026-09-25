@@ -1,9 +1,18 @@
 #pragma once
 #include <array>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 
+#include "WAProto.pb.h"
 #include "common.h"
+#include "types/contact.h"
+#include "types/message.h"
+
+namespace wa::utils {
+class MediaCache;
+}
 
 namespace wa::auth {
 
@@ -12,10 +21,40 @@ namespace wa::auth {
 // startup from web.whatsapp.com/sw.js via fetchLatestWaWebVersion().
 constexpr std::array<int, 3> kDefaultWaVersion{2, 3000, 1043857760};
 
-// Ported from Baileys SocketConfig (the subset M1 reads).
+// browser-utils.ts Browsers: [os, browser] presets (Baileys adds an OS
+// version that nothing reads).
+namespace Browsers {
+inline std::array<std::string, 2> ubuntu(const std::string& browser) { return {"Ubuntu", browser}; }
+inline std::array<std::string, 2> macOS(const std::string& browser) { return {"Mac OS", browser}; }
+inline std::array<std::string, 2> baileys(const std::string& browser) { return {"Baileys", browser}; }
+inline std::array<std::string, 2> windows(const std::string& browser) { return {"Windows", browser}; }
+inline std::array<std::string, 2> android(const std::string& browser) { return {browser, "Android"}; }
+// The OS this was built for.
+inline std::array<std::string, 2> appropriate(const std::string& browser) {
+#if defined(__APPLE__)
+  return {"Mac OS", browser};
+#elif defined(_WIN32)
+  return {"Windows", browser};
+#elif defined(__ANDROID__)
+  return {"Android", browser};
+#elif defined(__FreeBSD__)
+  return {"FreeBSD", browser};
+#elif defined(__OpenBSD__)
+  return {"OpenBSD", browser};
+#else
+  return {"Ubuntu", browser};
+#endif
+}
+}  // namespace Browsers
+
+// Ported from Baileys SocketConfig.
 struct Config {
   std::array<int, 3> version = kDefaultWaVersion;
-  std::array<std::string, 2> browser{"Ubuntu", "Chrome"};  // [os, browser]
+  // [os, browser]; see Browsers below. An "Android" browser logs in as the
+  // Android client (experimental in Baileys).
+  std::array<std::string, 2> browser{"Ubuntu", "Chrome"};
+  // Initial push name in the registration payload (Baileys: for mock servers).
+  std::optional<std::string> pushName;
   bool syncFullHistory = false;
   std::string countryCode = "US";
 
@@ -26,11 +65,58 @@ struct Config {
   std::string tlsCaFile;
   int connectTimeoutMs = 20'000;     // Noise handshake must finish within this
   int keepAliveIntervalMs = 30'000;  // ping cadence + dead-connection detection
+  int defaultQueryTimeoutMs = 60'000;  // query() timeout
   int qrTimeoutMs = 0;               // 0 = Baileys default: 60s first QR, 20s after
+
+  // SocketConfig.transactionOpts: key-store commit retries.
+  struct TransactionOpts {
+    int maxCommitRetries = 10;
+    int delayBetweenTriesMs = 3000;
+  } transactionOpts;
 
   // Pinned root key of the Noise certificate chain. Unset = WA_CERT_DETAILS.PUBLIC_KEY.
   // Only the offline fake-server test overrides this.
   std::optional<Bytes> noiseCertRootKey;
+
+  // ---- messages (SocketConfig) ----
+  bool markOnlineOnConnect = true;  // send "available" presence on open
+  bool fireInitQueries = true;      // props / blocklist / privacy on open
+  bool emitOwnEvents = true;
+  int retryRequestDelayMs = 250;    // pause between retry receipts
+  int maxMsgRetryCount = 5;
+  bool enableAutoSessionRecreation = true;
+  bool enableRecentMessageCache = true;  // MessageRetryManager (resend on retry)
+  // Stanzas from these JIDs are acked and dropped.
+  std::function<bool(const std::string& jid)> shouldIgnoreJid;
+  // Looks up a message you sent/stored (resends on retry, poll/event decryption).
+  std::function<std::optional<proto::Message>(const WAMessageKey& key)> getMessage;
+  // Transforms a message just before it is encrypted (recipient JIDs given).
+  std::function<proto::Message(const proto::Message& msg, const std::vector<std::string>& jids)>
+      patchMessageBeforeSending;
+  // ---- chats / history (SocketConfig) ----
+  // Whether to download + process a history sync chunk (default: all but FULL).
+  std::function<bool(const proto::Message_HistorySyncNotification&)> shouldSyncHistoryMessage;
+  struct AppStateMacVerification {
+    bool patch = false;
+    bool snapshot = false;
+  } appStateMacVerification;
+
+  // ---- media ----
+  std::vector<std::string> customUploadHosts;  // tried before media_conn's hosts
+  int mediaUploadTimeoutMs = 0;                // 0 = default (60s)
+  // Scheme of media URLs built from hosts/direct paths. Only the offline
+  // tests (plain-HTTP fake media server) change it.
+  std::string mediaUrlScheme = "https";
+  // Link previews for outgoing texts with a URL (getUrlInfo). Off by default:
+  // Baileys only builds them when the optional link-preview-js is installed.
+  // SocketConfig.mediaCache: set (e.g. utils::makeMemoryMediaCache()) to
+  // upload media sent from the same URL only once. Unset by default.
+  std::shared_ptr<utils::MediaCache> mediaCache;
+  bool linkPreviews = false;
+  bool generateHighQualityLinkPreview = false;  // also upload the full image
+  int linkPreviewImageThumbnailWidth = 192;
+  // Group metadata cache for sends (avoids a w:g2 query per group message).
+  std::function<std::optional<GroupMetadata>(const std::string& jid)> cachedGroupMetadata;
 };
 
 }  // namespace wa::auth

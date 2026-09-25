@@ -76,3 +76,45 @@ TEST(Cipher, AesGcmNistVector) {
     "8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662"
     "76fc6ece0f4e1768cddf8853bb2d551b");
 }
+
+// Streaming primitives (media files) must match the one-shot ones for any split.
+TEST(CipherStream, AesCbcAndShaMatchOneShot) {
+  const Bytes key = wa::crypto::randomBytes(32), iv = wa::crypto::randomBytes(16);
+  for (size_t len : {0u, 1u, 15u, 16u, 17u, 100u, 4096u, 5000u}) {
+    const Bytes plain = wa::crypto::randomBytes(len);
+    for (size_t step : {1u, 7u, 16u, 1000u}) {
+      wa::crypto::AesCbcStream enc(key, iv, true);
+      wa::crypto::Sha256Stream sha;
+      wa::crypto::Sha256Stream mac(&key);
+      Bytes ct;
+      for (size_t i = 0; i < plain.size(); i += step) {
+        const size_t n = std::min(step, plain.size() - i);
+        const Bytes part = enc.update(plain.data() + i, n);
+        ct.insert(ct.end(), part.begin(), part.end());
+        sha.update(plain.data() + i, n);
+        mac.update(plain.data() + i, n);
+      }
+      const Bytes tail = enc.finish();
+      ct.insert(ct.end(), tail.begin(), tail.end());
+      EXPECT_EQ(ct, wa::crypto::aesCbcEncrypt(plain, key, iv));
+      EXPECT_EQ(sha.digest(), wa::crypto::sha256(plain));
+      EXPECT_EQ(mac.digest(), wa::crypto::hmacSha256(key, plain));
+
+      wa::crypto::AesCbcStream dec(key, iv, false);
+      Bytes back;
+      for (size_t i = 0; i < ct.size(); i += step) {
+        const Bytes part = dec.update(ct.data() + i, std::min(step, ct.size() - i));
+        back.insert(back.end(), part.begin(), part.end());
+      }
+      const Bytes last = dec.finish();
+      back.insert(back.end(), last.begin(), last.end());
+      EXPECT_EQ(back, plain);
+    }
+  }
+  // corrupted padding is rejected on finish()
+  Bytes ct = wa::crypto::aesCbcEncrypt(Bytes(20, 1), key, iv);
+  ct.back() ^= 0xff;
+  wa::crypto::AesCbcStream dec(key, iv, false);
+  dec.update(ct.data(), ct.size());
+  EXPECT_THROW(dec.finish(), std::runtime_error);
+}

@@ -1,19 +1,70 @@
 # baileys-cpp
 
-A C++20 port of the connection and login layer of
-[Baileys](https://github.com/WhiskeySockets/Baileys), the TypeScript WhatsApp Web
-library.
+A C++20 port of [Baileys](https://github.com/WhiskeySockets/Baileys), the
+TypeScript WhatsApp Web library: the same socket API (`makeWASocket()`), the
+same events, and a Baileys-compatible auth folder.
 
-**Status: Milestone 1 is done.** The port connects, completes the Noise
-handshake, shows a QR code, pairs with the phone, saves the creds, and logs in
-again from disk. See
-[the M1 design spec](docs/superpowers/specs/2026-07-20-baileys-cpp-m1-qr-pairing-design.md).
+**Status: every milestone of
+[the roadmap](docs/superpowers/plans/2026-09-24-baileys-cpp-roadmap.md) is
+done.** It logs in with a QR code or a pairing code, sends and receives
+messages and media, syncs history and app state, and covers groups,
+communities, channels and WhatsApp Business. What is deliberately left out is
+listed [at the end of this file](#not-ported).
 
 **The Signal protocol is implemented in C++** (`src/signal/`). It ports
 libsignal-node, the implementation Baileys uses: X3DH sessions, the Double
-Ratchet and Baileys' sender-key group cipher. It is not wired into the socket
-yet. Messaging, the key store/repository layer and pre-key upload are left for
-the next milestone.
+Ratchet and Baileys' sender-key group cipher.
+
+**Messaging works (M2c, M2d).** Incoming 1:1, group, broadcast and
+newsletter messages are decrypted and emitted as `MessagesUpsert`, with
+delivery receipts, retry receipts for messages that fail to decrypt,
+receipts/acks, notifications (pre-key refill, identity changes, device lists,
+group changes, pictures, blocklist, privacy tokens, newsletters) and calls.
+`sendMessage` sends text (mentions, quotes, link previews you supply),
+reactions, deletes, edits, pins, polls, events, contacts, locations, forwards,
+view-once, disappearing-mode changes and more to contacts, groups and status,
+with device fan-out, sender keys, tc-tokens and resends on retry receipts.
+
+**Media works (M3).** Photos, videos, round videos, voice notes/audio,
+documents and stickers are encrypted (streaming AES-CBC + HMAC, byte-identical
+to Baileys), uploaded to the `media_conn` hosts and sent; incoming media is
+downloaded and decrypted (MAC checked, byte ranges supported), and expired
+media is re-requested from the phone automatically. Like Baileys, image
+thumbnails and sizes, audio durations and voice-note waveforms are computed
+when you do not pass them; video thumbnails need a video decoder, so pass
+`jpegThumbnail` for videos yourself.
+
+**Chats work (M4).** History sync (`MessagingHistorySet`, inline bootstrap
+payloads and downloaded blobs, LID mappings, tc-tokens), app-state sync
+(LTHash, snapshots, patches, MAC checks, collections parked until their key
+arrives) and chat modifications via `chatModify`/`appPatch`: archive, mute,
+pin, mark read, clear, delete, star, contacts, labels, quick replies, push
+name, link previews. Also presence (`sendPresenceUpdate`, `presenceSubscribe`,
+`PresenceUpdate`), privacy settings, profile picture/status/name, blocklist,
+business profiles, call links, AB props and dirty bits.
+
+**Groups and communities work (M5).** Create, leave, rename, describe,
+add/remove/promote/demote members, join requests, invite links and v4 invites,
+settings (announcement, locked, add mode, join approval, disappearing
+messages), `groupFetchAllParticipating` (also on `dirty` groups); communities
+with linked groups (`communityCreate`, `communityCreateGroup`,
+`communityLinkGroup`, `communityFetchLinkedGroups`, ...).
+
+**Channels work (M6).** `newsletterCreate`, metadata by jid or invite,
+follow/unfollow, mute, name/description/picture updates, reactions, fetching
+messages, live updates, admins, owner change and delete, over WhatsApp's
+GraphQL (`executeWMexQuery`, `w:mex`), which also backs
+`fetchAccountReachoutTimelock` and `fetchNewChatMessageCap`.
+
+**Business, pairing codes and the rest (M7).** Catalog, collections, orders,
+product create/update/delete, business profile and cover photo; pairing-code
+login (`requestPairingCode`); link previews (`getUrlInfo`, off by default like
+Baileys without link-preview-js); image thumbnails, profile pictures, audio
+durations and voice-note waveforms; Baileys' event buffer (`ev.buffer()` /
+`ev.flush()`, `eventBuffer().process()`); WAM analytics (`encodeWAM`,
+`sendWAMBuffer`); `mediaCache`, `CacheableKeyStore`
+(makeCacheableSignalKeyStore), `Browsers`, a custom log sink, and the poll /
+event / receipt / reaction helpers of `Utils/messages.ts`.
 
 ## Dependencies
 
@@ -29,6 +80,8 @@ Third-party code lives in `third_party/` as **git submodules**, pinned in
 | `third_party/yyjson` ([ibireme/yyjson](https://github.com/ibireme/yyjson)) | 0.13.0 | `creds.json`, Signal session and sender-key records | MIT |
 | `third_party/monocypher` ([LoupVaillant/Monocypher](https://github.com/LoupVaillant/Monocypher)) | 4.0.3 | Curve25519 field/group arithmetic under our X25519 + XEdDSA | CC0 / BSD-2-Clause |
 | `third_party/qrcodegen` ([nayuki/QR-Code-generator](https://github.com/nayuki/QR-Code-generator)) | master `3c6d0b3` | terminal QR | MIT |
+| `third_party/stb` ([nothings/stb](https://github.com/nothings/stb)) | master `2c980bb` | image thumbnails, profile pictures (decode, resize, JPEG) | MIT / Public Domain |
+| `third_party/opus` ([xiph/opus](https://github.com/xiph/opus)) | v1.5.2 | voice-note waveforms (Ogg/Opus decoding); `-DBAILEYS_WITH_OPUS=OFF` drops it | BSD-3-Clause |
 | `third_party/googletest` ([google/googletest](https://github.com/google/googletest)) | v1.15.2 | tests only | BSD-3-Clause |
 
 Protobuf (WAProto) and zlib (compressed stanzas) come from the system.
@@ -49,8 +102,18 @@ cmake --build build
 ctest --test-dir build
 ```
 
-Tests build by default when baileys-cpp is the top-level project. Pass
-`-DBAILEYS_BUILD_TESTS=OFF` to skip them (googletest is then not needed). To
+The build produces one library, `libbaileys-cpp` (CMake target
+`baileys::baileys-cpp`), plus the programs in `examples/` and the tests.
+
+| Option | Default | Effect |
+|---|---|---|
+| `BAILEYS_BUILD_TESTS` | ON when top-level | unit + E2E tests (needs googletest) |
+| `BAILEYS_BUILD_EXAMPLES` | ON when top-level | the programs in `examples/` |
+| `BAILEYS_SHARED` | OFF | build `libbaileys-cpp.so` instead of a static archive |
+| `BAILEYS_WITH_OPUS` | ON | Opus decoding for exact voice-note duration/waveform |
+| `BAILEYS_INSTALL` | ON when top-level | `cmake --install` rules (library + headers) |
+
+Tests and examples build by default when baileys-cpp is the top-level project. To
 bump a dependency, check out the new tag inside its submodule, then commit the
 submodule pointer and update the version in `.gitmodules` and the table above.
 
@@ -61,27 +124,121 @@ text. When it is empty, the usual Linux bundle paths are probed (for example
 bundle. `"NONE"` turns TLS verification off. The Noise layer still pins
 WhatsApp's certificate chain either way.
 
-## Running
+## Examples
+
+The library has no executable of its own; `examples/` holds small programs
+built on it (`build/examples/<name>`). All of them share the same login flow
+(`examples/common/`): QR code in the terminal or `--pair PHONE` for a pairing
+code, `--auth DIR` for the auth folder (default `auth_info/`), `--verbose` for
+protocol logs, reconnect with backoff, Ctrl+C to quit.
+
+| Example | What it shows |
+|---|---|
+| `quickstart` | The smallest complete program, library only (no helpers): QR login, prints messages, answers `ping` with `pong` |
+| `demo` | Prints messages, calls, history sync, chat and presence events; `--echo`, `--download`, `--groups` |
+| `echo_bot` | Marks each message read and replies with a copy of it (any type) |
+| `command_bot` | `!ping !react !poll !location !contact !typing !edit !delete !mention !time !group`; tallies poll votes |
+| `send_message` | One-shot sender: `text image video voice audio document sticker location poll link`, exits after the server ack |
+| `media_downloader` | Streams every incoming photo/video/voice/document/sticker to `OUT/<chat>/<id>.<ext>` |
+| `group_manager` | `list info create add remove promote demote subject description invite revoke join announce open lock unlock requests leave` |
+| `history_dump` | History sync and later events as JSON Lines (`chats`, `contacts`, `messages`), via batched `ev.process` |
+| `presence_watch` | Is the number on WhatsApp, its about text, online / last seen / typing |
+| `channels` | Newsletters: `info follow unfollow messages react create` |
+| `chat_tools` | App-state chat changes: archive, pin, mute, read/unread, block, labels |
+| `business_catalog` | Business profile, catalog and collections; add a product to your own catalog |
+| `profile` | Your name, about, picture, privacy settings; another user's picture |
 
 ```bash
-WA_INTEGRATION=1 ./build/baileys_cpp [creds.json]
+./build/examples/demo                          # QR code; auth saved in auth_info/
+./build/examples/demo --pair 79001234567       # pairing code instead of the QR
+./build/examples/echo_bot --auth bot_auth
+./build/examples/send_message 79001234567 text "hello from C++"
+./build/examples/send_message 79001234567 image cat.jpg "a cat"
+./build/examples/group_manager create "C++ fans" 79001234567 79007654321
+./build/examples/history_dump dump/
 ```
 
-1. On startup the app fetches the current WA Web version from
-   `web.whatsapp.com/sw.js`. If that fails, it uses the bundled
+Each command-style example prints its usage with `--help`. Set
+`WA_LOG_LEVEL=debug` (or `trace`) for protocol-level logs.
+
+1. On startup the examples fetch the current WA Web version from
+   `web.whatsapp.com/sw.js`. If that fails, they use the bundled
    `kDefaultWaVersion`.
-2. With no `creds.json`, the app prints a QR code. Scan it in WhatsApp under
-   **Settings → Linked Devices**. After the scan the app prints
-   `pairing configured` and saves `creds.json` with permissions 0600.
-3. The server then restarts the stream (515). The app reconnects, logs in, and
-   prints `connection open`.
-4. On later runs the app logs in from `creds.json` without a QR code.
+2. With an empty auth folder, a QR code is printed. Scan it in WhatsApp
+   under **Settings → Linked Devices**. After the scan the log shows
+   `pairing configured`.
+3. The server then restarts the stream (515). The example reconnects, logs in,
+   uploads its pre-keys, and prints `connection open`.
+4. On later runs it logs in from the auth folder without a QR code.
+
+**The auth folder is Baileys' `useMultiFileAuthState` format.** It holds
+`creds.json` plus one file per key (`pre-key-1.json`, `session-….json`, …),
+and every file is written atomically with mode 0600. A folder created by
+Baileys works here, and one created here works in Baileys. Both directions are
+covered by the tests.
 
 Exit conditions:
 
-- `logged out` (401): delete `creds.json` and pair again.
+- `logged out` (401): delete the auth folder and pair again.
 - `405`: WhatsApp rejected the client version.
-- Any other disconnect: the app reconnects with backoff.
+- Any other disconnect: the examples reconnect with backoff.
+
+### Using the library
+
+From another CMake project, either vendor the repository:
+
+```cmake
+add_subdirectory(third_party/BaileysCPP)   # tests/examples are off when not top-level
+target_link_libraries(my_app PRIVATE baileys::baileys-cpp)
+```
+
+or build it shared and install it (`-DBAILEYS_SHARED=ON`, then
+`cmake --install build --prefix /opt/baileys`) and compile against
+`/opt/baileys/include/baileys-cpp` with `-lbaileys-cpp -lprotobuf`. The static
+archive needs the bundled mbedTLS/IXWebSocket/monocypher libraries next to it,
+so for static linking use `add_subdirectory`. `#include "baileys.h"` pulls in
+the whole public API.
+
+```cpp
+#include "baileys.h"
+
+wa::auth::MultiFileAuthState auth("auth_info");
+auto sock = wa::socket::makeWASocket(wa::auth::Config{}, auth.state());
+sock->ev.on<wa::socket::CredsUpdate>([&](auto&) { auth.saveCreds(); });
+sock->ev.on<wa::socket::ConnectionUpdate>([](const wa::socket::ConnectionUpdate& u) { /* qr, open, close */ });
+sock->ev.on<wa::MessagesUpsert>([](const wa::MessagesUpsert& u) { /* u.messages, u.type */ });
+sock->connect();
+// once open:
+wa::utils::AnyMessageContent msg;
+msg.text = "hello from C++";
+sock->sendMessage("15551234567@s.whatsapp.net", msg);
+// media: a file, bytes or a URL
+wa::utils::AnyMessageContent photo;
+photo.image = wa::utils::MediaMessageInput{.media = wa::utils::MediaInput::fromFile("cat.jpg"), .caption = "cat"};
+sock->sendMessage("15551234567@s.whatsapp.net", photo);
+// in a MessagesUpsert listener: bytes of a received photo/video/document
+// wa::Bytes data = sock->downloadMediaMessage(message);
+// groups, chats, channels, business: the Baileys calls, same names
+auto meta = sock->groupMetadata("120363000000000000@g.us");
+wa::utils::ChatModification archive;
+archive.archive = true;
+sock->chatModify(archive, "15551234567@s.whatsapp.net");
+sock->waitForClose();  // then create a new socket to reconnect (as with makeWASocket)
+```
+
+The socket is built in layers like Baileys' `makeWASocket`: `WASocket`
+(connection) → `ChatsSocket` → `GroupsSocket` → `NewsletterSocket` →
+`MessagesSendSocket` → `MessagesRecvSocket` → `BusinessSocket` →
+`CommunitiesSocket`. Options are `wa::auth::Config` (Baileys' SocketConfig:
+`browser` presets in `wa::auth::Browsers`, `markOnlineOnConnect`,
+`shouldSyncHistoryMessage`, `getMessage`, `linkPreviews`, `mediaCache`, ...).
+Events are the structs in `src/types/events.h` (`MessagesUpsert`,
+`MessagesUpdate`, `MessageReceiptUpdate`, `MessagesReaction`, `ContactsUpdate`,
+`ChatsUpdate`, `GroupsUpdate`, `GroupParticipantsUpdate`, `CallUpdate`, ...),
+one per Baileys event name.
+
+Listeners run on the socket's worker thread. They may call `sock.query(...)`
+and other blocking methods.
 
 ## Tests
 
@@ -92,8 +249,12 @@ Exit conditions:
 | `jid`, `binary` | WABinary codec: tokens, nibble/hex packing, AD_JID domains (lid/hosted), zlib-compressed frames |
 | `noise` | Framing, intro header, split-frame reassembly |
 | `creds` | `initAuthCreds` shape, save/load round-trip, 0600 permissions |
+| `repository` | Signal addresses and sender-key names match Baileys, USync query/result, LID mapping store (including the USync fallback), and the repository end to end: session from a server bundle, pkmsg/msg, sessions under the LID address, identity change (TOFU), group sender keys, PN→LID migration, retry-receipt bundles |
+| `auth_state` | Auth folder written by Baileys loads, `creds.json` round-trips to Baileys' exact JSON, M1 format still reads, file key store, transactions, pre-key upload stanza, and Baileys reads a folder written from C++ |
 | `validate` | QR string format, registration and login `ClientPayload` |
-| `e2e` | **Whole M1 flow against a local fake WA server** (see below) |
+| `messages` | Message pipeline against vectors produced by Baileys (`tests/interop/messages_vectors.json`): `decodeMessageNode`, ack stanzas, poll-vote / event-response decryption, `extractGroupMetadata`, `processMessage` events, `cleanMessage`, protobufjs JSON of stored protos; sending: `generateWAMessageContent` for every content type (byte-identical protos), quotes/ephemeral, forwards, message types, participant hash, reporting tokens; retry manager, caches, tc-tokens |
+| `media` | Media keys for every type, encryption byte-identical to Baileys' `encryptedStream`, streamed and ranged decryption, MAC/padding tampering, upload tokens, media re-upload request/notification vectors, media message building (documents, voice notes, round videos, newsletter uploads) |
+| `e2e` | **Whole login flow, message reception, sending and media against a local fake WA server** (see below) |
 | `signal` | Signal port against vectors from the JS reference (`tests/interop/vectors.json`) plus C++↔C++ sessions and groups |
 | `signal_interop` | **Live conversation with the JS reference stack** (skipped without Node) |
 
@@ -102,7 +263,20 @@ of `Noise_XX_25519_AESGCM_SHA256` with a test certificate chain. It sends
 `pair-device`, reads the QR string the way a phone would, and signs a
 `pair-success` (ADV identity HMAC and account signature). It then checks the
 client's device signature, sends `stream:error 515`, and serves the relogin up
-to `success`. It also checks that a bad HMAC is fatal and nothing gets saved,
+to `success`, then answers the post-login pre-key count, the 812-key upload,
+`passive/active` and `digest`. A C++ "peer" then encrypts messages to the
+uploaded pre-key bundle: the client decrypts a pkmsg and a group skmsg (with
+its sender-key distribution), sends delivery receipts, answers an
+undecryptable message with a retry receipt and a NACK, and handles a delivery
+receipt, a pre-key-low notification (uploads 5 more), a group subject change,
+a call offer and an error ack. For sending, the server answers USync (devices +
+LIDs), pre-key bundle fetches and group metadata; the peer decrypts a text,
+a delete, a poll, a group message (sender-key distribution + skmsg, then skmsg
+only), and the resend triggered by its retry receipt. For media, a local HTTP
+CDN takes uploads (auth + token checked) and serves downloads with byte
+ranges: an image and a document are sent, decrypted by the peer, downloaded,
+and after the CDN "expires" the image the socket asks the phone to re-upload
+it and downloads it from the new path. It also checks that a bad HMAC is fatal and nothing gets saved,
 that `failure 401` stops reconnecting, and that a wrong certificate root is
 rejected. Only the pinned root key differs from production: the test sets it
 through `Config::noiseCertRootKey`.
@@ -133,17 +307,41 @@ Setup and regeneration (Node 22):
 ```bash
 cd tests/interop && npm ci        # enables test_signal_interop
 node gen_vectors.mjs > vectors.json
+node gen_messages.mjs > messages_vectors.json
 ```
 
 ## Layout
 
 ```
 src/crypto/   mbedTLS primitives + X25519/XEdDSA (curve25519-js compatible)
-src/signal/   Signal protocol: sessions (X3DH, Double Ratchet), group sender keys
+src/signal/   Signal protocol: sessions (X3DH, Double Ratchet), group sender keys,
+              LID mapping store, JID-level repository (Signal/libsignal.ts)
 src/json.*    thin yyjson wrapper
 src/binary/   WABinary node codec, token dictionaries, JIDs
 src/noise/    Noise XX handshake + transport framing
-src/auth/     AuthCreds, creds.json persistence, registration/login/pairing
-src/socket/   IXWebSocket client, WASocket orchestration, WA version fetch
-src/main.cpp  Example app (terminal QR, reconnect loop)
+src/auth/     creds (Baileys creds.json), key store + auth folder, pre-keys, registration/login/pairing
+src/socket/   IXWebSocket client, WASocket (worker thread, query(), events, timers), USync,
+              WA version fetch, mex (GraphQL); socket layers: chats, groups,
+              newsletter, messages_send, messages_recv, business, communities
+src/types/    WAMessage/WAMessageKey, contacts, groups, calls, event structs
+src/utils/    message pipeline (Baileys Utils/*): decode/decrypt, processMessage,
+              retry manager, tc-tokens, group metadata, protobufjs-style JSON,
+              media crypto/upload/download, HTTP client, app-state sync (LTHash,
+              patches), history sync, event buffer, business, link previews,
+              image thumbnails, audio duration/waveform
+src/wam/      WAM analytics encoding (event table generated from Baileys)
+src/baileys.h umbrella header of the public API
+examples/     programs built on the library (see Examples); common/ holds the
+              shared login/reconnect loop
+tests/        unit tests, E2E tests against a fake server, Baileys interop vectors
 ```
+
+## Not ported
+
+- **Video thumbnails** (Baileys runs ffmpeg): pass `jpegThumbnail` for videos.
+- **Proxies** (`agent` / `fetchAgent`): IXWebSocket has no client proxy
+  support.
+- **Pluggable caches and Signal repository** (`msgRetryCounterCache`,
+  `userDevicesCache`, `makeSignalRepository`, ...): the port uses its own
+  in-memory caches; the key store (`SignalKeyStore`) is pluggable.
+- Node-specific options (`options` for fetch, `printQRInTerminal`, `mobile`).

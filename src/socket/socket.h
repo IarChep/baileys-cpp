@@ -1,7 +1,11 @@
 #pragma once
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <functional>
+#include <future>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -9,21 +13,40 @@
 #include <thread>
 
 #include "WAProto.pb.h"
-#include "auth/creds.h"
+#include "auth/auth_state.h"
 #include "binary/node.h"
 #include "config.h"
 #include "crypto/curve.h"
+#include "wa_error.h"
+#include "events.h"
+#include "utils/event_buffer.h"
 #include "noise/noise_handler.h"
+#include "signal/repository.h"
+#include "socket/usync.h"
 #include "socket/ws_client.h"
 
 namespace wa::socket {
 
-struct ConnectionUpdate {
+// ---- events (Types/Events.ts) ----
+
+struct ConnectionUpdate {  // 'connection.update'
   std::optional<std::string> connection;  // "connecting"|"open"|"close"
   std::optional<std::string> qr;
   std::optional<int> lastDisconnectReason;
   std::optional<std::string> error;  // human-readable reason on "close"
   bool isNewLogin = false;
+  std::optional<bool> receivedPendingNotifications;
+  std::optional<bool> isOnline;  // our presence (available/unavailable) was sent
+  struct ReachoutTimelock {
+    bool isActive = false;
+    std::optional<int64_t> timeEnforcementEndsMs;
+    std::string enforcementType;
+  };
+  std::optional<ReachoutTimelock> reachoutTimeLock;
+};
+
+struct CredsUpdate {  // 'creds.update': creds changed, persist them now
+  const auth::AuthCreds& creds;
 };
 
 // DisconnectReason ints, ported from Baileys/src/Types/index.ts.
@@ -40,93 +63,238 @@ enum DisconnectReason {
   kUnavailableService = 503,
 };
 
-// What the MAIN thread should do once a WASocket finishes. Callbacks NEVER tear
-// themselves down; they set this and the main loop acts on it.
+// Defaults/index.ts
+constexpr uint32_t MIN_PREKEY_COUNT = 5;
+constexpr uint32_t INITIAL_PREKEY_COUNT = 812;
+constexpr int UPLOAD_TIMEOUT_MS = 30'000;
+
+// What the MAIN thread should do once a WASocket finishes.
 enum class NextAction { None, Reconnect, Exit };
 
-// Reconnect unless the server says the session is dead (logged out / banned /
-// replaced by another client / client version rejected). Mirrors the Baileys
-// example's `shouldReconnect = statusCode !== loggedOut`, widened to the other
-// codes where retrying can never succeed.
 NextAction actionForDisconnect(int statusCode);
-
-// stream:error -> status code (generics.ts getErrorCodeFromStreamError).
 int statusCodeFromStreamError(const binary::BinaryNode& node);
 
-// Drives handshake -> QR -> pairing -> relogin over one WsClient.
+// The WhatsApp Web socket (Baileys makeWASocket). One instance = one
+// connection attempt; create a new one with the same AuthState to reconnect.
 //
-// THREADING: WsClient invokes onOpen/onBytes/onClose on IXWebSocket's internal
-// thread. Every callback body + the timer/qr thread ticks lock mtx_ before
-// touching noise_/handshakeDone_/creds_. Teardown/reconnect happens on the MAIN
-// thread via waitForClose(); a callback only records NextAction and signals cv_.
-// onConnectionUpdate/onCredsUpdate are invoked with mtx_ held and must not call
-// back into the socket.
+// THREADING
+//   - IXWebSocket's thread: Noise decrypt, node decode, and routing of replies
+//     to waiting query() calls. It never runs handlers or listeners.
+//   - worker thread: runs stanza handlers (onNode) and emits all events.
+//     Handlers and listeners may block on query().
+//   - any thread: sendNode()/query() and the public API.
 class WASocket {
  public:
-  WASocket(auth::AuthCreds creds, std::string credsPath, auth::Config cfg);
-  ~WASocket();
+  WASocket(auth::Config cfg, auth::AuthState& auth);
+  virtual ~WASocket();
+  WASocket(const WASocket&) = delete;
+  WASocket& operator=(const WASocket&) = delete;
 
   void connect();
-
-  // Blocks the main thread until the connection ends; returns what to do next.
-  // The updated creds (post-pairing) live in creds() for a reconnect.
+  // Blocks until the connection has ended and "close" was emitted.
   NextAction waitForClose();
+  std::optional<int> lastDisconnectReason() const;
 
-  const auth::AuthCreds& creds() const { return creds_; }
-  std::optional<int> lastDisconnectReason() const { return lastDisconnectReason_; }
+  EventEmitter ev;
+  // Baileys' event buffer behind `ev`: ev.buffer() / ev.flush(), and
+  // eventBuffer().process(handler) for consolidated batches.
+  EventBuffer& eventBuffer() { return *evBuffer_; }
 
-  std::function<void(const ConnectionUpdate&)> onConnectionUpdate;
-  std::function<void(const auth::AuthCreds&)> onCredsUpdate;
+  // ---- socket.ts API ----
+  std::string generateMessageTag();
+  void sendNode(const binary::BinaryNode& node);
+  // Sends `node` (an id is generated if missing) and waits for the stanza with
+  // the same id. Throws WaError on timeout (408), connection loss (428) or an
+  // <error/> child in the reply.
+  binary::BinaryNode query(binary::BinaryNode node,
+                           std::optional<std::chrono::milliseconds> timeout = std::nullopt);
+  void end(int statusCode, const std::string& error,
+           std::optional<NextAction> action = std::nullopt);
+  void logout(const std::string& msg = "");
+
+  int getAvailablePreKeysOnServer();
+  void uploadPreKeys(uint32_t count = MIN_PREKEY_COUNT);
+  void uploadPreKeysToServerIfRequired();
+  void digestKeyBundle();
+  void rotateSignedPreKey();
+  void sendUnifiedSession();
+
+  // Snapshot of the credentials / our account.
+  auth::AuthCreds creds() const;
+  std::optional<auth::Me> user() const;
+  auth::TransactionalKeyStore& keys() { return *keys_; }
+  signal::SignalRepository& signalRepository() { return *signalRepository_; }
+
+  // Pairing-code login (instead of the QR): call once connected, before
+  // registration (e.g. on the first QR). `phoneNumber`: digits only, with
+  // the country code. Returns the 8-character code to type on the phone
+  // (Linked devices > Link with phone number). customPairingCode must be
+  // 8 characters.
+  std::string requestPairingCode(const std::string& phoneNumber,
+                                 const std::optional<std::string>& customPairingCode = std::nullopt);
+
+  // ---- socket.ts odds and ends ----
+  // Sends an already-encoded binary node (Noise-framed here).
+  void sendRawMessage(const Bytes& data);
+  // Waits until the WebSocket is open (throws 428 when it closed first).
+  void waitForSocketOpen(std::optional<std::chrono::milliseconds> timeout = std::nullopt);
+  // bindWaitForConnectionUpdate: waits for a connection.update that `check`
+  // accepts and returns it; throws on timeout (408) or when the connection
+  // closes first (428). Not from an event listener (they run on the worker
+  // that delivers the update).
+  ConnectionUpdate waitForConnectionUpdate(const std::function<bool(const ConnectionUpdate&)>& check,
+                                           std::optional<std::chrono::milliseconds> timeout = std::nullopt);
+  // Called (on the worker) when the connection ends, before the close event.
+  using SocketEndHandler = std::function<void(int statusCode, const std::string& error)>;
+  void registerSocketEndHandler(SocketEndHandler handler);
+  // Uploads an encoded WAM analytics buffer (wam::encodeWAM).
+  binary::BinaryNode sendWAMBuffer(const Bytes& wamBuffer);
+
+  // mex.ts executeWMexQuery: a GraphQL query over <iq xmlns="w:mex">.
+  // `variablesJson` is the variables object; returns data[dataPath] (or
+  // data when dataPath is empty) as JSON text. Throws WaError on GraphQL
+  // errors (their error_code) or a missing path (400).
+  std::string executeWMexQuery(const std::string& variablesJson, const std::string& queryId,
+                               const std::string& dataPath);
+  // Account restrictions (also emitted as connection.update reachoutTimeLock).
+  ConnectionUpdate::ReachoutTimelock fetchAccountReachoutTimelock();
+  // New-chat message limits: the raw JSON ({quota, used, ...}).
+  std::string fetchNewChatMessageCap();
+
+  // USync (socket.ts executeUSyncQuery / onWhatsApp / pnFromLIDUSync).
+  std::optional<USyncQueryResult> executeUSyncQuery(const USyncQuery& query);
+  struct OnWhatsAppResult {
+    std::string jid;
+    bool exists;
+  };
+  // Phone numbers (with or without '+', or PN JIDs) -> registered accounts.
+  std::vector<OnWhatsAppResult> onWhatsApp(const std::vector<std::string>& phoneNumbers);
+  std::vector<signal::LIDMapping> pnFromLIDUSync(const std::vector<std::string>& jids);
+
+  // Registers a stanza handler, keyed like Baileys' ws.on('CB:...') events:
+  // "CB:<tag>", "CB:<tag>,<attr>", "CB:<tag>,<attr>:<value>",
+  // "CB:<tag>,<attr>:<value>,<firstChildTag>", "CB:<tag>,,<firstChildTag>".
+  // Register before connect().
+  using NodeHandler = std::function<void(const binary::BinaryNode&)>;
+  void onNode(const std::string& event, NodeHandler handler);
+
+  // Applies `mutate` to the creds under the state lock, then emits CredsUpdate.
+  void updateCreds(const std::function<void(auth::AuthCreds&)>& mutate);
+
+  // Waits for the next incoming stanza matching `pred` (it still goes to the
+  // handlers too). `start` runs once the waiter is registered (send the
+  // request there). Works from any thread, the worker included. Throws
+  // WaError on timeout (408) or connection loss (428).
+  binary::BinaryNode waitForStanza(std::function<bool(const binary::BinaryNode&)> pred,
+                                   std::chrono::milliseconds timeout, const std::function<void()>& start = {});
+
+  bool isOpen() const;  // the WebSocket is open
+  const auth::Config& config() const { return cfg_; }
+
+  // Runs `task` on the worker after `delay` (setTimeout). Returns an id for
+  // cancelScheduled(); tasks still pending when the socket ends are dropped.
+  uint64_t schedule(std::chrono::milliseconds delay, std::function<void()> task);
+  void cancelScheduled(uint64_t id);
+
+ protected:
+  // Stops timers, ends the connection and joins the worker. Idempotent. The
+  // most-derived socket layer calls it first thing in its destructor, so no
+  // handler runs against an already-destroyed layer.
+  void shutdown();
+  // Queues `task` on the worker thread.
+  void post(std::function<void()> task);
+  bool onWorkerThread() const { return std::this_thread::get_id() == worker_.get_id(); }
+  std::shared_ptr<auth::TransactionalKeyStore> keysPtr() const { return keys_; }
 
  private:
-  void validateConnection();                    // send clientHello
-  void onFrame(Bytes frame);                    // decoded noise frame
+  // --- transport (noiseMtx_ guards noise_ and the order of sent frames) ---
+  void sendFrame(const Bytes& data);          // encrypt + frame + ws send
+  void sendFrameLocked(const Bytes& data);    // caller holds noiseMtx_
+  void onWsBytes(const Bytes& data);          // IX thread
+  void onFrameLocked(Bytes frame);            // IX thread, holds noiseMtx_
+  void validateConnectionLocked();            // clientHello
+
+  // --- worker ---
+  void workerLoop();
+  void schedulerLoop();
   void dispatch(const binary::BinaryNode& node);
+  void emitNode(const std::string& key, const binary::BinaryNode& node, bool& handled);
+
+  // --- handlers (socket.ts) ---
+  void registerCoreHandlers();
   void handlePairDevice(const binary::BinaryNode& node);
+  void qrLoop();
   void handlePairSuccess(const binary::BinaryNode& node);
   void handleSuccess(const binary::BinaryNode& node);
   void handleEdgeRouting(const binary::BinaryNode& node);
-  void sendNode(const binary::BinaryNode& node);  // encode+frame+send, caller holds mtx_
-  void wsSendRaw(const Bytes& framed);
-  std::string genMsgTag();
-  void persistCreds();
-  void emit(const ConnectionUpdate& u);
-  // Ends the connection once: records the reason + next action, emits
-  // connection "close" and wakes the main thread. Caller holds mtx_.
-  void end(int statusCode, const std::string& error,
-           std::optional<NextAction> action = std::nullopt);
-  void timerLoop();    // handshake timeout, then keepalive + liveness check
-  void stopThreads();  // joins timer_ and qrTimer_ (must NOT hold mtx_)
+  void sendPassiveIq(const std::string& tag);
+  void updateServerTimeOffset(const binary::BinaryNode& node);
+  void createOwnLidSession(const std::string& myPN, const std::string& myLID);
 
-  auth::AuthCreds creds_;
-  std::string credsPath_;
+  void timerLoop();
+  void failPendingQueries(int statusCode, const std::string& message);
+  void stopThreads();
+
   auth::Config cfg_;
+  auth::AuthState& auth_;
+  std::shared_ptr<auth::TransactionalKeyStore> keys_;
+  std::unique_ptr<signal::SignalRepository> signalRepository_;
+  std::unique_ptr<EventBuffer> evBuffer_;
+  std::atomic<bool> didStartBuffer_{false};
   crypto::KeyPair ephemeral_;
+  std::string tagPrefix_;
+  std::atomic<uint64_t> epoch_{1};
 
-  std::mutex mtx_;
+  std::mutex noiseMtx_;
   std::unique_ptr<noise::NoiseHandler> noise_;
   std::unique_ptr<WsClient> ws_;
+
+  mutable std::mutex stateMtx_;  // creds, flags, timer state (never held while sending)
   bool handshakeDone_ = false;
-  std::chrono::steady_clock::time_point lastRecv_;
-
-  // QR ref rotation (populated on pair-device).
-  std::vector<std::string> qrRefs_;
-  size_t qrIndex_ = 0;
-  std::string qrNoiseB64_, qrIdentityB64_, qrAdvB64_, qrPlatform_;
-
-  std::thread timer_;
-  std::thread qrTimer_;
-  std::condition_variable timerCv_;  // wakes timer threads on shutdown/handshake
-  bool stopping_ = false;
-
-  // Main-thread wakeup for teardown/reconnect.
-  std::condition_variable cv_;
   bool closed_ = false;
+  bool finished_ = false;  // close event emitted, worker done
   NextAction nextAction_ = NextAction::None;
   std::optional<int> lastDisconnectReason_;
+  std::chrono::steady_clock::time_point lastRecv_;
+  int64_t serverTimeOffsetMs_ = 0;
+  std::vector<SocketEndHandler> endHandlers_;  // guarded by stateMtx_
+  std::condition_variable stateCv_;  // finished_, handshake, registration, stop
 
-  std::string tagPrefix_;
-  uint64_t epoch_ = 1;
+  // pending query() calls by stanza id
+  std::mutex pendingMtx_;
+  std::map<std::string, std::shared_ptr<std::promise<binary::BinaryNode>>> pending_;
+  struct StanzaWaiter {
+    std::function<bool(const binary::BinaryNode&)> pred;
+    std::shared_ptr<std::promise<binary::BinaryNode>> promise;
+  };
+  std::vector<std::shared_ptr<StanzaWaiter>> stanzaWaiters_;
+
+  // worker queue
+  std::mutex queueMtx_;
+  std::condition_variable queueCv_;
+  std::deque<std::function<void()>> queue_;
+  bool workerStop_ = false;
+  std::thread worker_;
+
+  std::multimap<std::string, NodeHandler> handlers_;
+
+  // QR rotation
+  std::vector<std::string> qrRefs_;
+  size_t qrIndex_ = 0;
+  std::thread qrTimer_;
+  std::thread timer_;
+  bool stopping_ = false;
+
+  std::mutex uploadMtx_;  // one pre-key upload at a time
+
+  // schedule(): due time -> (id, task)
+  std::mutex schedMtx_;
+  std::condition_variable schedCv_;
+  std::multimap<std::chrono::steady_clock::time_point, std::pair<uint64_t, std::function<void()>>> scheduled_;
+  uint64_t nextScheduleId_ = 0;
+  bool schedStop_ = false;
+  std::thread schedThread_;
+  bool shutDown_ = false;
 };
 
 }  // namespace wa::socket

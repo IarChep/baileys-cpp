@@ -6,6 +6,8 @@
 #   yyjson       ibireme/yyjson 0.13.0          JSON (creds.json, Signal records)
 #   monocypher   LoupVaillant/Monocypher 4.0.3  Curve25519 arithmetic (X25519/XEdDSA)
 #   qrcodegen    nayuki/QR-Code-generator       terminal QR rendering
+#   stb          nothings/stb                   image decode/resize/JPEG (thumbnails)
+#   opus         xiph/opus 1.5.2                voice-note waveforms (optional: BAILEYS_WITH_OPUS)
 #   googletest   google/googletest 1.15.2       tests only (BAILEYS_BUILD_TESTS)
 #
 # Protobuf and zlib come from the system (see the top-level CMakeLists.txt).
@@ -17,7 +19,8 @@ set(_markers
   IXWebSocket/CMakeLists.txt
   yyjson/CMakeLists.txt
   monocypher/src/monocypher.c
-  qrcodegen/cpp/qrcodegen.cpp)
+  qrcodegen/cpp/qrcodegen.cpp
+  stb/stb_image.h)
 if(BAILEYS_BUILD_TESTS)
   list(APPEND _markers googletest/CMakeLists.txt)
 endif()
@@ -53,6 +56,25 @@ add_subdirectory(yyjson EXCLUDE_FROM_ALL)
 add_library(monocypher STATIC monocypher/src/monocypher.c)
 target_include_directories(monocypher PUBLIC monocypher/src)
 set_target_properties(monocypher PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# --- stb (header-only): one implementation unit, warnings kept out of our code.
+add_library(stb STATIC stb_impl.c)
+target_include_directories(stb SYSTEM PUBLIC stb)
+set_target_properties(stb PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+# --- opus: decoder for voice-note waveforms (Ogg/Opus). Optional.
+if(BAILEYS_WITH_OPUS)
+  if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/opus/CMakeLists.txt")
+    message(FATAL_ERROR "third_party/opus is missing: fetch the submodules, or configure with -DBAILEYS_WITH_OPUS=OFF")
+  endif()
+  set(OPUS_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+  set(OPUS_BUILD_TESTING OFF CACHE BOOL "" FORCE)
+  set(OPUS_BUILD_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
+  set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+  set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+  set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+  add_subdirectory(opus EXCLUDE_FROM_ALL)
+endif()
 
 # --- qrcodegen (no CMake of its own): the C++ edition.
 add_library(qrcodegen STATIC qrcodegen/cpp/qrcodegen.cpp)

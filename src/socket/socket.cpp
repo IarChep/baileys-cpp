@@ -3,15 +3,22 @@
 #include <cctype>
 #include <cstdio>
 
+#include "auth/prekeys.h"
 #include "auth/validate_connection.h"
 #include "binary/binary.h"
 #include "binary/jid.h"
+#include "binary/node_utils.h"
 #include "crypto/cipher.h"
+#include "logger.h"
 
 namespace wa::socket {
 
 using namespace std::chrono_literals;
+using binary::attr;
+using binary::attrOr;
 using binary::BinaryNode;
+using binary::firstChildTag;
+using binary::node;
 using binary::S_WHATSAPP_NET;
 using Clock = std::chrono::steady_clock;
 
@@ -21,23 +28,16 @@ constexpr uint8_t NOISE_WA_HEADER[] = {87, 65, 6, 3};
 // generics.ts generateMdTagPrefix: `${u16be}.${u16be}-` from 4 random bytes.
 std::string generateMdTagPrefix() {
   Bytes b = crypto::randomBytes(4);
-  unsigned a = (b[0] << 8) | b[1];
-  unsigned c = (b[2] << 8) | b[3];
-  return std::to_string(a) + "." + std::to_string(c) + "-";
+  return std::to_string((b[0] << 8) | b[1]) + "." + std::to_string((b[2] << 8) | b[3]) + "-";
 }
 
-std::optional<std::string> attr(const BinaryNode& n, const std::string& key) {
-  auto it = n.attrs.find(key);
-  if (it == n.attrs.end()) return std::nullopt;
-  return it->second;
+int64_t unixMs() {
+  using namespace std::chrono;
+  return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
 
-// First child tag — Baileys' "l2" in its `CB:tag,attr:val,l2` event keys.
-std::string firstChildTag(const BinaryNode& n) {
-  if (auto* kids = std::get_if<std::vector<BinaryNode>>(&n.content)) {
-    if (!kids->empty()) return kids->front().tag;
-  }
-  return "";
+void logError(const char* what, const std::exception& e) {
+  log::error(std::string(what) + ": " + e.what());
 }
 }  // namespace
 
@@ -55,369 +55,895 @@ NextAction actionForDisconnect(int statusCode) {
   }
 }
 
-int statusCodeFromStreamError(const BinaryNode& node) {
-  if (auto code = attr(node, "code")) {
+int statusCodeFromStreamError(const BinaryNode& n) {
+  if (auto code = attr(n, "code")) {
     try {
       return std::stoi(*code);
     } catch (...) {
     }
   }
-  if (firstChildTag(node) == "conflict") return kConnectionReplaced;  // CODE_MAP
+  if (firstChildTag(n) == "conflict") return kConnectionReplaced;  // CODE_MAP
   return kBadSession;
 }
 
-WASocket::WASocket(auth::AuthCreds creds, std::string credsPath, auth::Config cfg)
-    : creds_(std::move(creds)), credsPath_(std::move(credsPath)), cfg_(std::move(cfg)) {
+// ============================================================== lifecycle
+
+WASocket::WASocket(auth::Config cfg, auth::AuthState& authState)
+    : cfg_(std::move(cfg)), auth_(authState) {
+  evBuffer_ = std::make_unique<EventBuffer>(
+      ev, [this](std::chrono::milliseconds delay, std::function<void()> task) { schedule(delay, std::move(task)); });
+  keys_ = std::make_shared<auth::TransactionalKeyStore>(auth_.keys, cfg_.transactionOpts.maxCommitRetries,
+                                                        cfg_.transactionOpts.delayBetweenTriesMs);
+  signalRepository_ = std::make_unique<signal::SignalRepository>(
+      [this]() { return creds(); }, *keys_,
+      [this](const std::vector<std::string>& jids) { return pnFromLIDUSync(jids); });
   ephemeral_ = crypto::generateKeyPair();
   tagPrefix_ = generateMdTagPrefix();
 
   Bytes header(std::begin(NOISE_WA_HEADER), std::end(NOISE_WA_HEADER));
-  noise_ = std::make_unique<noise::NoiseHandler>(ephemeral_, header, creds_.routingInfo,
+  noise_ = std::make_unique<noise::NoiseHandler>(ephemeral_, header, auth_.creds.routingInfo,
                                                  cfg_.noiseCertRootKey);
 
   // routingInfo travels in the Noise intro header only. Baileys' `?ED=` query
   // branch compares url.protocol to 'wss' (Node reports 'wss:'), so it never
   // fires in practice; we match the behaviour that is known to work.
   const bool tls = cfg_.waWebSocketUrl.rfind("wss://", 0) == 0;
-  ws_ = std::make_unique<WsClient>(cfg_.waWebSocketUrl,
-                                   tls ? resolveTlsCaFile(cfg_.tlsCaFile) : "");
+  ws_ = std::make_unique<WsClient>(cfg_.waWebSocketUrl, tls ? resolveTlsCaFile(cfg_.tlsCaFile) : "");
 
-  // Callbacks run on IX's thread; an escaping exception would abort the process,
-  // so each catches and ends the connection cleanly instead.
+  // IX thread callbacks: never let an exception escape (it would abort).
   ws_->onOpen = [this]() {
-    std::lock_guard<std::mutex> lk(mtx_);
-    if (closed_) return;
+    std::lock_guard<std::mutex> lk(noiseMtx_);
     try {
-      validateConnection();
+      validateConnectionLocked();
     } catch (const std::exception& e) {
       end(kConnectionClosed, std::string("error in validating connection: ") + e.what());
     }
   };
-  ws_->onBytes = [this](Bytes data) {
-    std::lock_guard<std::mutex> lk(mtx_);
-    if (closed_) return;
-    try {
-      noise_->decodeFrame(data, [this](Bytes frame) {
-        if (!closed_) onFrame(std::move(frame));
-      });
-    } catch (const std::exception& e) {
-      if (!handshakeDone_) {
-        // Cert-chain / handshake crypto failure: never retry into a possible MITM.
-        end(kBadSession, std::string("noise handshake failed: ") + e.what(), NextAction::Exit);
-      } else {
-        end(kBadSession, std::string("failed to decrypt frame: ") + e.what());
-      }
-    }
-  };
+  ws_->onBytes = [this](Bytes data) { onWsBytes(data); };
   ws_->onClose = [this](uint16_t code, std::string reason) {
-    while (!reason.empty() && std::isspace(static_cast<unsigned char>(reason.back())))
-      reason.pop_back();
-    std::lock_guard<std::mutex> lk(mtx_);
-    end(kConnectionClosed, "Connection Terminated (ws " + std::to_string(code) +
-                               (reason.empty() ? "" : ": " + reason) + ")");
+    while (!reason.empty() && std::isspace(static_cast<unsigned char>(reason.back()))) reason.pop_back();
+    const std::string error =
+        "Connection Terminated (ws " + std::to_string(code) + (reason.empty() ? "" : ": " + reason) + ")";
+    // Nodes received before the close must be handled first (a server
+    // `stream:error 515` followed by a close means "restart", not "closed"),
+    // as in Node's event loop. Waiting queries can never be answered now, so
+    // fail them right away to unblock the worker.
+    failPendingQueries(kConnectionClosed, "Connection Closed");
+    post([this, error]() { end(kConnectionClosed, error); });
   };
+
+  registerCoreHandlers();
 }
 
-WASocket::~WASocket() {
+WASocket::~WASocket() { shutdown(); }
+
+void WASocket::shutdown() {
+  {
+    std::lock_guard<std::mutex> lk(stateMtx_);
+    if (shutDown_) return;
+    shutDown_ = true;
+  }
   stopThreads();
+  // End first so blocked queries fail and the worker drains to its close task;
+  // the WebSocket stays alive until no handler can touch it any more.
+  end(kConnectionClosed, "Connection Closed");  // no-op if already ended
+  if (worker_.joinable()) worker_.join();
+  if (qrTimer_.joinable()) qrTimer_.join();
   ws_.reset();  // joins IX's thread; its callbacks see closed_ and return
 }
 
 void WASocket::connect() {
-  {
-    std::lock_guard<std::mutex> lk(mtx_);
-    emit(ConnectionUpdate{.connection = "connecting"});
-    timer_ = std::thread([this]() { timerLoop(); });
-  }
+  worker_ = std::thread([this]() { workerLoop(); });
+  schedThread_ = std::thread([this]() { schedulerLoop(); });
+  post([this]() {
+    if (creds().me) {  // logged in: buffer until the offline notifications are handled
+      ev.buffer();
+      didStartBuffer_ = true;
+    }
+    ev.emit(ConnectionUpdate{.connection = "connecting"});
+  });
+  timer_ = std::thread([this]() { timerLoop(); });
   ws_->connect();
 }
 
-std::string WASocket::genMsgTag() { return tagPrefix_ + std::to_string(epoch_++); }
-
-// caller holds mtx_
-void WASocket::emit(const ConnectionUpdate& u) {
-  if (onConnectionUpdate) onConnectionUpdate(u);
+NextAction WASocket::waitForClose() {
+  std::unique_lock<std::mutex> lk(stateMtx_);
+  stateCv_.wait(lk, [this]() { return finished_; });
+  return nextAction_;
 }
 
-// caller holds mtx_
-void WASocket::persistCreds() {
-  auth::saveCreds(credsPath_, creds_);
-  if (onCredsUpdate) onCredsUpdate(creds_);
+std::optional<int> WASocket::lastDisconnectReason() const {
+  std::lock_guard<std::mutex> lk(stateMtx_);
+  return lastDisconnectReason_;
 }
 
-// caller holds mtx_
-void WASocket::wsSendRaw(const Bytes& framed) { ws_->send(framed); }
-
-// caller holds mtx_
-void WASocket::sendNode(const BinaryNode& node) {
-  Bytes encoded = binary::encodeBinaryNode(node);
-  wsSendRaw(noise_->encodeFrame(encoded));
-}
-
-// caller holds mtx_
-void WASocket::validateConnection() {
-  proto::HandshakeMessage msg;
-  auto* hello = msg.mutable_clienthello();
-  hello->set_ephemeral(ephemeral_.pub.data(), ephemeral_.pub.size());
-  std::string bytes = msg.SerializeAsString();
-  Bytes data(bytes.begin(), bytes.end());
-  wsSendRaw(noise_->encodeFrame(data));
-}
-
-// caller holds mtx_
-void WASocket::onFrame(Bytes frame) {
-  lastRecv_ = Clock::now();
-  if (!handshakeDone_) {
-    proto::HandshakeMessage serverHello;
-    if (!serverHello.ParseFromArray(frame.data(), static_cast<int>(frame.size())))
-      throw std::runtime_error("invalid server hello");
-    Bytes keyEnc = noise_->processHandshake(serverHello, creds_.noiseKey);
-
-    proto::ClientPayload payload = creds_.me
-        ? auth::generateLoginNode(creds_.me->id, cfg_)
-        : auth::generateRegistrationNode(creds_, cfg_);
-    std::string pstr = payload.SerializeAsString();
-    Bytes pbytes(pstr.begin(), pstr.end());
-    Bytes encPayload = noise_->encrypt(pbytes);
-
-    proto::HandshakeMessage finish;
-    auto* cf = finish.mutable_clientfinish();
-    cf->set_static_(keyEnc.data(), keyEnc.size());
-    cf->set_payload(encPayload.data(), encPayload.size());
-    std::string fstr = finish.SerializeAsString();
-    Bytes fbytes(fstr.begin(), fstr.end());
-    wsSendRaw(noise_->encodeFrame(fbytes));
-
-    noise_->finishInit();
-    handshakeDone_ = true;
-    timerCv_.notify_all();  // timer leaves handshake-timeout phase -> keepalive
-    return;
+void WASocket::end(int statusCode, const std::string& error, std::optional<NextAction> action) {
+  {
+    std::lock_guard<std::mutex> lk(stateMtx_);
+    if (closed_) return;
+    closed_ = true;
+    stopping_ = true;
+    lastDisconnectReason_ = statusCode;
+    nextAction_ = action.value_or(actionForDisconnect(statusCode));
   }
-
-  BinaryNode node = binary::decodeBinaryNode(frame);
-  try {
-    dispatch(node);
-  } catch (const std::exception& e) {
-    // A handler bug on one stanza must not kill the connection (Baileys logs
-    // handler errors as "unexpected error" and carries on).
-    std::fprintf(stderr, "error handling <%s>: %s\n", node.tag.c_str(), e.what());
-  }
-}
-
-// caller holds mtx_. Mirrors the `ws.on('CB:...')` handlers in Socket/socket.ts.
-void WASocket::dispatch(const BinaryNode& node) {
-  const std::string l2 = firstChildTag(node);
-
-  if (node.tag == "xmlstreamend") {
-    end(kConnectionClosed, "Connection Terminated by Server");
-  } else if (node.tag == "iq") {
-    if (attr(node, "type") == "set" && l2 == "pair-device") {
-      handlePairDevice(node);
-    } else if (l2 == "pair-success") {
-      handlePairSuccess(node);
+  stateCv_.notify_all();
+  failPendingQueries(kConnectionClosed, "Connection Closed");
+  // The close event is the worker's last task: everything queued before it
+  // still runs (and sees the connection as closed).
+  post([this, statusCode, error]() {
+    std::vector<SocketEndHandler> handlers;
+    {
+      std::lock_guard<std::mutex> lk(stateMtx_);
+      handlers = endHandlers_;
     }
-  } else if (node.tag == "success") {
-    handleSuccess(node);
-  } else if (node.tag == "stream:error") {
-    int code = statusCodeFromStreamError(node);
-    std::string reason = code == kRestartRequired ? "restart required"
-                                                  : (l2.empty() ? "unknown" : l2);
-    end(code, "Stream Errored (" + reason + ")");
-  } else if (node.tag == "failure") {
-    // `<failure reason="401"/>` on login = logged out from the phone.
-    int code = kBadSession;
-    if (auto r = attr(node, "reason")) {
+    for (const auto& h : handlers) {
       try {
-        code = std::stoi(*r);
-      } catch (...) {
+        h(statusCode, error);
+      } catch (const std::exception& e) {
+        logError("error in socket end handler", e);
       }
     }
-    end(code, "Connection Failure");
-  } else if (node.tag == "ib") {
-    if (l2 == "edge_routing") handleEdgeRouting(node);
-    if (l2 == "downgrade_webclient")
-      end(kMultideviceMismatch, "Multi-device beta not joined");
-  }
-  // Everything else (messages, notifications, receipts, ping results) is
-  // out of M1 scope and ignored.
-}
-
-// caller holds mtx_
-void WASocket::handlePairDevice(const BinaryNode& node) {
-  BinaryNode iq;
-  iq.tag = "iq";
-  iq.attrs["to"] = S_WHATSAPP_NET;
-  iq.attrs["type"] = "result";
-  if (auto id = attr(node, "id")) iq.attrs["id"] = *id;
-  sendNode(iq);
-
-  const BinaryNode* pairDevice = binary::getChild(node, "pair-device");
-  qrRefs_.clear();
-  qrIndex_ = 0;
-  for (const BinaryNode* ref : binary::getChildren(*pairDevice, "ref")) {
-    if (auto* s = std::get_if<std::string>(&ref->content)) {
-      qrRefs_.push_back(*s);
-    } else if (auto* b = std::get_if<Bytes>(&ref->content)) {
-      qrRefs_.emplace_back(b->begin(), b->end());
+    ev.emit(ConnectionUpdate{.connection = "close", .lastDisconnectReason = statusCode, .error = error});
+    {
+      std::lock_guard<std::mutex> lk(queueMtx_);
+      workerStop_ = true;
     }
-  }
-
-  qrNoiseB64_ = base64Encode(creds_.noiseKey.pub);
-  qrIdentityB64_ = base64Encode(creds_.signedIdentityKey.pub);
-  qrAdvB64_ = creds_.advSecretKey;  // already base64
-  qrPlatform_ = auth::getCompanionPlatformId(cfg_.browser);
-
-  // WhatsApp sends pair-device once per connection. If it ever re-sends, the
-  // running rotation thread simply picks up the refreshed qrRefs_ above
-  // (joining it here, under mtx_, would deadlock).
-  if (qrTimer_.joinable()) return;
-
-  // Rotate refs: first QR lives 60s, subsequent ones 20s (socket.ts genPairQR).
-  qrTimer_ = std::thread([this]() {
-    std::unique_lock<std::mutex> lk(mtx_);
-    auto wait = std::chrono::milliseconds(cfg_.qrTimeoutMs ? cfg_.qrTimeoutMs : 60'000);
-    while (!stopping_ && !creds_.registered) {
-      if (!ws_->isOpen()) return;
-      if (qrIndex_ >= qrRefs_.size()) {
-        end(kTimedOut, "QR refs attempts ended", NextAction::Exit);
-        return;
-      }
-      std::string ref = qrRefs_[qrIndex_++];
-      emit(ConnectionUpdate{.qr = auth::buildPairingQRData(ref, qrNoiseB64_, qrIdentityB64_,
-                                                           qrAdvB64_, qrPlatform_)});
-      // Wake early on shutdown or once paired; a plain timeout emits the next ref.
-      timerCv_.wait_for(lk, wait, [this]() { return stopping_ || creds_.registered; });
-      wait = std::chrono::milliseconds(cfg_.qrTimeoutMs ? cfg_.qrTimeoutMs : 20'000);
+    {
+      std::lock_guard<std::mutex> lk(stateMtx_);
+      finished_ = true;
     }
+    stateCv_.notify_all();
   });
 }
 
-// caller holds mtx_
-void WASocket::handlePairSuccess(const BinaryNode& node) {
-  auth::PairingResult r;
-  try {
-    r = auth::configureSuccessfulPairing(node, creds_);
-  } catch (const std::exception& e) {
-    // HMAC / signature verification failed: do NOT save creds.
-    end(kBadSession, std::string("error in pairing: ") + e.what(), NextAction::Exit);
-    return;
+void WASocket::stopThreads() {
+  {
+    std::lock_guard<std::mutex> lk(stateMtx_);
+    stopping_ = true;
   }
-
-  creds_.me = r.me;
-  creds_.account = r.account;
-  creds_.signalIdentities.push_back(r.identity);
-  creds_.platform = r.platform;
-  creds_.registered = true;
-  timerCv_.notify_all();  // stop QR rotation
-  try {
-    persistCreds();
-  } catch (const std::exception& e) {
-    end(kBadSession, std::string("failed to save creds: ") + e.what(), NextAction::Exit);
-    return;
+  stateCv_.notify_all();
+  {
+    std::lock_guard<std::mutex> lk(schedMtx_);
+    schedStop_ = true;
+    scheduled_.clear();
   }
-  emit(ConnectionUpdate{.isNewLogin = true});
-  sendNode(r.reply);
-  // The server now closes with stream:error 515 -> end() -> Reconnect -> login.
+  schedCv_.notify_all();
+  if (timer_.joinable()) timer_.join();
+  if (qrTimer_.joinable()) qrTimer_.join();
+  if (schedThread_.joinable()) schedThread_.join();
 }
 
-// caller holds mtx_
-void WASocket::handleSuccess(const BinaryNode& node) {
-  // socket.ts CB:success: go active, record our LID, announce "open".
-  // (Pre-key upload belongs to the Signal store, which M1 does not have yet.)
-  BinaryNode active;
-  active.tag = "active";
-  BinaryNode iq;
-  iq.tag = "iq";
-  iq.attrs = {{"to", S_WHATSAPP_NET}, {"xmlns", "passive"}, {"type", "set"}, {"id", genMsgTag()}};
-  iq.content = std::vector<BinaryNode>{active};
-  sendNode(iq);
+bool WASocket::isOpen() const { return ws_ && ws_->isOpen(); }
 
-  if (creds_.me) {
-    auto lid = attr(node, "lid");
-    if (lid && creds_.me->lid != lid) {
-      creds_.me->lid = lid;
-      try {
-        persistCreds();
-      } catch (const std::exception& e) {
-        std::fprintf(stderr, "failed to save creds: %s\n", e.what());
+uint64_t WASocket::schedule(std::chrono::milliseconds delay, std::function<void()> task) {
+  std::lock_guard<std::mutex> lk(schedMtx_);
+  const uint64_t id = ++nextScheduleId_;
+  if (schedStop_) return id;
+  scheduled_.emplace(Clock::now() + delay, std::make_pair(id, std::move(task)));
+  schedCv_.notify_all();
+  return id;
+}
+
+void WASocket::cancelScheduled(uint64_t id) {
+  std::lock_guard<std::mutex> lk(schedMtx_);
+  for (auto it = scheduled_.begin(); it != scheduled_.end(); ++it) {
+    if (it->second.first == id) {
+      scheduled_.erase(it);
+      return;
+    }
+  }
+}
+
+void WASocket::schedulerLoop() {
+  std::unique_lock<std::mutex> lk(schedMtx_);
+  while (!schedStop_) {
+    if (scheduled_.empty()) {
+      schedCv_.wait(lk);
+      continue;
+    }
+    auto first = scheduled_.begin();
+    if (first->first > Clock::now()) {
+      schedCv_.wait_until(lk, first->first);
+      continue;
+    }
+    std::function<void()> task = std::move(first->second.second);
+    scheduled_.erase(first);
+    lk.unlock();
+    post(std::move(task));
+    lk.lock();
+  }
+}
+
+// ============================================================== transport
+
+void WASocket::sendFrameLocked(const Bytes& data) {
+  if (!ws_->isOpen()) throw WaError("Connection Closed", kConnectionClosed);
+  ws_->send(noise_->encodeFrame(data));
+}
+
+void WASocket::sendFrame(const Bytes& data) {
+  std::lock_guard<std::mutex> lk(noiseMtx_);
+  sendFrameLocked(data);
+}
+
+void WASocket::sendNode(const BinaryNode& n) { sendFrame(binary::encodeBinaryNode(n)); }
+
+void WASocket::validateConnectionLocked() {
+  proto::HandshakeMessage msg;
+  msg.mutable_clienthello()->set_ephemeral(ephemeral_.pub.data(), ephemeral_.pub.size());
+  std::string bytes = msg.SerializeAsString();
+  sendFrameLocked(Bytes(bytes.begin(), bytes.end()));
+}
+
+void WASocket::onWsBytes(const Bytes& data) {
+  std::lock_guard<std::mutex> lk(noiseMtx_);
+  bool handshakeDone;
+  {
+    std::lock_guard<std::mutex> slk(stateMtx_);
+    if (closed_) return;
+    handshakeDone = handshakeDone_;
+  }
+  try {
+    noise_->decodeFrame(data, [this](Bytes frame) { onFrameLocked(std::move(frame)); });
+  } catch (const std::exception& e) {
+    if (!handshakeDone)  // cert-chain / handshake crypto failure: never retry into a possible MITM
+      end(kBadSession, std::string("noise handshake failed: ") + e.what(), NextAction::Exit);
+    else
+      end(kBadSession, std::string("failed to decode frame: ") + e.what());
+  }
+}
+
+void WASocket::onFrameLocked(Bytes frame) {
+  bool handshakeDone;
+  auth::AuthCreds creds;
+  {
+    std::lock_guard<std::mutex> lk(stateMtx_);
+    if (closed_) return;
+    lastRecv_ = Clock::now();
+    handshakeDone = handshakeDone_;
+    if (!handshakeDone) creds = auth_.creds;
+  }
+
+  if (!handshakeDone) {
+    proto::HandshakeMessage serverHello;
+    if (!serverHello.ParseFromArray(frame.data(), static_cast<int>(frame.size())))
+      throw std::runtime_error("invalid server hello");
+    Bytes keyEnc = noise_->processHandshake(serverHello, creds.noiseKey);
+    proto::ClientPayload payload = creds.me ? auth::generateLoginNode(creds.me->id, cfg_)
+                                            : auth::generateRegistrationNode(creds, cfg_);
+    std::string pstr = payload.SerializeAsString();
+    Bytes encPayload = noise_->encrypt(Bytes(pstr.begin(), pstr.end()));
+
+    proto::HandshakeMessage finish;
+    finish.mutable_clientfinish()->set_static_(keyEnc.data(), keyEnc.size());
+    finish.mutable_clientfinish()->set_payload(encPayload.data(), encPayload.size());
+    std::string fstr = finish.SerializeAsString();
+    sendFrameLocked(Bytes(fstr.begin(), fstr.end()));
+    noise_->finishInit();
+    {
+      std::lock_guard<std::mutex> lk(stateMtx_);
+      handshakeDone_ = true;
+    }
+    stateCv_.notify_all();  // timer leaves the handshake-timeout phase
+    return;
+  }
+
+  BinaryNode n = binary::decodeBinaryNode(frame);
+  // A reply to one of our query() calls goes straight to the waiting caller
+  // (Baileys' `TAG:<id>` event).
+  if (auto id = attr(n, "id")) {
+    std::shared_ptr<std::promise<BinaryNode>> waiter;
+    {
+      std::lock_guard<std::mutex> lk(pendingMtx_);
+      auto it = pending_.find(*id);
+      if (it != pending_.end()) {
+        waiter = it->second;
+        pending_.erase(it);
+      }
+    }
+    if (waiter) {
+      waiter->set_value(std::move(n));
+      return;
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lk(pendingMtx_);
+    for (auto it = stanzaWaiters_.begin(); it != stanzaWaiters_.end(); ++it) {
+      if ((*it)->pred(n)) {
+        (*it)->promise->set_value(n);
+        stanzaWaiters_.erase(it);
+        break;
       }
     }
   }
-  emit(ConnectionUpdate{.connection = "open"});
+  post([this, n = std::move(n)]() { dispatch(n); });
 }
 
-// caller holds mtx_
-void WASocket::handleEdgeRouting(const BinaryNode& node) {
-  const BinaryNode* edge = binary::getChild(node, "edge_routing");
-  const BinaryNode* info = edge ? binary::getChild(*edge, "routing_info") : nullptr;
-  const Bytes* content = info ? std::get_if<Bytes>(&info->content) : nullptr;
-  if (!content || content->empty()) return;
-  creds_.routingInfo = *content;
+// ============================================================== queries
+
+std::string WASocket::generateMessageTag() { return tagPrefix_ + std::to_string(epoch_++); }
+
+BinaryNode WASocket::query(BinaryNode n, std::optional<std::chrono::milliseconds> timeout) {
+  if (!n.attrs.count("id")) n.attrs["id"] = generateMessageTag();
+  const std::string id = n.attrs["id"];
+  auto waiter = std::make_shared<std::promise<BinaryNode>>();
+  std::future<BinaryNode> result = waiter->get_future();
+  {
+    std::lock_guard<std::mutex> lk(stateMtx_);
+    if (closed_) throw WaError("Connection Closed", kConnectionClosed);
+  }
+  {
+    std::lock_guard<std::mutex> lk(pendingMtx_);
+    pending_[id] = waiter;
+  }
+  auto forget = [&]() {
+    std::lock_guard<std::mutex> lk(pendingMtx_);
+    pending_.erase(id);
+  };
   try {
-    persistCreds();
-  } catch (const std::exception& e) {
-    std::fprintf(stderr, "failed to save creds: %s\n", e.what());
+    sendNode(n);
+  } catch (...) {
+    forget();
+    throw;
+  }
+  const auto limit = timeout.value_or(std::chrono::milliseconds(cfg_.defaultQueryTimeoutMs));
+  if (result.wait_for(limit) != std::future_status::ready) {
+    forget();
+    throw WaError("Timed Out", kTimedOut);
+  }
+  BinaryNode reply = result.get();  // rethrows failPendingQueries()
+  binary::assertNodeErrorFree(reply);
+  return reply;
+}
+
+void WASocket::failPendingQueries(int statusCode, const std::string& message) {
+  std::map<std::string, std::shared_ptr<std::promise<BinaryNode>>> pending;
+  std::vector<std::shared_ptr<StanzaWaiter>> waiters;
+  {
+    std::lock_guard<std::mutex> lk(pendingMtx_);
+    pending.swap(pending_);
+    waiters.swap(stanzaWaiters_);
+  }
+  for (auto& [id, waiter] : pending)
+    waiter->set_exception(std::make_exception_ptr(WaError(message, statusCode)));
+  for (auto& w : waiters) w->promise->set_exception(std::make_exception_ptr(WaError(message, statusCode)));
+}
+
+BinaryNode WASocket::waitForStanza(std::function<bool(const BinaryNode&)> pred, std::chrono::milliseconds timeout,
+                                   const std::function<void()>& start) {
+  auto waiter = std::make_shared<StanzaWaiter>();
+  waiter->pred = std::move(pred);
+  waiter->promise = std::make_shared<std::promise<BinaryNode>>();
+  std::future<BinaryNode> result = waiter->promise->get_future();
+  {
+    std::lock_guard<std::mutex> lk(stateMtx_);
+    if (closed_) throw WaError("Connection Closed", kConnectionClosed);
+  }
+  {
+    std::lock_guard<std::mutex> lk(pendingMtx_);
+    stanzaWaiters_.push_back(waiter);
+  }
+  auto forget = [&]() {
+    std::lock_guard<std::mutex> lk(pendingMtx_);
+    std::erase(stanzaWaiters_, waiter);
+  };
+  try {
+    if (start) start();
+  } catch (...) {
+    forget();
+    throw;
+  }
+  if (result.wait_for(timeout) != std::future_status::ready) {
+    forget();
+    throw WaError("Timed Out", kTimedOut);
+  }
+  return result.get();
+}
+
+// ============================================================== worker
+
+void WASocket::post(std::function<void()> task) {
+  {
+    std::lock_guard<std::mutex> lk(queueMtx_);
+    if (workerStop_) return;
+    queue_.push_back(std::move(task));
+  }
+  queueCv_.notify_one();
+}
+
+void WASocket::workerLoop() {
+  for (;;) {
+    std::function<void()> task;
+    {
+      std::unique_lock<std::mutex> lk(queueMtx_);
+      queueCv_.wait(lk, [this]() { return !queue_.empty() || workerStop_; });
+      if (queue_.empty()) return;
+      task = std::move(queue_.front());
+      queue_.pop_front();
+    }
+    try {
+      task();
+    } catch (const std::exception& e) {
+      logError("unexpected error in handler", e);  // Baileys onUnexpectedError
+    }
   }
 }
 
-// caller holds mtx_
-void WASocket::end(int statusCode, const std::string& error, std::optional<NextAction> action) {
-  if (closed_) return;
-  closed_ = true;
-  stopping_ = true;
-  lastDisconnectReason_ = statusCode;
-  nextAction_ = action.value_or(actionForDisconnect(statusCode));
-  timerCv_.notify_all();
-  cv_.notify_all();
-  emit(ConnectionUpdate{
-      .connection = "close", .lastDisconnectReason = statusCode, .error = error});
+void WASocket::onNode(const std::string& event, NodeHandler handler) {
+  handlers_.emplace(event, std::move(handler));
 }
 
-// Runs on timer_. Phase 1: the Noise handshake must complete within
-// connectTimeoutMs. Phase 2: keepalive ping every keepAliveIntervalMs, and
-// declare the connection lost if nothing arrived for interval + 5s.
+void WASocket::emitNode(const std::string& key, const BinaryNode& n, bool& handled) {
+  auto range = handlers_.equal_range(key);
+  for (auto it = range.first; it != range.second; ++it) {
+    handled = true;
+    it->second(n);
+  }
+}
+
+// socket.ts onMessageReceived: the same event keys, in the same order.
+void WASocket::dispatch(const BinaryNode& n) {
+  const std::string& l0 = n.tag;
+  const std::string l2 = firstChildTag(n);
+  bool handled = false;
+  for (const auto& [k, v] : n.attrs) {
+    emitNode("CB:" + l0 + "," + k + ":" + v + "," + l2, n, handled);
+    emitNode("CB:" + l0 + "," + k + ":" + v, n, handled);
+    emitNode("CB:" + l0 + "," + k, n, handled);
+  }
+  emitNode("CB:" + l0 + ",," + l2, n, handled);
+  emitNode("CB:" + l0, n, handled);
+}
+
+// ============================================================== creds
+
+auth::AuthCreds WASocket::creds() const {
+  std::lock_guard<std::mutex> lk(stateMtx_);
+  return auth_.creds;
+}
+
+std::optional<auth::Me> WASocket::user() const {
+  std::lock_guard<std::mutex> lk(stateMtx_);
+  return auth_.creds.me;
+}
+
+void WASocket::updateCreds(const std::function<void(auth::AuthCreds&)>& mutate) {
+  {
+    std::lock_guard<std::mutex> lk(stateMtx_);
+    mutate(auth_.creds);
+  }
+  stateCv_.notify_all();  // e.g. QR rotation watches `registered`
+  // Listeners always run on the worker; from the worker itself emit inline so
+  // creds are persisted before the handler continues (e.g. pair-success reply).
+  if (onWorkerThread()) ev.emit(CredsUpdate{auth_.creds});
+  else post([this]() { ev.emit(CredsUpdate{auth_.creds}); });
+}
+
+std::string WASocket::requestPairingCode(const std::string& phoneNumber,
+                                        const std::optional<std::string>& customPairingCode) {
+  if (customPairingCode && customPairingCode->size() != 8)
+    throw WaError("Custom pairing code must be exactly 8 chars");
+  const std::string pairingCode = customPairingCode ? *customPairingCode : auth::bytesToCrockford(crypto::randomBytes(5));
+  const std::string meId = binary::jidEncode(phoneNumber, "s.whatsapp.net");
+  updateCreds([&](auth::AuthCreds& c) {
+    c.pairingCode = pairingCode;
+    c.me = auth::Me{.id = meId, .name = "~"};
+  });
+  const auth::AuthCreds c = creds();
+  const std::string display = cfg_.browser[1] + " (" + cfg_.browser[0] + ")";
+  const std::string platformId = auth::getCompanionPlatformId(cfg_.browser);
+  auto bytes = [](const std::string& s) { return Bytes(s.begin(), s.end()); };
+  sendNode(node(
+      "iq", {{"to", S_WHATSAPP_NET}, {"type", "set"}, {"id", generateMessageTag()}, {"xmlns", "md"}},
+      std::vector<BinaryNode>{node(
+          "link_code_companion_reg",
+          {{"jid", meId}, {"stage", "companion_hello"}, {"should_show_push_notification", "true"}},
+          std::vector<BinaryNode>{
+              node("link_code_pairing_wrapped_companion_ephemeral_pub", {},
+                   auth::wrapCompanionEphemeralPub(pairingCode, c.pairingEphemeralKeyPair.pub)),
+              node("companion_server_auth_key_pub", {}, c.noiseKey.pub),
+              node("companion_platform_id", {}, bytes(platformId)),
+              node("companion_platform_display", {}, bytes(display)),
+              node("link_code_pairing_nonce", {}, bytes("0"))})}));
+  return pairingCode;
+}
+
+// ============================================================== socket.ts odds and ends
+
+void WASocket::sendRawMessage(const Bytes& data) { sendFrame(data); }
+
+void WASocket::waitForSocketOpen(std::optional<std::chrono::milliseconds> timeout) {
+  const auto deadline = std::chrono::steady_clock::now() + timeout.value_or(std::chrono::milliseconds(cfg_.connectTimeoutMs));
+  std::unique_lock<std::mutex> lk(stateMtx_);
+  while (closed_ || !isOpen()) {  // an ended socket may not have torn its ws down yet
+    if (closed_) throw WaError("Connection Closed", kConnectionClosed);
+    if (std::chrono::steady_clock::now() >= deadline) throw WaError("Timed Out", kTimedOut);
+    stateCv_.wait_for(lk, std::chrono::milliseconds(20));  // the ws layer does not signal opening here
+  }
+}
+
+ConnectionUpdate WASocket::waitForConnectionUpdate(const std::function<bool(const ConnectionUpdate&)>& check,
+                                                   std::optional<std::chrono::milliseconds> timeout) {
+  if (onWorkerThread()) throw WaError("waitForConnectionUpdate cannot run on the socket's worker thread");
+  std::mutex m;
+  std::condition_variable cv;
+  std::optional<ConnectionUpdate> found;
+  bool closed = false;
+  const auto id = ev.on<ConnectionUpdate>([&](const ConnectionUpdate& u) {
+    std::lock_guard<std::mutex> lk(m);
+    if (found || closed) return;
+    if (check(u)) found = u;
+    else if (u.connection == "close") closed = true;
+    cv.notify_all();
+  });
+  std::unique_lock<std::mutex> lk(m);
+  const bool done = cv.wait_for(lk, timeout.value_or(std::chrono::milliseconds(cfg_.defaultQueryTimeoutMs)),
+                                [&] { return found || closed; });
+  lk.unlock();
+  ev.off(id);
+  if (!done) throw WaError("Timed Out", kTimedOut);
+  if (!found) throw WaError("Connection Closed", kConnectionClosed);
+  return *found;
+}
+
+void WASocket::registerSocketEndHandler(SocketEndHandler handler) {
+  std::lock_guard<std::mutex> lk(stateMtx_);
+  endHandlers_.push_back(std::move(handler));
+}
+
+BinaryNode WASocket::sendWAMBuffer(const Bytes& wamBuffer) {
+  const auto now = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
+  return query(node("iq", {{"to", S_WHATSAPP_NET}, {"id", generateMessageTag()}, {"xmlns", "w:stats"}},
+                    std::vector<BinaryNode>{node("add", {{"t", std::to_string(static_cast<int64_t>(std::llround(now)))}}, wamBuffer)}));
+}
+
+// ============================================================== handlers
+
+void WASocket::registerCoreHandlers() {
+  onNode("CB:xmlstreamend", [this](const BinaryNode&) {
+    end(kConnectionClosed, "Connection Terminated by Server");
+  });
+  onNode("CB:iq,type:set,pair-device", [this](const BinaryNode& n) { handlePairDevice(n); });
+  onNode("CB:iq,,pair-success", [this](const BinaryNode& n) { handlePairSuccess(n); });
+  onNode("CB:success", [this](const BinaryNode& n) { handleSuccess(n); });
+  onNode("CB:stream:error", [this](const BinaryNode& n) {
+    const int code = statusCodeFromStreamError(n);
+    const std::string l2 = firstChildTag(n);
+    const std::string reason = code == kRestartRequired ? "restart required" : (l2.empty() ? "unknown" : l2);
+    end(code, "Stream Errored (" + reason + ")");
+  });
+  onNode("CB:failure", [this](const BinaryNode& n) {
+    // `<failure reason="401"/>` on login = logged out from the phone.
+    int code = 500;
+    try {
+      code = std::stoi(attrOr(n, "reason", "500"));
+    } catch (...) {
+    }
+    end(code, "Connection Failure");
+  });
+  onNode("CB:ib,,downgrade_webclient", [this](const BinaryNode&) {
+    end(kMultideviceMismatch, "Multi-device beta not joined");
+  });
+  onNode("CB:ib,,offline_preview", [this](const BinaryNode&) {
+    sendNode(node("ib", {}, std::vector<BinaryNode>{node("offline_batch", {{"count", "100"}})}));
+  });
+  onNode("CB:ib,,edge_routing", [this](const BinaryNode& n) { handleEdgeRouting(n); });
+  onNode("CB:ib,,offline", [this](const BinaryNode& n) {
+    const BinaryNode* child = binary::getChild(n, "offline");
+    log::info("handled " + (child ? attrOr(*child, "count", "0") : std::string("0")) + " offline messages/notifications");
+    if (didStartBuffer_) {
+      ev.flush();
+      log::trace("flushed events for initial buffer");
+    }
+    ev.emit(ConnectionUpdate{.receivedPendingNotifications = true});
+  });
+}
+
+void WASocket::handlePairDevice(const BinaryNode& n) {
+  sendNode(node("iq", {{"to", S_WHATSAPP_NET}, {"type", "result"}, {"id", attrOr(n, "id")}}));
+
+  const BinaryNode* pairDevice = binary::getChild(n, "pair-device");
+  {
+    std::lock_guard<std::mutex> lk(stateMtx_);
+    qrRefs_.clear();
+    qrIndex_ = 0;
+    for (const BinaryNode* ref : binary::getChildren(*pairDevice, "ref")) {
+      if (auto* b = std::get_if<Bytes>(&ref->content)) qrRefs_.emplace_back(b->begin(), b->end());
+      else if (auto* s = std::get_if<std::string>(&ref->content)) qrRefs_.push_back(*s);
+    }
+    // WhatsApp sends pair-device once per connection; a repeat just refreshes
+    // the refs the running rotation reads.
+    if (qrTimer_.joinable() || stopping_) return;
+    // genPairQR: first QR lives 60s, later ones 20s. Created under the lock so
+    // shutdown (which joins it) never races with its creation.
+    qrTimer_ = std::thread([this]() { qrLoop(); });
+  }
+}
+
+void WASocket::qrLoop() {
+  {
+    std::unique_lock<std::mutex> lk(stateMtx_);
+    auto wait = std::chrono::milliseconds(cfg_.qrTimeoutMs ? cfg_.qrTimeoutMs : 60'000);
+    while (!stopping_ && !auth_.creds.registered) {
+      if (!ws_->isOpen()) return;
+      if (qrIndex_ >= qrRefs_.size()) {
+        lk.unlock();
+        end(kTimedOut, "QR refs attempts ended", NextAction::Exit);
+        return;
+      }
+      const auth::AuthCreds& c = auth_.creds;
+      std::string qr = auth::buildPairingQRData(qrRefs_[qrIndex_++], base64Encode(c.noiseKey.pub),
+                                                base64Encode(c.signedIdentityKey.pub), c.advSecretKey,
+                                                auth::getCompanionPlatformId(cfg_.browser));
+      post([this, qr]() { ev.emit(ConnectionUpdate{.qr = qr}); });
+      stateCv_.wait_for(lk, wait, [this]() { return stopping_ || auth_.creds.registered; });
+      wait = std::chrono::milliseconds(cfg_.qrTimeoutMs ? cfg_.qrTimeoutMs : 20'000);
+    }
+  }
+}
+
+void WASocket::handlePairSuccess(const BinaryNode& n) {
+  updateServerTimeOffset(n);
+  auth::PairingResult r;
+  try {
+    r = auth::configureSuccessfulPairing(n, creds());
+  } catch (const std::exception& e) {
+    // HMAC / signature verification failed: nothing is written to creds.
+    end(kBadSession, std::string("error in pairing: ") + e.what(), NextAction::Exit);
+    return;
+  }
+  updateCreds([&](auth::AuthCreds& c) {
+    c.me = r.me;
+    c.account = r.account;
+    c.signalIdentities.push_back(r.identity);
+    c.platform = r.platform;
+    c.registered = true;
+  });
+  ev.emit(ConnectionUpdate{.isNewLogin = true});
+  sendNode(r.reply);
+  sendUnifiedSession();
+  // The server now restarts the stream (515) -> Reconnect -> login.
+}
+
+void WASocket::handleSuccess(const BinaryNode& n) {
+  // socket.ts CB:success
+  try {
+    updateServerTimeOffset(n);
+    uploadPreKeysToServerIfRequired();
+    sendPassiveIq("active");
+    try {
+      digestKeyBundle();
+    } catch (const std::exception& e) {
+      logError("failed to run digest after login", e);
+    }
+  } catch (const std::exception& e) {
+    logError("failed to send initial passive iq", e);
+  }
+  updateCreds([&](auth::AuthCreds& c) {
+    if (c.me) c.me->lid = attr(n, "lid");
+  });
+  ev.emit(ConnectionUpdate{.connection = "open"});
+  sendUnifiedSession();
+
+  const std::optional<auth::Me> me = user();
+  if (auto lid = attr(n, "lid"); lid && me && !me->id.empty()) {
+    // Baileys defers this with process.nextTick; queue it behind "open".
+    post([this, pn = me->id, lid = *lid]() { createOwnLidSession(pn, lid); });
+  }
+}
+
+// socket.ts CB:success tail: record our own PN<->LID mapping and device, and
+// move our own sessions to the LID address.
+void WASocket::createOwnLidSession(const std::string& myPN, const std::string& myLID) {
+  try {
+    signalRepository_->lidMapping().storeLIDPNMappings({{myPN, myLID}});
+    const binary::FullJid pn = binary::jidDecode(myPN);
+    keys_->setOne(auth::KeyType::DeviceList, pn.user, auth::encodeStringArray({std::to_string(pn.device)}));
+    signalRepository_->migrateSession(myPN, myLID);
+  } catch (const std::exception& e) {
+    logError("Failed to create own LID session", e);
+  }
+}
+
+void WASocket::handleEdgeRouting(const BinaryNode& n) {
+  const BinaryNode* edge = binary::getChild(n, "edge_routing");
+  auto info = edge ? binary::getChildBuffer(*edge, "routing_info") : std::nullopt;
+  if (!info || info->empty()) return;
+  updateCreds([&](auth::AuthCreds& c) { c.routingInfo = *info; });
+}
+
+void WASocket::sendPassiveIq(const std::string& tag) {
+  query(node("iq", {{"to", S_WHATSAPP_NET}, {"xmlns", "passive"}, {"type", "set"}},
+             std::vector<BinaryNode>{node(tag)}));
+}
+
+void WASocket::updateServerTimeOffset(const BinaryNode& n) {
+  auto t = attr(n, "t");
+  if (!t) return;
+  try {
+    const int64_t parsed = std::stoll(*t);
+    if (parsed <= 0) return;
+    std::lock_guard<std::mutex> lk(stateMtx_);
+    serverTimeOffsetMs_ = parsed * 1000 - unixMs();
+  } catch (...) {
+  }
+}
+
+void WASocket::sendUnifiedSession() {
+  if (!ws_->isOpen()) return;
+  int64_t offset;
+  {
+    std::lock_guard<std::mutex> lk(stateMtx_);
+    offset = serverTimeOffsetMs_;
+  }
+  constexpr int64_t day = 24LL * 60 * 60 * 1000, week = 7 * day;
+  const int64_t id = (unixMs() + offset + 3 * day) % week;
+  try {
+    sendNode(node("ib", {}, std::vector<BinaryNode>{node("unified_session", {{"id", std::to_string(id)}})}));
+  } catch (...) {  // telemetry only
+  }
+}
+
+void WASocket::logout(const std::string& msg) {
+  if (auto me = user()) {
+    sendNode(node("iq", {{"to", S_WHATSAPP_NET}, {"type", "set"}, {"id", generateMessageTag()}, {"xmlns", "md"}},
+                  std::vector<BinaryNode>{
+                      node("remove-companion-device", {{"jid", me->id}, {"reason", "user_initiated"}})}));
+  }
+  end(kLoggedOut, msg.empty() ? "Intentional Logout" : msg);
+}
+
+// ============================================================== usync
+
+std::optional<USyncQueryResult> WASocket::executeUSyncQuery(const USyncQuery& q) {
+  return q.parseResult(query(q.toNode(generateMessageTag())));
+}
+
+std::vector<WASocket::OnWhatsAppResult> WASocket::onWhatsApp(const std::vector<std::string>& phoneNumbers) {
+  USyncQuery q;
+  bool contactEnabled = false;
+  for (const std::string& jid : phoneNumbers) {
+    if (binary::isLidUser(jid)) continue;  // "LIDs are not supported with onWhatsApp"
+    if (!contactEnabled) {
+      contactEnabled = true;
+      q.withContactProtocol();
+    }
+    // `+${jid.replace('+', '').split('@')[0]?.split(':')[0]}`
+    std::string phone = jid;
+    if (auto plus = phone.find('+'); plus != std::string::npos) phone.erase(plus, 1);
+    phone = phone.substr(0, phone.find('@'));
+    phone = phone.substr(0, phone.find(':'));
+    q.withUser(USyncUser().withPhone("+" + phone));
+  }
+  if (q.users.empty()) return {};
+  std::vector<OnWhatsAppResult> out;
+  if (auto r = executeUSyncQuery(q))
+    for (const USyncResultItem& item : r->list)
+      if (item.contact.value_or(false)) out.push_back({item.id, true});
+  return out;
+}
+
+std::vector<signal::LIDMapping> WASocket::pnFromLIDUSync(const std::vector<std::string>& jids) {
+  USyncQuery q;
+  q.withLIDProtocol().withContext("background");
+  for (const std::string& jid : jids)
+    if (!binary::isLidUser(jid)) q.withUser(USyncUser().withId(jid));
+  if (q.users.empty()) return {};
+  std::vector<signal::LIDMapping> out;
+  if (auto r = executeUSyncQuery(q))
+    for (const USyncResultItem& item : r->list)
+      if (item.lid && !item.lid->empty()) out.push_back({item.id, *item.lid});
+  return out;
+}
+
+// ============================================================== pre-keys
+
+int WASocket::getAvailablePreKeysOnServer() {
+  BinaryNode r = query(node("iq", {{"xmlns", "encrypt"}, {"type", "get"}, {"to", S_WHATSAPP_NET}},
+                            std::vector<BinaryNode>{node("count")}));
+  const BinaryNode* count = binary::getChild(r, "count");
+  if (!count) throw WaError("missing <count> in pre-key count reply");
+  return std::stoi(attrOr(*count, "value", "0"));
+}
+
+void WASocket::uploadPreKeys(uint32_t count) {
+  // Concurrent callers wait for the upload already in flight.
+  std::unique_lock<std::mutex> inFlight(uploadMtx_, std::try_to_lock);
+  if (!inFlight.owns_lock()) {
+    std::lock_guard<std::mutex> wait(uploadMtx_);
+    return;
+  }
+  const auto deadline = Clock::now() + std::chrono::milliseconds(UPLOAD_TIMEOUT_MS);
+  for (int retry = 0;; ++retry) {
+    // Generate + store keys and bump the creds counters atomically, so a
+    // retry never reuses ids.
+    const std::optional<auth::Me> me = user();
+    BinaryNode n = keys_->transaction(
+        [&]() {
+          auth::AuthState state{creds(), keys_};
+          auth::PreKeyUpdate update{};
+          BinaryNode built = auth::getNextPreKeysNode(state, count, update);
+          updateCreds([&](auth::AuthCreds& c) {
+            c.nextPreKeyId = update.nextPreKeyId;
+            c.firstUnuploadedPreKeyId = update.firstUnuploadedPreKeyId;
+          });
+          return built;
+        },
+        me ? me->id : "upload-pre-keys");
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
+    if (left <= 0ms) throw WaError("Pre-key upload timeout", 408);
+    try {
+      query(n, left);
+      return;
+    } catch (const WaError& e) {
+      if (retry >= 3 || e.statusCode == kConnectionClosed) throw;
+      std::this_thread::sleep_for(std::chrono::milliseconds(std::min(1000 << retry, 10'000)));
+    }
+  }
+}
+
+void WASocket::uploadPreKeysToServerIfRequired() {
+  try {
+    const int preKeyCount = getAvailablePreKeysOnServer();
+    const uint32_t count = preKeyCount == 0 ? INITIAL_PREKEY_COUNT : MIN_PREKEY_COUNT;
+    const uint32_t currentPreKeyId = creds().nextPreKeyId - 1;
+    const bool currentExists =
+        currentPreKeyId > 0 && keys_->getOne(auth::KeyType::PreKey, std::to_string(currentPreKeyId));
+    const bool lowServerCount = preKeyCount <= static_cast<int>(count);
+    const bool missingCurrent = !currentExists && currentPreKeyId > 0;
+    if (lowServerCount || missingCurrent) uploadPreKeys(count);
+  } catch (const std::exception& e) {
+    // Don't fail the login over pre-keys (Baileys logs and continues).
+    logError("failed to check/upload pre-keys", e);
+  }
+}
+
+void WASocket::digestKeyBundle() {
+  BinaryNode r = query(node("iq", {{"to", S_WHATSAPP_NET}, {"type", "get"}, {"xmlns", "encrypt"}},
+                            std::vector<BinaryNode>{node("digest")}));
+  if (!binary::getChild(r, "digest")) {
+    uploadPreKeys();
+    throw WaError("encrypt/get digest returned no digest node");
+  }
+}
+
+void WASocket::rotateSignedPreKey() {
+  const auth::AuthCreds c = creds();
+  auth::SignedPreKey skey = auth::signedKeyPair(c.signedIdentityKey, c.signedPreKey.keyId + 1);
+  query(node("iq", {{"to", S_WHATSAPP_NET}, {"type", "set"}, {"xmlns", "encrypt"}},
+             std::vector<BinaryNode>{node("rotate", {}, std::vector<BinaryNode>{auth::xmppSignedPreKey(skey)})}));
+  updateCreds([&](auth::AuthCreds& cr) { cr.signedPreKey = skey; });
+}
+
+// ============================================================== timers
+
+// Phase 1: the Noise handshake must finish within connectTimeoutMs.
+// Phase 2: keepalive ping every keepAliveIntervalMs; the connection is lost
+// when nothing arrived for interval + 5s (startKeepAliveRequest).
 void WASocket::timerLoop() {
-  std::unique_lock<std::mutex> lk(mtx_);
-  const auto connectTimeout = std::chrono::milliseconds(cfg_.connectTimeoutMs);
-  if (!timerCv_.wait_for(lk, connectTimeout,
+  std::unique_lock<std::mutex> lk(stateMtx_);
+  if (!stateCv_.wait_for(lk, std::chrono::milliseconds(cfg_.connectTimeoutMs),
                          [this]() { return stopping_ || handshakeDone_; })) {
+    lk.unlock();
     end(kTimedOut, "Timed Out waiting for the Noise handshake");
     return;
   }
-
   const auto interval = std::chrono::milliseconds(cfg_.keepAliveIntervalMs);
   while (!stopping_) {
-    if (timerCv_.wait_for(lk, interval, [this]() { return stopping_; })) break;
+    if (stateCv_.wait_for(lk, interval, [this]() { return stopping_; })) break;
     if (Clock::now() - lastRecv_ > interval + 5s) {
+      lk.unlock();
       end(kConnectionLost, "Connection was lost");
-      break;
+      return;
     }
-    if (!ws_->isOpen()) continue;
-    BinaryNode ping;
-    ping.tag = "iq";
-    ping.attrs = {{"id", genMsgTag()}, {"to", S_WHATSAPP_NET}, {"type", "get"}, {"xmlns", "w:p"}};
-    BinaryNode inner;
-    inner.tag = "ping";
-    ping.content = std::vector<BinaryNode>{inner};
-    sendNode(ping);
+    lk.unlock();
+    try {
+      sendNode(node("iq", {{"id", generateMessageTag()}, {"to", S_WHATSAPP_NET}, {"type", "get"}, {"xmlns", "w:p"}},
+                    std::vector<BinaryNode>{node("ping")}));
+    } catch (...) {  // the close path reports the failure
+    }
+    lk.lock();
   }
-}
-
-// must NOT hold mtx_
-void WASocket::stopThreads() {
-  {
-    std::lock_guard<std::mutex> lk(mtx_);
-    stopping_ = true;
-    timerCv_.notify_all();
-  }
-  if (timer_.joinable()) timer_.join();
-  if (qrTimer_.joinable()) qrTimer_.join();
-}
-
-NextAction WASocket::waitForClose() {
-  std::unique_lock<std::mutex> lk(mtx_);
-  cv_.wait(lk, [this]() { return closed_; });
-  return nextAction_;
 }
 
 }  // namespace wa::socket
