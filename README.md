@@ -102,8 +102,18 @@ cmake --build build
 ctest --test-dir build
 ```
 
-Tests build by default when baileys-cpp is the top-level project. Pass
-`-DBAILEYS_BUILD_TESTS=OFF` to skip them (googletest is then not needed). To
+The build produces one library, `libbaileys-cpp` (CMake target
+`baileys::baileys-cpp`), plus the programs in `examples/` and the tests.
+
+| Option | Default | Effect |
+|---|---|---|
+| `BAILEYS_BUILD_TESTS` | ON when top-level | unit + E2E tests (needs googletest) |
+| `BAILEYS_BUILD_EXAMPLES` | ON when top-level | the programs in `examples/` |
+| `BAILEYS_SHARED` | OFF | build `libbaileys-cpp.so` instead of a static archive |
+| `BAILEYS_WITH_OPUS` | ON | Opus decoding for exact voice-note duration/waveform |
+| `BAILEYS_INSTALL` | ON when top-level | `cmake --install` rules (library + headers) |
+
+Tests and examples build by default when baileys-cpp is the top-level project. To
 bump a dependency, check out the new tag inside its submodule, then commit the
 submodule pointer and update the version in `.gitmodules` and the table above.
 
@@ -114,27 +124,52 @@ text. When it is empty, the usual Linux bundle paths are probed (for example
 bundle. `"NONE"` turns TLS verification off. The Noise layer still pins
 WhatsApp's certificate chain either way.
 
-## Running
+## Examples
+
+The library has no executable of its own; `examples/` holds small programs
+built on it (`build/examples/<name>`). All of them share the same login flow
+(`examples/common/`): QR code in the terminal or `--pair PHONE` for a pairing
+code, `--auth DIR` for the auth folder (default `auth_info/`), `--verbose` for
+protocol logs, reconnect with backoff, Ctrl+C to quit.
+
+| Example | What it shows |
+|---|---|
+| `quickstart` | The smallest complete program, library only (no helpers): QR login, prints messages, answers `ping` with `pong` |
+| `demo` | Prints messages, calls, history sync, chat and presence events; `--echo`, `--download`, `--groups` |
+| `echo_bot` | Marks each message read and replies with a copy of it (any type) |
+| `command_bot` | `!ping !react !poll !location !contact !typing !edit !delete !mention !time !group`; tallies poll votes |
+| `send_message` | One-shot sender: `text image video voice audio document sticker location poll link`, exits after the server ack |
+| `media_downloader` | Streams every incoming photo/video/voice/document/sticker to `OUT/<chat>/<id>.<ext>` |
+| `group_manager` | `list info create add remove promote demote subject description invite revoke join announce open lock unlock requests leave` |
+| `history_dump` | History sync and later events as JSON Lines (`chats`, `contacts`, `messages`), via batched `ev.process` |
+| `presence_watch` | Is the number on WhatsApp, its about text, online / last seen / typing |
+| `channels` | Newsletters: `info follow unfollow messages react create` |
+| `chat_tools` | App-state chat changes: archive, pin, mute, read/unread, block, labels |
+| `business_catalog` | Business profile, catalog and collections; add a product to your own catalog |
+| `profile` | Your name, about, picture, privacy settings; another user's picture |
 
 ```bash
-WA_INTEGRATION=1 ./build/baileys_cpp [auth-folder]          # default: auth_info/
-WA_INTEGRATION=1 ./build/baileys_cpp --echo [auth-folder]   # echo bot: replies with the same message
-WA_INTEGRATION=1 ./build/baileys_cpp --download             # saves incoming media to media/
-WA_INTEGRATION=1 ./build/baileys_cpp --groups               # lists your groups and communities
-WA_INTEGRATION=1 ./build/baileys_cpp --pair 79001234567     # pairing code instead of the QR
+./build/examples/demo                          # QR code; auth saved in auth_info/
+./build/examples/demo --pair 79001234567       # pairing code instead of the QR
+./build/examples/echo_bot --auth bot_auth
+./build/examples/send_message 79001234567 text "hello from C++"
+./build/examples/send_message 79001234567 image cat.jpg "a cat"
+./build/examples/group_manager create "C++ fans" 79001234567 79007654321
+./build/examples/history_dump dump/
 ```
 
-Set `WA_LOG_LEVEL=debug` (or `trace`) for protocol-level logs.
+Each command-style example prints its usage with `--help`. Set
+`WA_LOG_LEVEL=debug` (or `trace`) for protocol-level logs.
 
-1. On startup the app fetches the current WA Web version from
-   `web.whatsapp.com/sw.js`. If that fails, it uses the bundled
+1. On startup the examples fetch the current WA Web version from
+   `web.whatsapp.com/sw.js`. If that fails, they use the bundled
    `kDefaultWaVersion`.
-2. With an empty auth folder, the app prints a QR code. Scan it in WhatsApp
-   under **Settings → Linked Devices**. After the scan the app prints
+2. With an empty auth folder, a QR code is printed. Scan it in WhatsApp
+   under **Settings → Linked Devices**. After the scan the log shows
    `pairing configured`.
-3. The server then restarts the stream (515). The app reconnects, logs in,
+3. The server then restarts the stream (515). The example reconnects, logs in,
    uploads its pre-keys, and prints `connection open`.
-4. On later runs the app logs in from the auth folder without a QR code.
+4. On later runs it logs in from the auth folder without a QR code.
 
 **The auth folder is Baileys' `useMultiFileAuthState` format.** It holds
 `creds.json` plus one file per key (`pre-key-1.json`, `session-….json`, …),
@@ -146,11 +181,27 @@ Exit conditions:
 
 - `logged out` (401): delete the auth folder and pair again.
 - `405`: WhatsApp rejected the client version.
-- Any other disconnect: the app reconnects with backoff.
+- Any other disconnect: the examples reconnect with backoff.
 
 ### Using the library
 
+From another CMake project, either vendor the repository:
+
+```cmake
+add_subdirectory(third_party/BaileysCPP)   # tests/examples are off when not top-level
+target_link_libraries(my_app PRIVATE baileys::baileys-cpp)
+```
+
+or build it shared and install it (`-DBAILEYS_SHARED=ON`, then
+`cmake --install build --prefix /opt/baileys`) and compile against
+`/opt/baileys/include/baileys-cpp` with `-lbaileys-cpp -lprotobuf`. The static
+archive needs the bundled mbedTLS/IXWebSocket/monocypher libraries next to it,
+so for static linking use `add_subdirectory`. `#include "baileys.h"` pulls in
+the whole public API.
+
 ```cpp
+#include "baileys.h"
+
 wa::auth::MultiFileAuthState auth("auth_info");
 auto sock = wa::socket::makeWASocket(wa::auth::Config{}, auth.state());
 sock->ev.on<wa::socket::CredsUpdate>([&](auto&) { auth.saveCreds(); });
@@ -279,9 +330,10 @@ src/utils/    message pipeline (Baileys Utils/*): decode/decrypt, processMessage
               patches), history sync, event buffer, business, link previews,
               image thumbnails, audio duration/waveform
 src/wam/      WAM analytics encoding (event table generated from Baileys)
-src/main.cpp  Example app (terminal QR or pairing code, reconnect loop, prints
-              incoming messages and chat/history/presence events; --echo,
-              --download, --groups, --pair)
+src/baileys.h umbrella header of the public API
+examples/     programs built on the library (see Examples); common/ holds the
+              shared login/reconnect loop
+tests/        unit tests, E2E tests against a fake server, Baileys interop vectors
 ```
 
 ## Not ported

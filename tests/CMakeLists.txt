@@ -1,79 +1,79 @@
 # Built when BAILEYS_BUILD_TESTS=ON (default for a top-level build).
 
 add_executable(test_curve test_curve.cpp)
-target_link_libraries(test_curve PRIVATE wa_common GTest::gtest_main)
+target_link_libraries(test_curve PRIVATE baileys-cpp GTest::gtest_main)
 add_test(NAME curve COMMAND test_curve)
 
 add_executable(test_proto test_proto.cpp)
-target_link_libraries(test_proto PRIVATE wa_proto GTest::gtest_main)
+target_link_libraries(test_proto PRIVATE baileys-cpp GTest::gtest_main)
 add_test(NAME proto COMMAND test_proto)
 
 add_executable(test_cipher test_cipher.cpp)
-target_link_libraries(test_cipher PRIVATE wa_common GTest::gtest_main)
+target_link_libraries(test_cipher PRIVATE baileys-cpp GTest::gtest_main)
 add_test(NAME cipher COMMAND test_cipher)
 
 add_executable(test_jid test_jid.cpp)
-target_link_libraries(test_jid PRIVATE wa_binary GTest::gtest_main)
+target_link_libraries(test_jid PRIVATE baileys-cpp GTest::gtest_main)
 add_test(NAME jid COMMAND test_jid)
 
 add_executable(test_binary test_binary.cpp)
-target_link_libraries(test_binary PRIVATE wa_binary GTest::gtest_main)
+target_link_libraries(test_binary PRIVATE baileys-cpp ZLIB::ZLIB GTest::gtest_main)
 add_test(NAME binary COMMAND test_binary)
 
 add_executable(test_noise test_noise.cpp)
-target_link_libraries(test_noise PRIVATE wa_noise GTest::gtest_main)
+target_link_libraries(test_noise PRIVATE baileys-cpp GTest::gtest_main)
 add_test(NAME noise COMMAND test_noise)
 
 add_executable(test_creds test_creds.cpp)
-target_link_libraries(test_creds PRIVATE wa_auth GTest::gtest_main)
+target_link_libraries(test_creds PRIVATE baileys-cpp GTest::gtest_main)
 add_test(NAME creds COMMAND test_creds)
 
 add_executable(test_validate_connection test_validate_connection.cpp)
-target_link_libraries(test_validate_connection PRIVATE wa_validate GTest::gtest_main)
+target_link_libraries(test_validate_connection PRIVATE baileys-cpp GTest::gtest_main)
 add_test(NAME validate COMMAND test_validate_connection)
 
 # Offline end-to-end: fake WA server (server-side Noise XX + test cert root)
 # drives connect -> QR -> pair-success -> 515 -> relogin -> success.
 add_executable(test_e2e test_e2e.cpp)
-target_link_libraries(test_e2e PRIVATE wa_socket GTest::gtest_main)
+target_link_libraries(test_e2e PRIVATE baileys-cpp ixwebsocket ZLIB::ZLIB GTest::gtest_main)  # fake server
 add_test(NAME e2e COMMAND test_e2e)
 set_tests_properties(e2e PROPERTIES TIMEOUT 120)
 
 # Signal port: byte-exact vectors from libsignal-node / Baileys (tests/interop)
 # plus C++<->C++ sessions and groups.
 add_executable(test_signal test_signal.cpp)
-target_link_libraries(test_signal PRIVATE wa_signal GTest::gtest_main)
+target_link_libraries(test_signal PRIVATE baileys-cpp GTest::gtest_main)
 target_compile_definitions(test_signal PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
 add_test(NAME signal COMMAND test_signal)
 
 # Live interop against the JS reference stack (skips without node + npm ci).
 add_executable(test_signal_interop test_signal_interop.cpp)
-target_link_libraries(test_signal_interop PRIVATE wa_signal GTest::gtest_main)
+target_link_libraries(test_signal_interop PRIVATE baileys-cpp GTest::gtest_main)
 target_compile_definitions(test_signal_interop PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
 add_test(NAME signal_interop COMMAND test_signal_interop)
 set_tests_properties(signal_interop PROPERTIES TIMEOUT 120)
 
 # Auth state: Baileys-compatible auth folder, key store, transactions, pre-keys.
 add_executable(test_auth_state test_auth_state.cpp)
-target_link_libraries(test_auth_state PRIVATE wa_auth wa_signal GTest::gtest_main)
+target_link_libraries(test_auth_state PRIVATE baileys-cpp GTest::gtest_main)
 target_compile_definitions(test_auth_state PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
 add_test(NAME auth_state COMMAND test_auth_state)
 
 # M2b: USync, LID mapping, Signal repository (jid-level API, Baileys addressing).
 add_executable(test_repository test_repository.cpp)
-target_link_libraries(test_repository PRIVATE wa_socket GTest::gtest_main)
+target_link_libraries(test_repository PRIVATE baileys-cpp GTest::gtest_main)
 target_compile_definitions(test_repository PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
 add_test(NAME repository COMMAND test_repository)
 
 # M2c: message pipeline (decode/decrypt, acks, processMessage, retries) vs Baileys vectors.
 add_executable(test_messages test_messages.cpp)
-target_link_libraries(test_messages PRIVATE wa_utils GTest::gtest_main)
+target_link_libraries(test_messages PRIVATE baileys-cpp GTest::gtest_main)
 target_compile_definitions(test_messages PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
 add_test(NAME messages COMMAND test_messages)
 
 # M3: media keys, encryption, ranged decryption, media retry vs Baileys vectors.
 add_executable(test_media test_media.cpp)
-target_link_libraries(test_media PRIVATE wa_utils GTest::gtest_main)
+target_link_libraries(test_media PRIVATE baileys-cpp GTest::gtest_main)
 target_compile_definitions(test_media PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
 if(BAILEYS_WITH_OPUS)  # encodes a test voice note
   target_link_libraries(test_media PRIVATE opus)
@@ -84,6 +84,6 @@ add_test(NAME media COMMAND test_media)
 # M4: app-state sync (LTHash, patches, snapshots, chat modifications, sync
 # actions) and history processing vs Baileys vectors.
 add_executable(test_appstate test_appstate.cpp)
-target_link_libraries(test_appstate PRIVATE wa_utils GTest::gtest_main)
+target_link_libraries(test_appstate PRIVATE baileys-cpp GTest::gtest_main)
 target_compile_definitions(test_appstate PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
 add_test(NAME appstate COMMAND test_appstate)
