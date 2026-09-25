@@ -90,7 +90,10 @@ std::vector<FullJid> extractDeviceJids(const std::vector<USyncResultItem>& resul
 }
 
 MessagesSendSocket::MessagesSendSocket(auth::Config cfg, auth::AuthState& auth)
-    : NewsletterSocket(std::move(cfg), auth), userDevicesCache_(std::chrono::minutes(5)) {
+    : NewsletterSocket(std::move(cfg), auth),
+      userDevicesCache_(config().userDevicesCache
+                            ? config().userDevicesCache
+                            : utils::makeMemoryCacheStore<std::vector<JidWithDevice>>(utils::kUserDevicesTtl)) {
   if (config().enableRecentMessageCache) {
     utils::Scheduler sched{
         [this](std::chrono::milliseconds d, std::function<void()> t) { return schedule(d, std::move(t)); },
@@ -160,7 +163,7 @@ std::vector<DeviceWithJid> MessagesSendSocket::getUSyncDevices(const std::vector
   std::vector<std::string> toFetch;
   for (const auto& [jid, u] : withUser) {
     if (useCache) {
-      if (auto devices = userDevicesCache_.get(u)) {
+      if (auto devices = userDevicesCache_->get(u)) {
         for (const JidWithDevice& d : *devices) {
           DeviceWithJid x;
           static_cast<JidWithDevice&>(x) = d;
@@ -217,7 +220,7 @@ std::vector<DeviceWithJid> MessagesSendSocket::getUSyncDevices(const std::vector
   }
   {
     std::lock_guard<std::mutex> lk(devicesMtx_);
-    for (const auto& [u, devices] : deviceMap) userDevicesCache_.set(u, devices);
+    for (const auto& [u, devices] : deviceMap) userDevicesCache_->set(u, devices);
   }
   try {
     for (const auto& [u, devices] : deviceMap) {

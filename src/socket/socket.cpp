@@ -71,13 +71,24 @@ int statusCodeFromStreamError(const BinaryNode& n) {
 
 WASocket::WASocket(auth::Config cfg, auth::AuthState& authState)
     : cfg_(std::move(cfg)), auth_(authState) {
+  if (cfg_.logger) {  // Config::logger, called from several threads: one at a time
+    logSink_ = [sink = cfg_.logger, mtx = std::make_shared<std::mutex>()](log::Level l, const std::string& m) {
+      std::lock_guard<std::mutex> lk(*mtx);
+      sink(l, m);
+    };
+  }
   evBuffer_ = std::make_unique<EventBuffer>(
       ev, [this](std::chrono::milliseconds delay, std::function<void()> task) { schedule(delay, std::move(task)); });
   keys_ = std::make_shared<auth::TransactionalKeyStore>(auth_.keys, cfg_.transactionOpts.maxCommitRetries,
                                                         cfg_.transactionOpts.delayBetweenTriesMs);
-  signalRepository_ = std::make_unique<signal::SignalRepository>(
-      [this]() { return creds(); }, *keys_,
-      [this](const std::vector<std::string>& jids) { return pnFromLIDUSync(jids); });
+  signal::SignalRepository::CredsProvider credsFn = [this]() { return creds(); };
+  signal::LIDMappingStore::PnToLidFn pnToLid = [this](const std::vector<std::string>& jids) {
+    return pnFromLIDUSync(jids);
+  };
+  signalRepository_ = cfg_.makeSignalRepository
+                          ? cfg_.makeSignalRepository(std::move(credsFn), *keys_, std::move(pnToLid))
+                          : std::make_unique<signal::SignalRepository>(std::move(credsFn), *keys_, std::move(pnToLid));
+  if (!signalRepository_) throw std::invalid_argument("Config::makeSignalRepository returned null");
   ephemeral_ = crypto::generateKeyPair();
   tagPrefix_ = generateMdTagPrefix();
 
@@ -94,6 +105,7 @@ WASocket::WASocket(auth::Config cfg, auth::AuthState& authState)
   wsOpts.origin = utils::DEFAULT_ORIGIN;
   wsOpts.headers = cfg_.options.headers;
   wsOpts.connectTimeoutMs = cfg_.connectTimeoutMs;
+  wsOpts.logger = logSink_;
   ws_ = std::make_unique<WsClient>(cfg_.waWebSocketUrl, wsOpts);
 
   // I/O thread callbacks: never let an exception escape.
@@ -147,8 +159,14 @@ utils::HttpOptions WASocket::httpOptions() const {
 }
 
 void WASocket::connect() {
-  worker_ = std::thread([this]() { workerLoop(); });
-  schedThread_ = std::thread([this]() { schedulerLoop(); });
+  worker_ = std::thread([this]() {
+    log::ThreadSinkScope logScope(&logSink_);
+    workerLoop();
+  });
+  schedThread_ = std::thread([this]() {
+    log::ThreadSinkScope logScope(&logSink_);
+    schedulerLoop();
+  });
   post([this]() {
     if (creds().me) {  // logged in: buffer until the offline notifications are handled
       ev.buffer();
@@ -156,7 +174,10 @@ void WASocket::connect() {
     }
     ev.emit(ConnectionUpdate{.connection = "connecting"});
   });
-  timer_ = std::thread([this]() { timerLoop(); });
+  timer_ = std::thread([this]() {
+    log::ThreadSinkScope logScope(&logSink_);
+    timerLoop();
+  });
   ws_->connect();
 }
 
@@ -672,7 +693,10 @@ void WASocket::handlePairDevice(const BinaryNode& n) {
     if (qrTimer_.joinable() || stopping_) return;
     // genPairQR: first QR lives 60s, later ones 20s. Created under the lock so
     // shutdown (which joins it) never races with its creation.
-    qrTimer_ = std::thread([this]() { qrLoop(); });
+    qrTimer_ = std::thread([this]() {
+      log::ThreadSinkScope logScope(&logSink_);
+      qrLoop();
+    });
   }
 }
 

@@ -19,6 +19,19 @@ void write(Level level, const std::string& msg);
 using Sink = std::function<void(Level level, const std::string& msg)>;
 void setSink(Sink sink);
 
+// While alive, messages written on this thread go to `sink` instead (when it
+// is set): the per-socket Config::logger, installed on the socket's threads.
+class ThreadSinkScope {
+ public:
+  explicit ThreadSinkScope(const Sink* sink);
+  ~ThreadSinkScope();
+  ThreadSinkScope(const ThreadSinkScope&) = delete;
+  ThreadSinkScope& operator=(const ThreadSinkScope&) = delete;
+
+ private:
+  const Sink* prev_;
+};
+
 inline void trace(const std::string& m) { if (enabled(Level::Trace)) write(Level::Trace, m); }
 inline void debug(const std::string& m) { if (enabled(Level::Debug)) write(Level::Debug, m); }
 inline void info(const std::string& m) { if (enabled(Level::Info)) write(Level::Info, m); }

@@ -63,8 +63,10 @@ std::string upper(std::string s) {
 
 MessagesRecvSocket::MessagesRecvSocket(auth::Config cfg, auth::AuthState& auth)
     : MessagesSendSocket(std::move(cfg), auth),
-      msgRetryCache_(1h),       // DEFAULT_CACHE_TTLS.MSG_RETRY
-      callOfferCache_(5min),    // DEFAULT_CACHE_TTLS.CALL_OFFER
+      msgRetryCache_(config().msgRetryCounterCache ? config().msgRetryCounterCache
+                                                   : utils::makeMemoryCacheStore<int>(utils::kMsgRetryTtl)),
+      callOfferCache_(config().callOfferCache ? config().callOfferCache
+                                              : utils::makeMemoryCacheStore<WACallEvent>(utils::kCallOfferTtl)),
       identityAssertDebounce_(5s) {
   for (const std::string& jid : utils::readTcTokenIndex(keys())) tcTokenKnownJids_.insert(jid);
 
@@ -161,17 +163,17 @@ void MessagesRecvSocket::sendRetryRequest(const BinaryNode& n, bool forceInclude
       mgr->markRetryFailed(msgId);
       return;
     }
-    msgRetryCache_.set(cacheKey, mgr->incrementRetryCount(msgId));
+    msgRetryCache_->set(cacheKey, mgr->incrementRetryCount(msgId));
   } else {
-    const int retryCount = msgRetryCache_.get(cacheKey).value_or(0);
+    const int retryCount = msgRetryCache_->get(cacheKey).value_or(0);
     if (retryCount >= config().maxMsgRetryCount) {
       log::debug("reached retry limit, clearing " + msgId);
-      msgRetryCache_.del(cacheKey);
+      msgRetryCache_->del(cacheKey);
       return;
     }
-    msgRetryCache_.set(cacheKey, retryCount + 1);
+    msgRetryCache_->set(cacheKey, retryCount + 1);
   }
-  const int retryCount = msgRetryCache_.get(cacheKey).value_or(1);
+  const int retryCount = msgRetryCache_->get(cacheKey).value_or(1);
   const std::string fromJid = attrOr(n, "from");
 
   bool shouldRecreateSession = false;
@@ -297,12 +299,12 @@ void MessagesRecvSocket::requestPlaceholderResend(const WAMessageKey& key, std::
 }
 
 bool MessagesRecvSocket::willSendMessageAgain(const std::string& id, const std::string& participant) {
-  return msgRetryCache_.get(id + ":" + participant).value_or(0) < config().maxMsgRetryCount;
+  return msgRetryCache_->get(id + ":" + participant).value_or(0) < config().maxMsgRetryCount;
 }
 
 void MessagesRecvSocket::updateSendMessageAgainCount(const std::string& id, const std::string& participant) {
   const std::string k = id + ":" + participant;
-  msgRetryCache_.set(k, msgRetryCache_.get(k).value_or(0) + 1);
+  msgRetryCache_->set(k, msgRetryCache_->get(k).value_or(0) + 1);
 }
 
 void MessagesRecvSocket::sendMessagesAgain(const WAMessageKey& key, const std::vector<std::string>& ids,
@@ -1228,15 +1230,15 @@ void MessagesRecvSocket::handleCall(const BinaryNode& n) {
       call.isVideo = getChild(info, "video") != nullptr;
       call.isGroup = attrOr(info, "type") == "group" || !attrOr(info, "group-jid").empty();
       call.groupJid = optAttr(info, "group-jid");
-      callOfferCache_.set(call.id, call);
+      callOfferCache_->set(call.id, call);
     }
-    if (auto existing = callOfferCache_.get(call.id)) {
+    if (auto existing = callOfferCache_->get(call.id)) {
       call.isVideo = existing->isVideo;
       call.isGroup = existing->isGroup;
       if (!call.callerPn) call.callerPn = existing->callerPn;
     }
     if (call.status == "reject" || call.status == "accept" || call.status == "timeout" || call.status == "terminate")
-      callOfferCache_.del(call.id);
+      callOfferCache_->del(call.id);
     ev.emit(CallUpdate{{call}});
   } catch (const std::exception& e) {
     log::error(std::string("error in handling call: ") + e.what());

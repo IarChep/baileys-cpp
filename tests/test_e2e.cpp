@@ -2934,3 +2934,138 @@ TEST(E2E, ConnectsAndTransfersMediaThroughProxies) {
   sock.reset();
   std::filesystem::remove_all(folder);
 }
+
+// Config::userDevicesCache / callOfferCache / msgRetryCounterCache /
+// placeholderResendCache, makeSignalRepository and logger replace the
+// socket's own.
+namespace {
+template <class V>
+struct CountingCache : utils::CacheStore<V> {
+  std::mutex m;
+  std::map<std::string, V> data;
+  int gets = 0, sets = 0, dels = 0;
+  std::optional<V> get(const std::string& k) override {
+    std::lock_guard<std::mutex> lk(m);
+    ++gets;
+    auto it = data.find(k);
+    return it == data.end() ? std::nullopt : std::optional<V>(it->second);
+  }
+  void set(const std::string& k, const V& v) override {
+    std::lock_guard<std::mutex> lk(m);
+    ++sets;
+    data[k] = v;
+  }
+  void del(const std::string& k) override {
+    std::lock_guard<std::mutex> lk(m);
+    ++dels;
+    data.erase(k);
+  }
+  void flushAll() override {
+    std::lock_guard<std::mutex> lk(m);
+    data.clear();
+  }
+};
+
+struct CountingRepository : signal::SignalRepository {
+  using SignalRepository::SignalRepository;
+  std::atomic<int> encrypts{0}, injects{0};
+  Encrypted encryptMessage(const std::string& jid, const Bytes& data) override {
+    ++encrypts;
+    return SignalRepository::encryptMessage(jid, data);
+  }
+  void injectE2ESession(const std::string& jid, const signal::PreKeyBundle& b) override {
+    ++injects;
+    SignalRepository::injectE2ESession(jid, b);
+  }
+};
+}  // namespace
+
+TEST(E2E, UsesConfiguredCachesRepositoryAndLogger) {
+  FakeWaServer server(Scenario::Normal);
+  const auto folder = tempDir("wa_e2e_pluggable");
+  {
+    auth::MultiFileAuthState pairingAuth(folder);
+    runPairing(server, pairingAuth);
+  }
+  const std::string peerJid = "15550009999@s.whatsapp.net";
+  BundlePeer peer;
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    server.usyncDevices["15551234567@s.whatsapp.net"] = {12};
+    server.usyncDevices[peerJid] = {0};
+    server.usyncLids[peerJid] = "88880009999@lid";
+    server.keyBundles["88880009999@lid"] = peer.bundle();
+  }
+  auto devices = std::make_shared<CountingCache<std::vector<JidWithDevice>>>();
+  auto calls = std::make_shared<CountingCache<WACallEvent>>();
+  auto retries = std::make_shared<CountingCache<int>>();
+  auto placeholders = std::make_shared<CountingCache<std::optional<WAMessage>>>();
+  CountingRepository* repo = nullptr;
+  std::mutex logMtx;
+  std::vector<std::string> logged;
+
+  auth::MultiFileAuthState auth(folder);
+  auth::Config cfg = noHistoryConfig(server);
+  cfg.userDevicesCache = devices;
+  cfg.callOfferCache = calls;
+  cfg.msgRetryCounterCache = retries;
+  cfg.placeholderResendCache = placeholders;
+  cfg.makeSignalRepository = [&](signal::SignalRepository::CredsProvider creds, auth::TransactionalKeyStore& keys,
+                                 signal::LIDMappingStore::PnToLidFn pnToLid) {
+    auto r = std::make_unique<CountingRepository>(std::move(creds), keys, std::move(pnToLid));
+    repo = r.get();
+    return r;
+  };
+  cfg.logger = [&](log::Level, const std::string& msg) {
+    std::lock_guard<std::mutex> lk(logMtx);
+    logged.push_back(msg);
+  };
+  const log::Level oldLevel = log::level();
+  log::setLevel(log::Level::Debug);
+  MessageEvents events;
+  auto sock = socket::makeWASocket(cfg, auth.state());
+  sock->ev.on<socket::CredsUpdate>([&](const socket::CredsUpdate&) { auth.saveCreds(); });
+  events.attach(*sock);
+  sock->connect();
+  ASSERT_TRUE(events.waitFor([&] { return events.open; }));
+  ASSERT_TRUE(repo);
+  EXPECT_EQ(&sock->signalRepository(), repo);
+
+  utils::AnyMessageContent text;
+  text.text = "through my repository";
+  const WAMessage sent = sock->sendMessage(peerJid, text);
+  auto stanza = server.waitForNode([&](const BinaryNode& n) { return n.tag == "message" && binary::attrOr(n, "id") == sent.key.id; });
+  ASSERT_TRUE(stanza);
+  EXPECT_EQ(peer.open(*stanza, peerJid, FakeWaServer::kJid).extendedtextmessage().text(), "through my repository");
+  EXPECT_GE(repo->encrypts.load(), 1);
+  EXPECT_EQ(repo->injects.load(), 1);  // the peer's pre-key bundle
+  {
+    std::lock_guard<std::mutex> lk(devices->m);
+    EXPECT_GE(devices->sets, 1);
+    EXPECT_TRUE(devices->data.count("15550009999"));
+  }
+
+  server.deliver({"call", {{"from", peerJid}, {"id", "CALLX"}, {"t", "1700000107"}},
+                  std::vector<BinaryNode>{BinaryNode{"offer", {{"call-id", "c-9"}, {"call-creator", peerJid}},
+                                                     std::vector<BinaryNode>{binary::node("audio")}}}});
+  ASSERT_TRUE(events.waitFor([&] { return !events.calls.empty(); }));
+  {
+    std::lock_guard<std::mutex> lk(calls->m);
+    EXPECT_TRUE(calls->data.count("c-9"));
+  }
+  // an undecryptable message: a retry receipt is counted in our cache
+  server.deliver({"message", {{"from", "15550008888@s.whatsapp.net"}, {"id", "BADX"}, {"t", "1700000108"}, {"type", "text"}},
+                  std::vector<BinaryNode>{binary::node("enc", {{"v", "2"}, {"type", "msg"}}, Bytes{1, 2, 3})}});
+  ASSERT_TRUE(server.waitForNode([&](const BinaryNode& n) { return n.tag == "receipt" && binary::attrOr(n, "type") == "retry"; }));
+  {
+    std::lock_guard<std::mutex> lk(retries->m);
+    EXPECT_GE(retries->sets, 1);
+  }
+  sock.reset();
+  log::setLevel(oldLevel);
+  {
+    std::lock_guard<std::mutex> lk(logMtx);
+    EXPECT_FALSE(logged.empty());  // the socket's threads logged into Config::logger
+  }
+  std::filesystem::remove_all(folder);
+}

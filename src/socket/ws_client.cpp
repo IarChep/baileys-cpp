@@ -168,6 +168,7 @@ void WsClient::wake() {
 }
 
 void WsClient::run() {
+  log::ThreadSinkScope logScope(&opts_.logger);
   uint16_t code = 1006;  // "abnormal closure": no close frame
   std::string reason;
   try {

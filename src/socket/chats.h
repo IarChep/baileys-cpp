@@ -87,7 +87,7 @@ class ChatsSocket : public WASocket {
   std::map<std::string, std::string> fetchProps();  // AB props (also fills serverProps)
   void cleanDirtyBits(const std::string& type, std::optional<int64_t> fromTimestamp = std::nullopt);
 
-  utils::PlaceholderResendCache& placeholderResendCache() { return placeholderResendCache_; }
+  utils::PlaceholderResendCache& placeholderResendCache() { return *placeholderResendCache_; }
 
   // AB props from fetchProps; Baileys' defaults until fetched.
   struct ServerProps {
@@ -120,7 +120,7 @@ class ChatsSocket : public WASocket {
   mutable std::mutex privacyMtx_;  // privacy settings, server props, sync state
   std::optional<std::map<std::string, std::string>> privacySettings_;
   ServerProps serverProps_;
-  utils::PlaceholderResendCache placeholderResendCache_;
+  std::shared_ptr<utils::PlaceholderResendCache> placeholderResendCache_;  // Config::placeholderResendCache
 
   SyncState syncState_ = SyncState::Connecting;
   bool initialBootstrapComplete_ = false, recentSyncComplete_ = false;

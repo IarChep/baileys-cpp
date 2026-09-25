@@ -15,11 +15,7 @@
 
 namespace wa::socket {
 
-struct JidWithDevice {
-  std::string user;
-  int device = 0;
-  std::string server;
-};
+using wa::JidWithDevice;
 
 struct DeviceWithJid : JidWithDevice {
   std::string jid;
@@ -114,7 +110,7 @@ class MessagesSendSocket : public NewsletterSocket {
   std::string getMediaHost() { return mediaHost(); }  // Baileys' name
 
   utils::MessageRetryManager* messageRetryManager() { return messageRetryManager_.get(); }
-  utils::TtlCache<std::string, std::vector<JidWithDevice>>& userDevicesCache() { return userDevicesCache_; }
+  utils::CacheStore<std::vector<JidWithDevice>>& userDevicesCache() { return *userDevicesCache_; }
 
  protected:
   std::mutex devicesMtx_;  // devicesMutex
@@ -130,7 +126,7 @@ class MessagesSendSocket : public NewsletterSocket {
   proto::Message patchMessage(const proto::Message& msg, const std::vector<std::string>& jids);
   void issueTcTokenAfterSend(const std::string& destinationJid, const std::string& tcTokenJid);
 
-  utils::TtlCache<std::string, std::vector<JidWithDevice>> userDevicesCache_;
+  std::shared_ptr<utils::CacheStore<std::vector<JidWithDevice>>> userDevicesCache_;  // Config::userDevicesCache
   std::unique_ptr<utils::MessageRetryManager> messageRetryManager_;
   std::mutex mediaMtx_;
   std::optional<MediaConnInfo> mediaConn_;

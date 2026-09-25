@@ -208,7 +208,7 @@ TEST(Messages, ProcessMessageEventsMatchBaileys) {
   auth::AuthCreds creds = auth::initAuthCreds();
   creds.me = auth::Me{"15550001111:7@s.whatsapp.net", "99990001111:7@lid", "Me", {}, {}};
   signal::SignalRepository repo([&]() { return creds; }, keys);
-  utils::PlaceholderResendCache cache(std::chrono::minutes(1));
+  utils::MemoryCacheStore<std::optional<WAMessage>> cache(std::chrono::minutes(1));
 
   json::forEachElement(V("process"), [&](yyjson_val* c) {
     const WAMessage msg = messageFromJson(json::get(c, "input"));

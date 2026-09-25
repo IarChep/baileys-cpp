@@ -8,14 +8,16 @@
 #include "binary/node_utils.h"        // BinaryNode helpers
 #include "config.h"                   // wa::auth::Config (SocketConfig), Browsers
 #include "logger.h"                   // log levels, custom sink
+#include "net/net.h"                  // parseUrl, proxies/TLS (net::connect), resolveTlsCaFile
 #include "socket/make_socket.h"       // makeWASocket
 #include "socket/version.h"           // fetchLatestWaWebVersion
 #include "socket/ws_client.h"         // resolveTlsCaFile
 #include "types/events.h"             // event structs (MessagesUpsert, ChatsUpdate, ...)
 #include "utils/audio.h"              // getAudioDuration / getAudioWaveform
+#include "utils/cache_store.h"        // CacheStore (Config caches), makeMemoryCacheStore
 #include "utils/event_buffer.h"       // EventBatch (eventBuffer().process)
 #include "utils/generics.h"           // normalizeMessageContent, getContentType, ...
-#include "utils/image.h"              // extractImageThumb / generateProfilePicture
+#include "utils/image.h"              // extractImageThumb / extractVideoThumb / generateProfilePicture
 #include "utils/link_preview.h"       // getUrlInfo
 #include "utils/media.h"              // MediaInput, downloadContentFromMessage, ...
 #include "utils/messages.h"           // AnyMessageContent, poll/event helpers, ...

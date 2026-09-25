@@ -100,6 +100,13 @@ struct CommunityLinkedGroups {
   std::vector<LinkedGroup> linkedGroups;
 };
 
+// A user's device (Signal/USync addressing).
+struct JidWithDevice {
+  std::string user;
+  int device = 0;
+  std::string server;
+};
+
 // WACallUpdateType
 struct WACallEvent {
   std::string chatId;

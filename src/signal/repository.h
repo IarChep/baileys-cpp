@@ -23,56 +23,58 @@ namespace wa::signal {
 ProtocolAddress jidToSignalProtocolAddress(const std::string& jid);
 SenderKeyName jidToSignalSenderKeyName(const std::string& group, const std::string& user);
 
+// Methods are virtual: Config::makeSignalRepository may return a subclass
+// that wraps or replaces them (Baileys' makeSignalRepository).
 class SignalRepository {
  public:
   using CredsProvider = std::function<auth::AuthCreds()>;
 
   SignalRepository(CredsProvider creds, auth::TransactionalKeyStore& keys,
                    LIDMappingStore::PnToLidFn pnToLid = {});
-  ~SignalRepository();
+  virtual ~SignalRepository();
 
   // type: "pkmsg" | "msg"
-  Bytes decryptMessage(const std::string& jid, const std::string& type, const Bytes& ciphertext);
+  virtual Bytes decryptMessage(const std::string& jid, const std::string& type, const Bytes& ciphertext);
   struct Encrypted {
     std::string type;  // "pkmsg" | "msg"
     Bytes ciphertext;
   };
-  Encrypted encryptMessage(const std::string& jid, const Bytes& data);
+  virtual Encrypted encryptMessage(const std::string& jid, const Bytes& data);
 
   struct GroupEncrypted {
     Bytes ciphertext;
     Bytes senderKeyDistributionMessage;
   };
-  GroupEncrypted encryptGroupMessage(const std::string& group, const std::string& meId, const Bytes& data);
-  Bytes decryptGroupMessage(const std::string& group, const std::string& authorJid, const Bytes& msg);
-  void processSenderKeyDistributionMessage(const std::string& groupId, const std::string& authorJid,
-                                           const Bytes& axolotlSenderKeyDistributionMessage);
-  Bytes getSenderKeyDistributionMessage(const std::string& group, const std::string& meId);
-  bool hasSenderKey(const std::string& group, const std::string& meId);
+  virtual GroupEncrypted encryptGroupMessage(const std::string& group, const std::string& meId, const Bytes& data);
+  virtual Bytes decryptGroupMessage(const std::string& group, const std::string& authorJid, const Bytes& msg);
+  virtual void processSenderKeyDistributionMessage(const std::string& groupId, const std::string& authorJid,
+                                                   const Bytes& axolotlSenderKeyDistributionMessage);
+  virtual Bytes getSenderKeyDistributionMessage(const std::string& group, const std::string& meId);
+  virtual bool hasSenderKey(const std::string& group, const std::string& meId);
 
   // Starts an outgoing session from a fetched pre-key bundle.
-  void injectE2ESession(const std::string& jid, const PreKeyBundle& session);
+  virtual void injectE2ESession(const std::string& jid, const PreKeyBundle& session);
 
   struct SessionInfo {
     Bytes baseKey;
     uint32_t registrationId;
   };
-  std::optional<SessionInfo> getSessionInfo(const std::string& jid);
+  virtual std::optional<SessionInfo> getSessionInfo(const std::string& jid);
   struct Validation {
     bool exists;
     std::string reason;
   };
-  Validation validateSession(const std::string& jid);
-  void deleteSession(const std::vector<std::string>& jids);
+  virtual Validation validateSession(const std::string& jid);
+  virtual void deleteSession(const std::vector<std::string>& jids);
   struct Migration {
     int migrated = 0, skipped = 0, total = 0;
   };
   // Moves a PN user's device sessions to its LID address.
-  Migration migrateSession(const std::string& fromJid, const std::string& toJid);
+  virtual Migration migrateSession(const std::string& fromJid, const std::string& toJid);
 
   std::string jidToSignalAddress(const std::string& jid) { return jidToSignalProtocolAddress(jid).toString(); }
-  LIDMappingStore& lidMapping() { return lidMapping_; }
-  void close();
+  virtual LIDMappingStore& lidMapping() { return lidMapping_; }
+  virtual void close();
 
  private:
   class Storage;

@@ -51,7 +51,9 @@ std::string contentText(const BinaryNode& n) {
 
 ChatsSocket::ChatsSocket(auth::Config cfg, auth::AuthState& auth)
     : WASocket(std::move(cfg), auth),
-      placeholderResendCache_(std::chrono::hours(1)) {  // DEFAULT_CACHE_TTLS.MSG_RETRY
+      placeholderResendCache_(config().placeholderResendCache
+                                  ? config().placeholderResendCache
+                                  : utils::makeMemoryCacheStore<std::optional<WAMessage>>(utils::kMsgRetryTtl)) {
   lastAppStateKeyId_ = creds().myAppStateKeyId;
   onNode("CB:presence", [this](const BinaryNode& n) { handlePresenceUpdate(n); });
   onNode("CB:chatstate", [this](const BinaryNode& n) { handlePresenceUpdate(n); });
@@ -279,7 +281,7 @@ void ChatsSocket::upsertMessage(const WAMessage& msg, const MessageUpsertType& t
   ctx.keyStore = &keys();
   ctx.signalRepository = &signalRepository();
   ctx.ev = &ev;
-  ctx.placeholderResendCache = &placeholderResendCache_;
+  ctx.placeholderResendCache = placeholderResendCache_.get();
   ctx.updateCreds = [this](const std::function<void(auth::AuthCreds&)>& m) { updateCreds(m); };
   ctx.getMessage = config().getMessage;
   ctx.processHistorySync = [this](const proto::Message_HistorySyncNotification& h, const WAMessage& m, bool latest) {

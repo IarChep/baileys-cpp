@@ -8,6 +8,7 @@
 #include <thread>
 
 #include "common.h"
+#include "logger.h"
 
 namespace wa::net {
 class Stream;
@@ -29,6 +30,7 @@ struct WsOptions {
   std::string origin;  // Origin header (Baileys: https://web.whatsapp.com)
   std::map<std::string, std::string> headers;  // extra handshake headers
   int connectTimeoutMs = 20'000;               // TCP + proxy + TLS + upgrade
+  log::Sink logger;  // what the I/O thread (and the callbacks on it) log; empty = global
 };
 
 // Binary WebSocket client (RFC 6455) of the socket: one I/O thread per

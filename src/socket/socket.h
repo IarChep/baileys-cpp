@@ -242,6 +242,7 @@ class WASocket {
   auth::AuthState& auth_;
   std::shared_ptr<auth::TransactionalKeyStore> keys_;
   std::unique_ptr<signal::SignalRepository> signalRepository_;
+  log::Sink logSink_;  // Config::logger, serialized; installed on the socket's threads
   std::unique_ptr<EventBuffer> evBuffer_;
   std::atomic<bool> didStartBuffer_{false};
   crypto::KeyPair ephemeral_;

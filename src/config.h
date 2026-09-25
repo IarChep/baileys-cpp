@@ -10,6 +10,9 @@
 #include "common.h"
 #include "types/contact.h"
 #include "types/message.h"
+#include "logger.h"
+#include "signal/repository.h"
+#include "utils/cache_store.h"
 
 namespace wa::utils {
 class MediaCache;
@@ -18,8 +21,8 @@ class MediaCache;
 namespace wa::auth {
 
 // Bundled WA Web version (Baileys/src/Defaults/baileys-version.json). WhatsApp
-// rejects stale clients (`<failure reason="405">`), so main() refreshes it at
-// startup from web.whatsapp.com/sw.js via fetchLatestWaWebVersion().
+// rejects stale clients (`<failure reason="405">`), so refresh it at
+// startup from web.whatsapp.com/sw.js via fetchLatestWaWebVersion() (the examples do).
 constexpr std::array<int, 3> kDefaultWaVersion{2, 3000, 1043857760};
 
 // browser-utils.ts Browsers: [os, browser] presets (Baileys adds an OS
@@ -135,6 +138,31 @@ struct Config {
   int linkPreviewImageThumbnailWidth = 192;
   // Group metadata cache for sends (avoids a w:g2 query per group message).
   std::function<std::optional<GroupMetadata>(const std::string& jid)> cachedGroupMetadata;
+
+  // ---- pluggable caches (SocketConfig) ----
+  // Unset = in memory with Baileys' DEFAULT_CACHE_TTLS. Set your own
+  // utils::CacheStore to share them between sockets or persist them.
+  // "<message id>:<participant>" -> retry receipts sent for it (1 h)
+  std::shared_ptr<utils::CacheStore<int>> msgRetryCounterCache;
+  // user -> its devices, from USync (5 min)
+  std::shared_ptr<utils::CacheStore<std::vector<JidWithDevice>>> userDevicesCache;
+  // call id -> the offer, to complete later call updates (5 min)
+  std::shared_ptr<utils::CacheStore<WACallEvent>> callOfferCache;
+  // message id -> placeholder resend requested for it (1 h)
+  std::shared_ptr<utils::CacheStore<std::optional<WAMessage>>> placeholderResendCache;
+
+  // SocketConfig.makeSignalRepository: builds the socket's Signal layer.
+  // Unset = signal::SignalRepository (the libsignal port). Return a subclass
+  // to wrap or replace it (its methods are virtual).
+  std::function<std::unique_ptr<signal::SignalRepository>(signal::SignalRepository::CredsProvider creds,
+                                                          auth::TransactionalKeyStore& keys,
+                                                          signal::LIDMappingStore::PnToLidFn pnToLid)>
+      makeSignalRepository;
+
+  // SocketConfig.logger: receives what this socket logs from its own threads
+  // (worker, timers, WebSocket I/O), instead of the process-wide
+  // log::setSink. Levels still come from log::setLevel / WA_LOG_LEVEL.
+  log::Sink logger;
 };
 
 }  // namespace wa::auth
