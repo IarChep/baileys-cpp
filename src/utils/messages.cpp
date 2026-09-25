@@ -172,7 +172,11 @@ proto::Message prepareWAMessageMedia(const MediaMessageInput& in, const MediaTyp
     }
   }
   google::protobuf::Message& media = *m.GetReflection()->MutableMessage(&m, field);
-  const Bytes plain = cacheHit ? Bytes{} : readMediaInput(in.media, opts.tlsCaFile);
+  HttpOptions fetch;
+  fetch.tlsCaFile = opts.tlsCaFile;
+  fetch.proxy = opts.proxy;
+  fetch.headers = opts.httpHeaders;
+  const Bytes plain = cacheHit ? Bytes{} : readMediaInput(in.media, fetch);
 
   if (cacheHit) {
     // the stored upload, with this call's fields applied below
@@ -210,7 +214,7 @@ proto::Message prepareWAMessageMedia(const MediaMessageInput& in, const MediaTyp
           height = static_cast<uint32_t>(thumb.height);
         }
       }
-      // (video thumbnails need a video decoder: pass jpegThumbnail yourself)
+      if (mediaType == "video" && !jpegThumbnail) jpegThumbnail = extractVideoThumb(plain, 32, opts.ffmpegPath);
       if (mediaType == "audio" && !seconds)
         if (auto d = getAudioDuration(plain)) seconds = static_cast<uint32_t>(*d);  // uint32 field: truncated
       if (mediaType == "audio" && in.ptt && !waveform) waveform = getAudioWaveform(plain);
@@ -343,9 +347,13 @@ proto::Message generateWAMessageContent(const AnyMessageContent& c, const Messag
     *m.mutable_listresponsemessage() = *c.listReply;
   } else if (c.event) {
     const EventContent& e = *c.event;
+    auto* em = m.mutable_eventmessage();
+    if (!e.call.empty() && opts.getCallLink) {
+      if (const auto token = opts.getCallLink(e.call, e.startDateMs / 1000))
+        em->set_joinlink((e.call == "audio" ? CALL_AUDIO_PREFIX : CALL_VIDEO_PREFIX) + *token);
+    }
     const Bytes secret = e.messageSecret ? *e.messageSecret : crypto::randomBytes(32);
     m.mutable_messagecontextinfo()->set_messagesecret(toStr(secret));
-    auto* em = m.mutable_eventmessage();
     em->set_name(e.name);
     em->set_description(e.description);
     em->set_starttime(e.startDateMs / 1000);

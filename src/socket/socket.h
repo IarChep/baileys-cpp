@@ -24,6 +24,7 @@
 #include "signal/repository.h"
 #include "socket/usync.h"
 #include "socket/ws_client.h"
+#include "utils/http.h"
 
 namespace wa::socket {
 
@@ -190,6 +191,8 @@ class WASocket {
 
   bool isOpen() const;  // the WebSocket is open
   const auth::Config& config() const { return cfg_; }
+  // HTTP settings from the config: CA bundle, fetchAgent proxy, options.headers.
+  utils::HttpOptions httpOptions() const;
 
   // Runs `task` on the worker after `delay` (setTimeout). Returns an id for
   // cancelScheduled(); tasks still pending when the socket ends are dropped.

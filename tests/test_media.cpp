@@ -2,7 +2,10 @@
 // (tests/interop/gen_messages.mjs -> messages_vectors.json, "media").
 #include <gtest/gtest.h>
 
+#include <cstdlib>
+#include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <random>
 #include <sstream>
 
@@ -342,6 +345,39 @@ TEST(Image, ThumbnailsAndProfilePictures) {
   EXPECT_EQ(picInfo.width, 640);
   EXPECT_EQ(picInfo.height, 640);
   EXPECT_THROW(utils::extractImageThumb(Bytes{1, 2, 3}), WaError);
+}
+
+// Baileys runs ffmpeg for video thumbnails; so does the port. Skipped when
+// ffmpeg is not installed.
+TEST(Image, VideoThumbnailViaFfmpeg) {
+  EXPECT_FALSE(utils::extractVideoThumb(Bytes{1, 2, 3}, 32, "/nonexistent/ffmpeg").has_value());
+  if (std::system("ffmpeg -version >/dev/null 2>&1") != 0) GTEST_SKIP() << "ffmpeg not installed";
+  const auto dir = std::filesystem::temp_directory_path();
+  const auto mp4 = dir / "baileys-test-clip.mp4";
+  const std::string cmd = "ffmpeg -loglevel error -y -f lavfi -i testsrc=size=160x120:rate=5 -t 1 -pix_fmt yuv420p '" +
+                          mp4.string() + "'";
+  ASSERT_EQ(std::system(cmd.c_str()), 0);
+  std::ifstream f(mp4, std::ios::binary);
+  const Bytes video((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  std::filesystem::remove(mp4);
+  ASSERT_FALSE(video.empty());
+
+  const auto thumb = utils::extractVideoThumb(video);
+  ASSERT_TRUE(thumb.has_value());
+  const utils::ImageThumb info = utils::extractImageThumb(*thumb);
+  EXPECT_EQ(info.width, 32);
+  EXPECT_EQ(info.height, 24);  // scale=32:-1 keeps the aspect
+  EXPECT_FALSE(utils::extractVideoThumb(Bytes{1, 2, 3}).has_value());  // not a video
+
+  // prepareWAMessageMedia fills videoMessage.jpegThumbnail
+  utils::MediaMessageInput in;
+  in.media = utils::MediaInput::fromBytes(video);
+  utils::MessageGenerationOptions opts;
+  opts.upload = [](const Bytes&, const utils::MediaType&, const std::string&) {
+    return utils::MediaUploadResult{"https://mmg.whatsapp.net/x", "/x"};
+  };
+  const proto::Message m = utils::prepareWAMessageMedia(in, "video", opts);
+  EXPECT_EQ(m.videomessage().jpegthumbnail(), std::string(thumb->begin(), thumb->end()));
 }
 
 TEST(Audio, DurationFromContainers) {

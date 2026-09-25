@@ -306,6 +306,7 @@ std::optional<UrlInfo> getUrlInfo(const std::string& text, const UrlInfoOptions&
 
   HttpOptions http;
   http.tlsCaFile = opts.tlsCaFile;
+  http.proxy = opts.proxy;
   http.headers = opts.headers;
   http.timeoutSecs = std::max(1, (opts.timeoutMs + 999) / 1000);
   http.followRedirects = false;  // followed here, to know the final URL
@@ -342,6 +343,8 @@ std::optional<UrlInfo> getUrlInfo(const std::string& text, const UrlInfoOptions&
       MessageGenerationOptions gen;
       gen.upload = opts.uploadImage;
       gen.tlsCaFile = opts.tlsCaFile;
+      gen.proxy = opts.proxy;
+      gen.httpHeaders = opts.headers;
       gen.mediaTypeOverride = "thumbnail-link";
       const proto::Message m = prepareWAMessageMedia(img, "image", gen);
       if (m.imagemessage().has_jpegthumbnail())

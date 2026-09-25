@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include "WAProto.pb.h"
 #include "binary/node.h"
 
 // Port of Baileys/src/WABinary/generic-utils.ts (+ small attr helpers).
@@ -33,6 +34,10 @@ void assertNodeErrorFree(const BinaryNode& node);
 
 // <tag name|config_code=.. value|config_value=../> children -> map
 std::map<std::string, std::string> reduceToDictionary(const BinaryNode& node, std::string_view tag);
+
+// getBinaryNodeMessages: the <message> children, each decoded as a
+// WebMessageInfo (undecodable ones are skipped).
+std::vector<proto::WebMessageInfo> getBinaryNodeMessages(const BinaryNode& node);
 
 // Debug rendering, like binaryNodeToString.
 std::string toString(const BinaryNode& node, int indent = 0);

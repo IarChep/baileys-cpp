@@ -69,7 +69,7 @@ std::vector<std::string> BusinessSocket::uploadNecessaryImages(const std::vector
       urls.push_back(img.url);  // already on WhatsApp
       continue;
     }
-    const Bytes data = utils::readMediaInput(img, config().tlsCaFile);
+    const Bytes data = utils::readMediaInput(img, httpOptions());
     const utils::MediaUploadResult r =
         waUploadToServer(data, "product-catalog-image", base64Encode(crypto::sha256(data)));
     urls.push_back(utils::getUrlFromDirectPath(r.directPath));
@@ -148,7 +148,7 @@ BinaryNode BusinessSocket::updateBusinessProfile(const utils::UpdateBusinessProf
 }
 
 std::string BusinessSocket::updateCoverPhoto(const utils::MediaInput& photo) {
-  const Bytes data = utils::readMediaInput(photo, config().tlsCaFile);
+  const Bytes data = utils::readMediaInput(photo, httpOptions());
   const utils::MediaUploadResult r = waUploadToServer(data, "biz-cover-photo", base64Encode(crypto::sha256(data)));
   businessProfileQuery({node("cover_photo",
                              {{"id", r.fbid}, {"op", "update"}, {"token", r.metaHmac}, {"ts", std::to_string(r.ts)}})});

@@ -4,6 +4,7 @@
 #include <cstdio>
 
 #include "auth/prekeys.h"
+#include "utils/media.h"
 #include "auth/validate_connection.h"
 #include "binary/binary.h"
 #include "binary/jid.h"
@@ -87,10 +88,15 @@ WASocket::WASocket(auth::Config cfg, auth::AuthState& authState)
   // routingInfo travels in the Noise intro header only. Baileys' `?ED=` query
   // branch compares url.protocol to 'wss' (Node reports 'wss:'), so it never
   // fires in practice; we match the behaviour that is known to work.
-  const bool tls = cfg_.waWebSocketUrl.rfind("wss://", 0) == 0;
-  ws_ = std::make_unique<WsClient>(cfg_.waWebSocketUrl, tls ? resolveTlsCaFile(cfg_.tlsCaFile) : "");
+  WsOptions wsOpts;
+  if (cfg_.waWebSocketUrl.rfind("wss://", 0) == 0) wsOpts.tlsCaFile = resolveTlsCaFile(cfg_.tlsCaFile);
+  wsOpts.proxy = cfg_.agent;
+  wsOpts.origin = utils::DEFAULT_ORIGIN;
+  wsOpts.headers = cfg_.options.headers;
+  wsOpts.connectTimeoutMs = cfg_.connectTimeoutMs;
+  ws_ = std::make_unique<WsClient>(cfg_.waWebSocketUrl, wsOpts);
 
-  // IX thread callbacks: never let an exception escape (it would abort).
+  // I/O thread callbacks: never let an exception escape.
   ws_->onOpen = [this]() {
     std::lock_guard<std::mutex> lk(noiseMtx_);
     try {
@@ -129,7 +135,15 @@ void WASocket::shutdown() {
   end(kConnectionClosed, "Connection Closed");  // no-op if already ended
   if (worker_.joinable()) worker_.join();
   if (qrTimer_.joinable()) qrTimer_.join();
-  ws_.reset();  // joins IX's thread; its callbacks see closed_ and return
+  ws_.reset();  // joins the I/O thread; its callbacks see closed_ and return
+}
+
+utils::HttpOptions WASocket::httpOptions() const {
+  utils::HttpOptions http;
+  http.tlsCaFile = cfg_.tlsCaFile;
+  http.proxy = cfg_.fetchAgent;
+  http.headers = cfg_.options.headers;
+  return http;
 }
 
 void WASocket::connect() {
@@ -243,7 +257,9 @@ void WASocket::schedulerLoop() {
     }
     auto first = scheduled_.begin();
     if (first->first > Clock::now()) {
-      schedCv_.wait_until(lk, first->first);
+      // a copy: the node may be erased (cancel/stop) while we wait
+      const Clock::time_point due = first->first;
+      schedCv_.wait_until(lk, due);
       continue;
     }
     std::function<void()> task = std::move(first->second.second);

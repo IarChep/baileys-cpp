@@ -93,4 +93,15 @@ Bytes encodeBigEndian(uint64_t value, size_t t) {
   return a;
 }
 
+std::vector<proto::WebMessageInfo> getBinaryNodeMessages(const BinaryNode& node) {
+  std::vector<proto::WebMessageInfo> msgs;
+  for (const auto& item : getAllChildren(node)) {
+    if (item.tag != "message") continue;
+    const auto* bytes = std::get_if<Bytes>(&item.content);
+    proto::WebMessageInfo m;
+    if (bytes && m.ParseFromArray(bytes->data(), static_cast<int>(bytes->size()))) msgs.push_back(std::move(m));
+  }
+  return msgs;
+}
+
 }  // namespace wa::binary

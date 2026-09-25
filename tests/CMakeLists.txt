@@ -35,7 +35,8 @@ add_test(NAME validate COMMAND test_validate_connection)
 # Offline end-to-end: fake WA server (server-side Noise XX + test cert root)
 # drives connect -> QR -> pair-success -> 515 -> relogin -> success.
 add_executable(test_e2e test_e2e.cpp)
-target_link_libraries(test_e2e PRIVATE baileys-cpp ixwebsocket ZLIB::ZLIB GTest::gtest_main)  # fake server
+target_link_libraries(test_e2e PRIVATE baileys-cpp ixwebsocket mbedtls mbedx509 mbedcrypto ZLIB::ZLIB
+  GTest::gtest_main)  # fake server, test proxies
 add_test(NAME e2e COMMAND test_e2e)
 set_tests_properties(e2e PROPERTIES TIMEOUT 120)
 
@@ -87,3 +88,10 @@ add_executable(test_appstate test_appstate.cpp)
 target_link_libraries(test_appstate PRIVATE baileys-cpp GTest::gtest_main)
 target_compile_definitions(test_appstate PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
 add_test(NAME appstate COMMAND test_appstate)
+
+# Networking: HTTP/WebSocket clients, TLS verification, HTTP CONNECT / SOCKS
+# proxies, against local servers (IXWebSocket's WebSocket server + test ones).
+add_executable(test_net test_net.cpp)
+target_link_libraries(test_net PRIVATE baileys-cpp ixwebsocket mbedtls mbedx509 mbedcrypto ZLIB::ZLIB GTest::gtest_main)
+add_test(NAME net COMMAND test_net)
+set_tests_properties(net PROPERTIES TIMEOUT 120)

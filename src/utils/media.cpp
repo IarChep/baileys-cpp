@@ -90,15 +90,19 @@ MediaKeys getMediaKeys(const Bytes& mediaKey, const MediaType& type) {
 }
 
 Bytes readMediaInput(const MediaInput& input, const std::string& tlsCaFile) {
+  HttpOptions http;
+  http.tlsCaFile = tlsCaFile;
+  return readMediaInput(input, http);
+}
+
+Bytes readMediaInput(const MediaInput& input, const HttpOptions& http) {
   if (!input.filePath.empty()) {
     std::ifstream f(input.filePath, std::ios::binary);
     if (!f) throw WaError("cannot read media file: " + input.filePath, 400);
     return Bytes(std::istreambuf_iterator<char>(f), {});
   }
   if (!input.url.empty()) {
-    HttpOptions opts;
-    opts.tlsCaFile = tlsCaFile;
-    const HttpResult r = httpRequest("GET", input.url, "", opts);
+    const HttpResult r = httpRequest("GET", input.url, "", http);
     if (r.status < 200 || r.status >= 300)
       throw WaError("failed to fetch media from " + input.url + ": " +
                         (r.error.empty() ? "HTTP " + std::to_string(r.status) : r.error),
@@ -237,6 +241,7 @@ void downloadContentFromMessage(const DownloadableMessage& media, const MediaTyp
   MediaDecryptor dec(getMediaKeys(media.mediaKey, type), gated, opts.startByte, opts.endByte);
   HttpOptions http;
   http.tlsCaFile = opts.tlsCaFile;
+  http.proxy = opts.proxy;
   http.timeoutSecs = opts.timeoutSecs;
   http.headers = opts.headers;
   http.headers["Origin"] = DEFAULT_ORIGIN;

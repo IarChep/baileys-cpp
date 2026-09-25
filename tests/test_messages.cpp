@@ -985,3 +985,30 @@ TEST(Logger, CustomSink) {
   EXPECT_EQ(got[0].second, "shown");
   EXPECT_EQ(got[1].first, log::Level::Error);
 }
+
+TEST(Messages, EventCallCreatesJoinLink) {
+  utils::AnyMessageContent c;
+  utils::EventContent e;
+  e.name = "Standup";
+  e.startDateMs = 1700000000999;
+  e.call = "audio";
+  c.event = e;
+  utils::MessageGenerationOptions opts;
+  std::string gotType;
+  int64_t gotStart = 0;
+  opts.getCallLink = [&](const std::string& type, int64_t start) -> std::optional<std::string> {
+    gotType = type;
+    gotStart = start;
+    return "TOKEN";
+  };
+  auto m = utils::generateWAMessageContent(c, opts);
+  EXPECT_EQ(gotType, "audio");
+  EXPECT_EQ(gotStart, 1700000000);
+  EXPECT_EQ(m.eventmessage().joinlink(), "https://call.whatsapp.com/voice/TOKEN");
+
+  c.event->call = "video";
+  EXPECT_EQ(utils::generateWAMessageContent(c, opts).eventmessage().joinlink(),
+            "https://call.whatsapp.com/video/TOKEN");
+  c.event->call.clear();
+  EXPECT_FALSE(utils::generateWAMessageContent(c, opts).eventmessage().has_joinlink());
+}

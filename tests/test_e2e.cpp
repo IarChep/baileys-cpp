@@ -14,6 +14,7 @@
 #include <zlib.h>
 #include <ixwebsocket/IXHttpServer.h>
 #include <ixwebsocket/IXWebSocketServer.h>
+#include "net_test_util.h"
 
 #include <algorithm>
 #include <chrono>
@@ -130,6 +131,7 @@ class FakeWaServer {
  public:
   static constexpr const char* kJid = "15551234567:12@s.whatsapp.net";
   static constexpr const char* kLid = "123456789:12@lid";
+  std::map<std::string, std::string> wsHeaders;  // of the last WebSocket upgrade
 
   explicit FakeWaServer(Scenario scenario)
       : scenario_(scenario), port_(freePort()), server_(port_, "127.0.0.1") {
@@ -142,6 +144,11 @@ class FakeWaServer {
         [this](std::shared_ptr<ix::ConnectionState>, ix::WebSocket& ws,
                const ix::WebSocketMessagePtr& msg) {
           std::lock_guard<std::mutex> lk(mtx_);
+          if (msg->type == ix::WebSocketMessageType::Open) {
+            wsHeaders.clear();
+            for (const auto& [k, v] : msg->openInfo.headers) wsHeaders[k] = v;
+            return;
+          }
           if (msg->type == ix::WebSocketMessageType::Close) {
             conns_.erase(&ws);  // the address may be reused by the next client
             if (pairingWs_ == &ws) pairingWs_ = nullptr;
@@ -1268,6 +1275,7 @@ class FakeMediaServer {
   std::map<std::string, std::string> blobs;  // direct path -> stored bytes
   std::set<std::string> expired;
   std::vector<std::string> uploadPaths;       // request paths of the uploads
+  std::map<std::string, std::string> uploadHeaders;  // of the last upload
   std::vector<std::string> ranges;            // Range headers of downloads
   std::map<std::string, std::string> redirects;     // path -> Location (301)
   std::map<std::string, std::string> contentTypes;  // path -> Content-Type for plain pages
@@ -1280,6 +1288,8 @@ class FakeMediaServer {
   ix::HttpResponsePtr handle(const ix::HttpRequest& req) {
     if (req.method == "POST") {
       uploadPaths.push_back(req.uri);
+      uploadHeaders.clear();
+      for (const auto& [k, v] : req.headers) uploadHeaders[k] = v;
       if (req.uri.find("auth=MEDIA-AUTH") == std::string::npos) return respond(401, "{}");
       const std::string token = req.uri.substr(req.uri.rfind("token=") + 6);
       const std::string path = "/v/t62.7118-24/" + std::to_string(blobs.size()) + "_" + token;
@@ -2859,4 +2869,68 @@ TEST(E2E, MediaCacheUploadsUrlMediaOnce) {
   utils::prepareWAMessageMedia(local, "image", opts);
   utils::prepareWAMessageMedia(local, "image", opts);
   EXPECT_EQ(uploads, 3);
+}
+
+// Config::agent (WebSocket proxy), fetchAgent (HTTP proxy) and
+// options.headers: login through a SOCKS5 proxy, media up- and download
+// through an HTTP CONNECT proxy, both with credentials.
+TEST(E2E, ConnectsAndTransfersMediaThroughProxies) {
+  FakeWaServer server(Scenario::Normal);
+  FakeMediaServer media;
+  nettest::Proxy wsProxy(nettest::Proxy::Kind::Socks5, "wa", "pw");
+  nettest::Proxy httpProxy(nettest::Proxy::Kind::HttpConnect, "media", "pw2");
+  const auto folder = tempDir("wa_e2e_proxy");
+  {
+    auth::MultiFileAuthState pairingAuth(folder);
+    runPairing(server, pairingAuth);
+  }
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    server.mediaHost = media.host();
+  }
+  auth::MultiFileAuthState auth(folder);
+  auth::Config cfg = noHistoryConfig(server);
+  cfg.agent = wsProxy.url();
+  cfg.fetchAgent = httpProxy.url();
+  cfg.options.headers["X-Client"] = "baileys-cpp-test";
+  cfg.mediaUrlScheme = "http";
+  auto sock = socket::makeWASocket(cfg, auth.state());
+  Updates up;
+  sock->ev.on<socket::CredsUpdate>([&](const socket::CredsUpdate&) { auth.saveCreds(); });
+  sock->ev.on<socket::ConnectionUpdate>(std::ref(up));
+  sock->connect();
+  ASSERT_TRUE(up.waitFor([&] { return up.open; })) << "no open through the SOCKS5 proxy";
+  EXPECT_EQ(wsProxy.connections(), 1);
+  ASSERT_EQ(wsProxy.targets().size(), 1u);
+  EXPECT_EQ("ws://" + wsProxy.targets()[0] + "/ws/chat", server.url());
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    EXPECT_EQ(server.wsHeaders["Origin"], "https://web.whatsapp.com");
+    EXPECT_EQ(server.wsHeaders["X-Client"], "baileys-cpp-test");
+  }
+
+  // upload + download of an encrypted blob, both through the HTTP proxy
+  const Bytes plain = patterned(100'000, 3);
+  const utils::EncryptedMedia enc = utils::encryptMedia(plain, "document");
+  const utils::MediaUploadResult upl = sock->waUploadToServer(enc.encrypted, "document", base64Encode(enc.fileEncSha256));
+  {
+    std::lock_guard<std::mutex> lk(media.mtx);
+    EXPECT_EQ(media.uploadHeaders["X-Client"], "baileys-cpp-test");
+    EXPECT_EQ(media.uploadHeaders["Origin"], "https://web.whatsapp.com");
+  }
+  WAMessage msg;
+  msg.key.remoteJid = "15550001111@s.whatsapp.net";
+  msg.key.id = "PROXYDOC";
+  auto* doc = msg.mutableMessage()->mutable_documentmessage();
+  doc->set_url(upl.mediaUrl);
+  doc->set_directpath(upl.directPath);
+  doc->set_mediakey(toStr(enc.mediaKey));
+  doc->set_fileencsha256(toStr(enc.fileEncSha256));
+  doc->set_filesha256(toStr(enc.fileSha256));
+  doc->set_filelength(enc.fileLength);
+  EXPECT_EQ(sock->downloadMediaMessage(msg), plain);
+  EXPECT_EQ(httpProxy.connections(), 2);
+  for (const auto& t : httpProxy.targets()) EXPECT_EQ(t, media.host());
+  sock.reset();
+  std::filesystem::remove_all(folder);
 }

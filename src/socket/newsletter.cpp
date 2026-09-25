@@ -152,7 +152,7 @@ std::string NewsletterSocket::newsletterUpdateDescription(const std::string& jid
 
 std::string NewsletterSocket::newsletterUpdatePicture(const std::string& jid, const utils::MediaInput& content) {
   NewsletterUpdate u;
-  u.picture = base64Encode(utils::generateProfilePicture(utils::readMediaInput(content, config().tlsCaFile)));
+  u.picture = base64Encode(utils::generateProfilePicture(utils::readMediaInput(content, httpOptions())));
   return newsletterUpdate(jid, u);
 }
 

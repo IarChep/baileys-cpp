@@ -382,6 +382,8 @@ void ChatsSocket::processHistorySync(const proto::Message_HistorySyncNotificatio
 utils::MediaDownloadOptions ChatsSocket::mediaDownloadOptions() const {
   utils::MediaDownloadOptions opts;
   opts.tlsCaFile = config().tlsCaFile;
+  opts.proxy = config().fetchAgent;
+  opts.headers = config().options.headers;
   opts.scheme = config().mediaUrlScheme;
   return opts;
 }
@@ -753,7 +755,7 @@ std::optional<std::string> ChatsSocket::profilePictureUrl(const std::string& jid
 void ChatsSocket::updateProfilePicture(const std::string& jid, const utils::MediaInput& content, int width,
                                        int height) {
   if (jid.empty()) throw WaError("Illegal no-jid profile update. Please specify either your ID or the ID of the chat you wish to update");
-  const Bytes img = utils::generateProfilePicture(utils::readMediaInput(content, config().tlsCaFile), width, height);
+  const Bytes img = utils::generateProfilePicture(utils::readMediaInput(content, httpOptions()), width, height);
   const auto me = user();
   BinaryNode iq = node("iq", {{"to", S_WHATSAPP_NET}, {"type", "set"}, {"xmlns", "w:profile:picture"}},
                        std::vector<BinaryNode>{node("picture", {{"type", "image"}}, img)});

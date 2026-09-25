@@ -14,15 +14,16 @@ using Socket = wa::socket::WASocketFull;
 struct Options {
   std::string authFolder = "auth_info";  // --auth DIR (Baileys' useMultiFileAuthState folder)
   std::string pairPhone;                 // --pair PHONE: log in with a pairing code
+  std::string proxy;                     // --proxy URL (Config::agent + fetchAgent)
   std::vector<std::string> args;         // everything else, in order
 };
 
-// Parses --auth, --pair, --verbose/--debug (log level) and --help (prints
+// Parses --auth, --pair, --proxy, --verbose/--debug (log level) and --help (prints
 // `usage` + the common flags and exits); the rest ends up in Options::args.
 Options parseArgs(int argc, char** argv, const std::string& usage);
 
-// A Config with a CA bundle and the current WA Web version (WhatsApp rejects
-// old ones with 405).
+// A Config with a CA bundle, the current WA Web version (WhatsApp rejects
+// old ones with 405) and the --proxy of parseArgs() as agent + fetchAgent.
 wa::auth::Config makeConfig();
 
 void printQr(const std::string& data);

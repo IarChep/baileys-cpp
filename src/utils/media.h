@@ -9,6 +9,7 @@
 #include "WAProto.pb.h"
 #include "binary/node.h"
 #include "common.h"
+#include "utils/http.h"
 #include "crypto/cipher.h"
 #include "types/message.h"
 
@@ -59,7 +60,8 @@ struct MediaInput {
   }
 };
 
-// Reads the whole input (fetching URLs over HTTP(S)).
+// Reads the whole input (fetching URLs over HTTP(S) with `http`).
+Bytes readMediaInput(const MediaInput& input, const HttpOptions& http);
 Bytes readMediaInput(const MediaInput& input, const std::string& tlsCaFile = "");
 
 struct EncryptedMedia {
@@ -117,6 +119,7 @@ struct MediaDownloadOptions {
   std::string host;            // media host override
   std::string scheme = "https";  // tests serve media over plain http
   std::string tlsCaFile;
+  std::string proxy;  // Config::fetchAgent
   int timeoutSecs = 60;
   std::map<std::string, std::string> headers;
 };

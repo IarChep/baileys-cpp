@@ -16,6 +16,7 @@ struct UrlInfoOptions {
   int thumbnailWidth = 192;  // THUMBNAIL_WIDTH_PX
   int timeoutMs = 3000;
   std::string tlsCaFile;
+  std::string proxy;  // Config::fetchAgent
   std::map<std::string, std::string> headers;
   // Set (generateHighQualityLinkPreview) to upload the full image as the
   // preview's high-quality thumbnail.

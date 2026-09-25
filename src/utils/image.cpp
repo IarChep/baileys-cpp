@@ -5,10 +5,25 @@
 #include <stb_image_write.h>
 
 #include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <cmath>
 #include <memory>
 
+#include "crypto/cipher.h"
+#include "logger.h"
 #include "wa_error.h"
+
+#ifndef _WIN32
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
+extern char** environ;
+#endif
 
 namespace wa::utils {
 
@@ -65,6 +80,70 @@ Bytes generateProfilePicture(const Bytes& image, int width, int height) {
   const int x = (d.w - cw) / 2, y = (d.h - ch) / 2;
   const unsigned char* origin = d.px.get() + (static_cast<size_t>(y) * d.w + x) * 3;
   return resizeToJpeg(origin, cw, ch, d.w * 3, width, height);
+}
+
+std::optional<Bytes> extractVideoThumb(const Bytes& video, int width, const std::string& ffmpegPath) {
+#ifdef _WIN32
+  (void)video, (void)width, (void)ffmpegPath;
+  return std::nullopt;
+#else
+  namespace fs = std::filesystem;
+  std::error_code ec;
+  const fs::path dir = fs::temp_directory_path(ec);
+  if (ec) return std::nullopt;
+  const std::string tag = toHex(crypto::randomBytes(8));
+  const fs::path in = dir / ("baileys-vid-" + tag);
+  const fs::path out = dir / ("baileys-thumb-" + tag + ".jpg");
+  struct Cleanup {
+    fs::path a, b;
+    ~Cleanup() {
+      std::error_code e;
+      fs::remove(a, e);
+      fs::remove(b, e);
+    }
+  } cleanup{in, out};
+  {
+    std::ofstream f(in, std::ios::binary);
+    f.write(reinterpret_cast<const char*>(video.data()), static_cast<std::streamsize>(video.size()));
+    if (!f) return std::nullopt;
+  }
+  // ffmpeg -ss 00:00:00 -i IN -y -vf scale=W:-1 -vframes 1 -f image2 OUT
+  // (argv, not a shell: paths never get interpreted)
+  const std::string exe = ffmpegPath.empty() ? "ffmpeg" : ffmpegPath;
+  const std::string scale = "scale=" + std::to_string(width) + ":-1";
+  const std::string inS = in.string(), outS = out.string();
+  std::vector<std::string> args = {exe,  "-ss",  "00:00:00", "-i",     inS,  "-y",   "-vf",
+                                   scale, "-vframes", "1",   "-f", "image2", outS};
+  std::vector<char*> argv;
+  for (auto& a : args) argv.push_back(a.data());
+  argv.push_back(nullptr);
+
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  // ffmpeg's banner/progress would land on our stdout/stderr
+  posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
+  posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
+  posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
+  pid_t pid = 0;
+  const int rc = posix_spawnp(&pid, exe.c_str(), &actions, nullptr, argv.data(), environ);
+  posix_spawn_file_actions_destroy(&actions);
+  if (rc != 0) {
+    log::debug("could not generate video thumb: cannot run " + exe);
+    return std::nullopt;
+  }
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+  }
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    log::debug("could not generate video thumb: ffmpeg failed");
+    return std::nullopt;
+  }
+  std::ifstream f(out, std::ios::binary);
+  if (!f) return std::nullopt;
+  Bytes jpeg((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  if (jpeg.empty()) return std::nullopt;
+  return jpeg;
+#endif
 }
 
 }  // namespace wa::utils

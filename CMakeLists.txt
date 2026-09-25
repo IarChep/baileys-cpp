@@ -26,8 +26,11 @@ find_package(ZLIB REQUIRED)  # WABinary: compressed stanzas
 # (e.g. Ubuntu 24.04's 3.21) has no abseil dependency.
 find_package(absl QUIET)
 
-# mbedtls, IXWebSocket, yyjson, monocypher, stb, opus, qrcodegen (examples),
+# mbedtls, yyjson, monocypher, stb, opus, qrcodegen (examples), IXWebSocket +
 # googletest (tests): submodules
+# mbedTLS configuration additions (threading): must be the same in every
+# translation unit that sees mbedTLS structs, so it is set for all targets.
+add_compile_definitions(MBEDTLS_USER_CONFIG_FILE="${CMAKE_CURRENT_SOURCE_DIR}/third_party/mbedtls_user_config.h")
 add_subdirectory(third_party)
 
 # ------------------------------------------------------------------ library
@@ -53,6 +56,8 @@ set(BAILEYS_SOURCES
   src/binary/node_utils.cpp
   # Noise XX handshake + transport framing
   src/noise/noise_handler.cpp
+  # networking: TCP, proxies (agent/fetchAgent), TLS (mbedTLS)
+  src/net/net.cpp src/net/tls.cpp
   # auth: creds, key store + auth folder, pre-keys, registration/login/pairing
   src/auth/creds_init.cpp src/auth/creds_store.cpp src/auth/keys.cpp src/auth/auth_state.cpp
   src/auth/prekeys.cpp src/auth/validate_connection.cpp
@@ -89,7 +94,7 @@ target_include_directories(baileys-cpp PUBLIC
   $<INSTALL_INTERFACE:include/baileys-cpp>)
 target_link_libraries(baileys-cpp
   PUBLIC protobuf::libprotobuf yyjson
-  PRIVATE mbedcrypto monocypher ixwebsocket ZLIB::ZLIB stb)
+  PRIVATE mbedtls mbedx509 mbedcrypto monocypher ZLIB::ZLIB stb)
 if(absl_FOUND)
   # A shared libprotobuf does not re-export its abseil dependencies, so link
   # the ones our code (generated code, util/json_util's absl::Status) uses.

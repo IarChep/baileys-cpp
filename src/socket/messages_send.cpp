@@ -674,7 +674,10 @@ WAMessage MessagesSendSocket::sendMessage(const std::string& jid, const utils::A
   gen.userJid = me->id;
   gen.jid = jid;
   gen.tlsCaFile = config().tlsCaFile;
+  if (gen.proxy.empty()) gen.proxy = config().fetchAgent;
+  if (gen.httpHeaders.empty()) gen.httpHeaders = config().options.headers;
   if (!gen.mediaCache) gen.mediaCache = config().mediaCache;
+  if (gen.ffmpegPath.empty()) gen.ffmpegPath = config().ffmpegPath;
   if (!gen.upload)
     gen.upload = [this](const Bytes& data, const utils::MediaType& type, const std::string& sha) {
       return waUploadToServer(data, type, sha);
@@ -685,12 +688,16 @@ WAMessage MessagesSendSocket::sendMessage(const std::string& jid, const utils::A
       utils::UrlInfoOptions o;
       o.thumbnailWidth = config().linkPreviewImageThumbnailWidth;
       o.tlsCaFile = config().tlsCaFile;
+      o.proxy = config().fetchAgent;
+      o.headers = config().options.headers;
       if (config().generateHighQualityLinkPreview)
         o.uploadImage = [this](const Bytes& data, const utils::MediaType& type, const std::string& sha) {
           return waUploadToServer(data, type, sha);
         };
       return utils::getUrlInfo(url, o);
     };
+  if (!gen.getCallLink)
+    gen.getCallLink = [this](const std::string& type, int64_t startTime) { return createCallLink(type, startTime); };
   WAMessage fullMsg = utils::generateWAMessage(jid, content, gen);
 
   MessageRelayOptions relay;
@@ -774,10 +781,10 @@ utils::MediaUploadResult MessagesSendSocket::waUploadToServer(const Bytes& data,
   std::vector<std::string> hosts = config().customUploadHosts;
   for (const auto& h : uploadInfo.hosts) hosts.push_back(h.hostname);
   const std::string token = utils::encodeBase64EncodedStringForUpload(fileEncSha256B64);
-  utils::HttpOptions http;
-  http.tlsCaFile = config().tlsCaFile;
+  utils::HttpOptions http = httpOptions();
   http.timeoutSecs = config().mediaUploadTimeoutMs ? std::max(1, config().mediaUploadTimeoutMs / 1000) : 60;
-  http.headers = {{"Content-Type", "application/octet-stream"}, {"Origin", utils::DEFAULT_ORIGIN}};
+  http.headers["Content-Type"] = "application/octet-stream";
+  http.headers["Origin"] = utils::DEFAULT_ORIGIN;
   const std::string body(data.begin(), data.end());
 
   for (const std::string& hostname : hosts) {
@@ -869,6 +876,8 @@ void MessagesSendSocket::downloadMediaMessage(const WAMessage& message, const ut
                                               utils::MediaDownloadOptions opts) {
   if (!message.hasMessage()) throw WaError("No message present", 400);
   if (opts.tlsCaFile.empty()) opts.tlsCaFile = config().tlsCaFile;
+  if (opts.proxy.empty()) opts.proxy = config().fetchAgent;
+  for (const auto& [k, v] : config().options.headers) opts.headers.emplace(k, v);
   opts.scheme = config().mediaUrlScheme;
   const utils::MediaContent media = utils::assertMediaContent(message.message());
   try {

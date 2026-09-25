@@ -3,6 +3,7 @@
 #include "binary/binary.h"
 #include "binary/node.h"
 #include "binary/constants.h"
+#include "binary/node_utils.h"
 
 #include <zlib.h>
 
@@ -114,4 +115,20 @@ TEST(Binary, AdJidDomainsRoundTrip) {
     else
       EXPECT_EQ(back, jid);
   }
+}
+
+TEST(Binary, GetBinaryNodeMessages) {
+  proto::WebMessageInfo m;
+  m.mutable_key()->set_id("ABC");
+  m.mutable_key()->set_remotejid("1@s.whatsapp.net");
+  const std::string raw = m.SerializeAsString();
+  BinaryNode parent = wa::binary::node(
+      "ib", {},
+      std::vector<BinaryNode>{wa::binary::node("message", {}, wa::Bytes(raw.begin(), raw.end())),
+                                  wa::binary::node("other", {}, wa::Bytes{1, 2}),
+                                  wa::binary::node("message", {}, wa::Bytes(raw.begin(), raw.end()))});
+  auto msgs = wa::binary::getBinaryNodeMessages(parent);
+  ASSERT_EQ(msgs.size(), 2u);
+  EXPECT_EQ(msgs[0].key().id(), "ABC");
+  EXPECT_TRUE(wa::binary::getBinaryNodeMessages(wa::binary::node("x")).empty());
 }

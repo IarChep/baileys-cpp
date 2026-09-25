@@ -18,6 +18,10 @@
 // WAMessage around it. Media content arrives with M3.
 namespace wa::utils {
 
+// Defaults/index.ts: joinLink prefixes of call links
+inline constexpr const char* CALL_VIDEO_PREFIX = "https://call.whatsapp.com/video/";
+inline constexpr const char* CALL_AUDIO_PREFIX = "https://call.whatsapp.com/voice/";
+
 inline constexpr uint32_t WA_DEFAULT_EPHEMERAL = 7 * 24 * 60 * 60;
 
 // WAUrlInfo: a link preview supplied by the caller (Baileys can fetch one;
@@ -54,6 +58,9 @@ struct EventContent {
   bool isCancelled = false;
   std::optional<bool> extraGuestsAllowed;
   bool isScheduleCall = false;
+  // "audio" or "video": creates a call link (MessageGenerationOptions::getCallLink)
+  // and sets it as the event's joinLink.
+  std::string call;
   std::optional<proto::Message_LocationMessage> location;
   std::optional<Bytes> messageSecret;
 };
@@ -176,12 +183,20 @@ struct MessageGenerationOptions {
   MediaUploadFn upload;
   std::string jid;        // the chat; newsletters get unencrypted media
   std::string tlsCaFile;  // for MediaInput::url
+  std::string proxy;      // for MediaInput::url (Config::fetchAgent)
+  std::map<std::string, std::string> httpHeaders;  // for MediaInput::url (Config::options.headers)
   // Media encrypted with another type's keys (e.g. "thumbnail-link").
   std::string mediaTypeOverride;
   std::shared_ptr<MediaCache> mediaCache;  // the socket passes Config::mediaCache
+  // ffmpeg executable for video thumbnails ("" = "ffmpeg" in PATH); the
+  // socket passes Config::ffmpegPath.
+  std::string ffmpegPath;
   // Builds link previews for texts with a URL and no linkPreview (the
   // socket sets it to getUrlInfo unless Config::linkPreviews is off).
   std::function<std::optional<UrlInfo>(const std::string& url)> getUrlInfo;
+  // Creates a call link token for EventContent::call (the socket sets it to
+  // createCallLink): (type "audio"|"video", start time in seconds).
+  std::function<std::optional<std::string>(const std::string& type, int64_t startTimeSec)> getCallLink;
 };
 
 // prepareWAMessageMedia: reads, encrypts and uploads the media, returning

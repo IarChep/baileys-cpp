@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -63,6 +64,19 @@ struct Config {
   // bundle paths; "NONE" = skip TLS verification (the Noise layer still pins
   // WhatsApp's certificate chain). Mobile apps should pass their own bundle.
   std::string tlsCaFile;
+  // SocketConfig.agent: proxy for the WebSocket, as a URL (user:pass@ allowed):
+  //   http://  https://   HTTP CONNECT tunnel (to the proxy in clear / over TLS)
+  //   socks5://  socks5h://  socks4://  socks4a://   (h/a: the proxy resolves names)
+  // Empty = direct connection.
+  std::string agent;
+  // SocketConfig.fetchAgent: proxy for HTTP requests (media upload and
+  // download, history/app-state blobs, link previews), same URL forms.
+  std::string fetchAgent;
+  // SocketConfig.options (fetch RequestInit): headers added to the WebSocket
+  // handshake and to every HTTP request.
+  struct FetchOptions {
+    std::map<std::string, std::string> headers;
+  } options;
   int connectTimeoutMs = 20'000;     // Noise handshake must finish within this
   int keepAliveIntervalMs = 30'000;  // ping cadence + dead-connection detection
   int defaultQueryTimeoutMs = 60'000;  // query() timeout
@@ -107,11 +121,15 @@ struct Config {
   // Scheme of media URLs built from hosts/direct paths. Only the offline
   // tests (plain-HTTP fake media server) change it.
   std::string mediaUrlScheme = "https";
-  // Link previews for outgoing texts with a URL (getUrlInfo). Off by default:
-  // Baileys only builds them when the optional link-preview-js is installed.
   // SocketConfig.mediaCache: set (e.g. utils::makeMemoryMediaCache()) to
   // upload media sent from the same URL only once. Unset by default.
   std::shared_ptr<utils::MediaCache> mediaCache;
+  // ffmpeg executable used for video thumbnails, as Baileys does ("" =
+  // "ffmpeg" from PATH). Without ffmpeg, videos go out without a thumbnail
+  // unless MediaMessageInput::jpegThumbnail is set.
+  std::string ffmpegPath;
+  // Link previews for outgoing texts with a URL (getUrlInfo). Off by default:
+  // Baileys only builds them when the optional link-preview-js is installed.
   bool linkPreviews = false;
   bool generateHighQualityLinkPreview = false;  // also upload the full image
   int linkPreviewImageThumbnailWidth = 192;
