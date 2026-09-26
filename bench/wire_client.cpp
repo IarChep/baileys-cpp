@@ -25,7 +25,7 @@ int main(int argc, char** argv) {
 
   if (mode == "ours") {
     socket::WsOptions o;
-    o.origin = utils::DEFAULT_ORIGIN;  // what WASocket passes
+    o.origin = utils::kDefaultOrigin;  // what WASocket passes
     socket::WsClient ws("ws://" + base + "/ws/chat", o);
     ws.onOpen = [&] {
       ws.send(f1);
@@ -38,12 +38,12 @@ int main(int argc, char** argv) {
     ws.close();
 
     utils::HttpOptions dl;  // downloadContentFromMessage
-    dl.headers["Origin"] = utils::DEFAULT_ORIGIN;
+    dl.headers["Origin"] = utils::kDefaultOrigin;
     dl.headers["Range"] = "bytes=0-";
     utils::httpRequest("GET", "http://" + base + "/v/t62.7118-24/abc?ccb=1", "", dl);
     utils::HttpOptions up;  // waUploadToServer
     up.headers["Content-Type"] = "application/octet-stream";
-    up.headers["Origin"] = utils::DEFAULT_ORIGIN;
+    up.headers["Origin"] = utils::kDefaultOrigin;
     utils::httpRequest("POST", "http://" + base + "/mms/image/TOKEN?auth=A&token=TOKEN", std::string(1000, '\1'), up);
   } else {
     ix::WebSocket ws;  // configured like the former IX-based WsClient
@@ -64,13 +64,13 @@ int main(int argc, char** argv) {
 
     ix::HttpClient client;  // like the former utils/http.cpp
     auto a = client.createRequest();
-    a->extraHeaders["Origin"] = utils::DEFAULT_ORIGIN;
+    a->extraHeaders["Origin"] = utils::kDefaultOrigin;
     a->extraHeaders["Range"] = "bytes=0-";
     a->compress = false;
     client.request("http://" + base + "/v/t62.7118-24/abc?ccb=1", "GET", "", a);
     auto b = client.createRequest();
     b->extraHeaders["Content-Type"] = "application/octet-stream";
-    b->extraHeaders["Origin"] = utils::DEFAULT_ORIGIN;
+    b->extraHeaders["Origin"] = utils::kDefaultOrigin;
     b->compress = false;
     client.request("http://" + base + "/mms/image/TOKEN?auth=A&token=TOKEN", "POST", std::string(1000, '\1'), b);
   }

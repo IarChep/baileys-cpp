@@ -1,6 +1,6 @@
 #pragma once
-#include <cstdint>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -116,8 +116,8 @@ struct MediaUploadResult {
 };
 // WAMediaUploadFunction: uploads `data` (encrypted, or plain for
 // newsletters) and returns where it went.
-using MediaUploadFn = std::function<MediaUploadResult(const Bytes& data, const MediaType& type,
-                                                      const std::string& fileEncSha256B64)>;
+using MediaUploadFn =
+    std::function<MediaUploadResult(const Bytes& data, const MediaType& type, const std::string& fileEncSha256B64)>;
 
 // SocketConfig.mediaCache (CacheStore): prepared media protos by
 // "<type>:<url>", so media sent from a URL is uploaded once.
@@ -182,9 +182,9 @@ struct MessageGenerationOptions {
   std::optional<int> font;
   // media
   MediaUploadFn upload;
-  std::string jid;        // the chat; newsletters get unencrypted media
-  std::string tlsCaFile;  // for MediaInput::url
-  std::string proxy;      // for MediaInput::url (Config::fetchAgent)
+  std::string jid;                                 // the chat; newsletters get unencrypted media
+  std::string tlsCaFile;                           // for MediaInput::url
+  std::string proxy;                               // for MediaInput::url (Config::fetchAgent)
   std::map<std::string, std::string> httpHeaders;  // for MediaInput::url (Config::options.headers)
   // Media encrypted with another type's keys (e.g. "thumbnail-link").
   std::string mediaTypeOverride;
@@ -203,17 +203,18 @@ struct MessageGenerationOptions {
 // prepareWAMessageMedia: reads, encrypts and uploads the media, returning
 // the <type>Message proto. `mediaType`: image|video|audio|document|sticker.
 [[nodiscard]] proto::Message prepareWAMessageMedia(const MediaMessageInput& input, const MediaType& mediaType,
-                                     const MessageGenerationOptions& opts);
+                                                   const MessageGenerationOptions& opts);
 
 // messages.ts generateLinkPreviewIfRequired: the preview of the first URL in
 // `text` (errors are logged and ignored).
 [[nodiscard]] std::optional<UrlInfo> generateLinkPreviewIfRequired(
     const std::string& text, const std::function<std::optional<UrlInfo>(const std::string&)>& getUrlInfo);
-[[nodiscard]] proto::Message generateWAMessageContent(const AnyMessageContent& content, const MessageGenerationOptions& opts = {});
+[[nodiscard]] proto::Message generateWAMessageContent(const AnyMessageContent& content,
+                                                      const MessageGenerationOptions& opts = {});
 [[nodiscard]] WAMessage generateWAMessageFromContent(const std::string& jid, proto::Message message,
-                                       const MessageGenerationOptions& opts);
+                                                     const MessageGenerationOptions& opts);
 [[nodiscard]] WAMessage generateWAMessage(const std::string& jid, const AnyMessageContent& content,
-                            const MessageGenerationOptions& opts);
+                                          const MessageGenerationOptions& opts);
 
 [[nodiscard]] proto::Message generateForwardMessageContent(const WAMessage& message, bool forceForward = false);
 [[nodiscard]] proto::Message prepareDisappearingMessageSettingContent(uint32_t ephemeralExpiration);
@@ -255,7 +256,7 @@ struct PollVoteAggregation {
   std::vector<std::string> voters;
 };
 [[nodiscard]] std::vector<PollVoteAggregation> getAggregateVotesInPollMessage(const proto::WebMessageInfo& msg,
-                                                                const std::string& meId = "me");
+                                                                              const std::string& meId = "me");
 // getAggregateResponsesInEventMessage: GOING / NOT_GOING / MAYBE with their
 // responders. (Baileys reads a field its responses never carry and so always
 // returns empty lists; this reads eventResponseMessage.response.)
@@ -263,14 +264,15 @@ struct EventResponseAggregation {
   std::string response;
   std::vector<std::string> responders;
 };
-[[nodiscard]] std::vector<EventResponseAggregation> getAggregateResponsesInEventMessage(const proto::WebMessageInfo& msg,
-                                                                          const std::string& meId = "me");
+[[nodiscard]] std::vector<EventResponseAggregation> getAggregateResponsesInEventMessage(
+    const proto::WebMessageInfo& msg, const std::string& meId = "me");
 
 // reporting-utils.ts
 [[nodiscard]] bool shouldIncludeReportingToken(const proto::Message& message);
 // <reporting><reporting_token v="2">..</reporting_token></reporting> for the
 // encoded message (`msgProtobuf`, as encrypted), or nullopt.
-[[nodiscard]] std::optional<binary::BinaryNode> getMessageReportingToken(const Bytes& msgProtobuf, const proto::Message& message,
-                                                           const WAMessageKey& key);
+[[nodiscard]] std::optional<binary::BinaryNode> getMessageReportingToken(const Bytes& msgProtobuf,
+                                                                         const proto::Message& message,
+                                                                         const WAMessageKey& key);
 
 }  // namespace wa::utils

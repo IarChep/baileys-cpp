@@ -4,7 +4,6 @@
 #include <cstdio>
 
 #include "auth/prekeys.h"
-#include "utils/media.h"
 #include "auth/validate_connection.h"
 #include "binary/binary.h"
 #include "binary/jid.h"
@@ -12,6 +11,7 @@
 #include "common.h"
 #include "crypto/cipher.h"
 #include "logger.h"
+#include "utils/media.h"
 
 namespace wa::socket {
 
@@ -20,8 +20,8 @@ using binary::attr;
 using binary::attrOr;
 using binary::BinaryNode;
 using binary::firstChildTag;
-using binary::node;
 using binary::kSWhatsAppNet;
+using binary::node;
 using Clock = std::chrono::steady_clock;
 
 namespace {
@@ -38,21 +38,19 @@ int64_t unixMs() {
   return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
 
-void logError(const char* what, const std::exception& e) {
-  log::error(std::string(what) + ": " + e.what());
-}
+void logError(const char* what, const std::exception& e) { log::error(std::string(what) + ": " + e.what()); }
 }  // namespace
 
 NextAction actionForDisconnect(int statusCode) {
   switch (statusCode) {
-    case kLoggedOut:             // 401: session removed from the phone
-    case kForbidden:             // 403: account banned / not allowed
-    case 419:                    // UNAUTHORIZED_CODES in Defaults
-    case kConnectionReplaced:    // 440: another client took over this session
-    case kMultideviceMismatch:   // 411
-    case 405:                    // client version rejected; retrying won't help
+    case kLoggedOut:            // 401: session removed from the phone
+    case kForbidden:            // 403: account banned / not allowed
+    case 419:                   // UNAUTHORIZED_CODES in Defaults
+    case kConnectionReplaced:   // 440: another client took over this session
+    case kMultideviceMismatch:  // 411
+    case 405:                   // client version rejected; retrying won't help
       return NextAction::Exit;
-    default:                     // 515 restartRequired, 428, 408, 500, 503, ...
+    default:  // 515 restartRequired, 428, 408, 500, 503, ...
       return NextAction::Reconnect;
   }
 }
@@ -66,8 +64,7 @@ int statusCodeFromStreamError(const BinaryNode& n) {
 
 // ============================================================== lifecycle
 
-WASocket::WASocket(auth::Config cfg, auth::AuthState& authState)
-    : cfg_(std::move(cfg)), auth_(authState) {
+WASocket::WASocket(auth::Config cfg, auth::AuthState& authState) : cfg_(std::move(cfg)), auth_(authState) {
   if (cfg_.logger) {  // Config::logger, called from several threads: one at a time
     logSink_ = [sink = cfg_.logger, mtx = std::make_shared<std::mutex>()](log::Level l, const std::string& m) {
       std::lock_guard<std::mutex> lk(*mtx);
@@ -90,8 +87,7 @@ WASocket::WASocket(auth::Config cfg, auth::AuthState& authState)
   tagPrefix_ = generateMdTagPrefix();
 
   Bytes header(std::begin(kNoiseWaHeader), std::end(kNoiseWaHeader));
-  noise_ = std::make_unique<noise::NoiseHandler>(ephemeral_, header, auth_.creds.routingInfo,
-                                                 cfg_.noiseCertRootKey);
+  noise_ = std::make_unique<noise::NoiseHandler>(ephemeral_, header, auth_.creds.routingInfo, cfg_.noiseCertRootKey);
 
   // routingInfo travels in the Noise intro header only. Baileys' `?ED=` query
   // branch compares url.protocol to 'wss' (Node reports 'wss:'), so it never
@@ -322,8 +318,7 @@ void WASocket::onWsBytes(const Bytes& data) {
   } catch (const std::exception& e) {
     if (!handshakeDone)  // cert-chain / handshake crypto failure: never retry into a possible MITM
       end(kBadSession, std::string("noise handshake failed: ") + e.what(), NextAction::Exit);
-    else
-      end(kBadSession, std::string("failed to decode frame: ") + e.what());
+    else end(kBadSession, std::string("failed to decode frame: ") + e.what());
   }
 }
 
@@ -343,8 +338,8 @@ void WASocket::onFrameLocked(Bytes frame) {
     if (!serverHello.ParseFromArray(frame.data(), static_cast<int>(frame.size())))
       throw std::runtime_error("invalid server hello");
     Bytes keyEnc = noise_->processHandshake(serverHello, creds.noiseKey);
-    proto::ClientPayload payload = creds.me ? auth::generateLoginNode(creds.me->id, cfg_)
-                                            : auth::generateRegistrationNode(creds, cfg_);
+    proto::ClientPayload payload =
+        creds.me ? auth::generateLoginNode(creds.me->id, cfg_) : auth::generateRegistrationNode(creds, cfg_);
     std::string pstr = payload.SerializeAsString();
     Bytes encPayload = noise_->encrypt(Bytes(pstr.begin(), pstr.end()));
 
@@ -438,8 +433,7 @@ void WASocket::failPendingQueries(int statusCode, const std::string& message) {
     pending.swap(pending_);
     waiters.swap(stanzaWaiters_);
   }
-  for (auto& [id, waiter] : pending)
-    waiter->set_exception(std::make_exception_ptr(WaError(message, statusCode)));
+  for (auto& [id, waiter] : pending) waiter->set_exception(std::make_exception_ptr(WaError(message, statusCode)));
   for (auto& w : waiters) w->promise->set_exception(std::make_exception_ptr(WaError(message, statusCode)));
 }
 
@@ -503,9 +497,7 @@ void WASocket::workerLoop() {
   }
 }
 
-void WASocket::onNode(const std::string& event, NodeHandler handler) {
-  handlers_.emplace(event, std::move(handler));
-}
+void WASocket::onNode(const std::string& event, NodeHandler handler) { handlers_.emplace(event, std::move(handler)); }
 
 void WASocket::emitNode(const std::string& key, const BinaryNode& n, bool& handled) {
   auto range = handlers_.equal_range(key);
@@ -554,10 +546,10 @@ void WASocket::updateCreds(const std::function<void(auth::AuthCreds&)>& mutate) 
 }
 
 std::string WASocket::requestPairingCode(const std::string& phoneNumber,
-                                        const std::optional<std::string>& customPairingCode) {
-  if (customPairingCode && customPairingCode->size() != 8)
-    throw WaError("Custom pairing code must be exactly 8 chars");
-  const std::string pairingCode = customPairingCode ? *customPairingCode : auth::bytesToCrockford(crypto::randomBytes(5));
+                                         const std::optional<std::string>& customPairingCode) {
+  if (customPairingCode && customPairingCode->size() != 8) throw WaError("Custom pairing code must be exactly 8 chars");
+  const std::string pairingCode =
+      customPairingCode ? *customPairingCode : auth::bytesToCrockford(crypto::randomBytes(5));
   const std::string meId = binary::jidEncode(phoneNumber, "s.whatsapp.net");
   updateCreds([&](auth::AuthCreds& c) {
     c.pairingCode = pairingCode;
@@ -572,13 +564,12 @@ std::string WASocket::requestPairingCode(const std::string& phoneNumber,
       std::vector<BinaryNode>{node(
           "link_code_companion_reg",
           {{"jid", meId}, {"stage", "companion_hello"}, {"should_show_push_notification", "true"}},
-          std::vector<BinaryNode>{
-              node("link_code_pairing_wrapped_companion_ephemeral_pub", {},
-                   auth::wrapCompanionEphemeralPub(pairingCode, c.pairingEphemeralKeyPair.pub)),
-              node("companion_server_auth_key_pub", {}, c.noiseKey.pub),
-              node("companion_platform_id", {}, bytes(platformId)),
-              node("companion_platform_display", {}, bytes(display)),
-              node("link_code_pairing_nonce", {}, bytes("0"))})}));
+          std::vector<BinaryNode>{node("link_code_pairing_wrapped_companion_ephemeral_pub", {},
+                                       auth::wrapCompanionEphemeralPub(pairingCode, c.pairingEphemeralKeyPair.pub)),
+                                  node("companion_server_auth_key_pub", {}, c.noiseKey.pub),
+                                  node("companion_platform_id", {}, bytes(platformId)),
+                                  node("companion_platform_display", {}, bytes(display)),
+                                  node("link_code_pairing_nonce", {}, bytes("0"))})}));
   return pairingCode;
 }
 
@@ -587,7 +578,8 @@ std::string WASocket::requestPairingCode(const std::string& phoneNumber,
 void WASocket::sendRawMessage(const Bytes& data) { sendFrame(data); }
 
 void WASocket::waitForSocketOpen(std::optional<std::chrono::milliseconds> timeout) {
-  const auto deadline = std::chrono::steady_clock::now() + timeout.value_or(std::chrono::milliseconds(cfg_.connectTimeoutMs));
+  const auto deadline =
+      std::chrono::steady_clock::now() + timeout.value_or(std::chrono::milliseconds(cfg_.connectTimeoutMs));
   std::unique_lock<std::mutex> lk(stateMtx_);
   while (closed_ || !isOpen()) {  // an ended socket may not have torn its ws down yet
     if (closed_) throw WaError("Connection Closed", kConnectionClosed);
@@ -628,15 +620,14 @@ void WASocket::registerSocketEndHandler(SocketEndHandler handler) {
 BinaryNode WASocket::sendWAMBuffer(const Bytes& wamBuffer) {
   const auto now = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
   return query(node("iq", {{"to", kSWhatsAppNet}, {"id", generateMessageTag()}, {"xmlns", "w:stats"}},
-                    std::vector<BinaryNode>{node("add", {{"t", std::to_string(static_cast<int64_t>(std::llround(now)))}}, wamBuffer)}));
+                    std::vector<BinaryNode>{
+                        node("add", {{"t", std::to_string(static_cast<int64_t>(std::llround(now)))}}, wamBuffer)}));
 }
 
 // ============================================================== handlers
 
 void WASocket::registerCoreHandlers() {
-  onNode("CB:xmlstreamend", [this](const BinaryNode&) {
-    end(kConnectionClosed, "Connection Terminated by Server");
-  });
+  onNode("CB:xmlstreamend", [this](const BinaryNode&) { end(kConnectionClosed, "Connection Terminated by Server"); });
   onNode("CB:iq,type:set,pair-device", [this](const BinaryNode& n) { handlePairDevice(n); });
   onNode("CB:iq,,pair-success", [this](const BinaryNode& n) { handlePairSuccess(n); });
   onNode("CB:success", [this](const BinaryNode& n) { handleSuccess(n); });
@@ -650,16 +641,16 @@ void WASocket::registerCoreHandlers() {
     // `<failure reason="401"/>` on login = logged out from the phone.
     end(static_cast<int>(parseInt(attrOr(n, "reason", "500")).value_or(500)), "Connection Failure");
   });
-  onNode("CB:ib,,downgrade_webclient", [this](const BinaryNode&) {
-    end(kMultideviceMismatch, "Multi-device beta not joined");
-  });
+  onNode("CB:ib,,downgrade_webclient",
+         [this](const BinaryNode&) { end(kMultideviceMismatch, "Multi-device beta not joined"); });
   onNode("CB:ib,,offline_preview", [this](const BinaryNode&) {
     sendNode(node("ib", {}, std::vector<BinaryNode>{node("offline_batch", {{"count", "100"}})}));
   });
   onNode("CB:ib,,edge_routing", [this](const BinaryNode& n) { handleEdgeRouting(n); });
   onNode("CB:ib,,offline", [this](const BinaryNode& n) {
     const BinaryNode* child = binary::getChild(n, "offline");
-    log::info("handled " + (child ? attrOr(*child, "count", "0") : std::string("0")) + " offline messages/notifications");
+    log::info("handled " + (child ? attrOr(*child, "count", "0") : std::string("0")) +
+              " offline messages/notifications");
     if (didStartBuffer_) {
       ev.flush();
       log::trace("flushed events for initial buffer");
@@ -785,8 +776,7 @@ void WASocket::handleEdgeRouting(const BinaryNode& n) {
 }
 
 void WASocket::sendPassiveIq(const std::string& tag) {
-  query(node("iq", {{"to", kSWhatsAppNet}, {"xmlns", "passive"}, {"type", "set"}},
-             std::vector<BinaryNode>{node(tag)}));
+  query(node("iq", {{"to", kSWhatsAppNet}, {"xmlns", "passive"}, {"type", "set"}}, std::vector<BinaryNode>{node(tag)}));
 }
 
 void WASocket::updateServerTimeOffset(const BinaryNode& n) {
@@ -816,9 +806,9 @@ void WASocket::sendUnifiedSession() {
 
 void WASocket::logout(const std::string& msg) {
   if (auto me = user()) {
-    sendNode(node("iq", {{"to", kSWhatsAppNet}, {"type", "set"}, {"id", generateMessageTag()}, {"xmlns", "md"}},
-                  std::vector<BinaryNode>{
-                      node("remove-companion-device", {{"jid", me->id}, {"reason", "user_initiated"}})}));
+    sendNode(node(
+        "iq", {{"to", kSWhatsAppNet}, {"type", "set"}, {"id", generateMessageTag()}, {"xmlns", "md"}},
+        std::vector<BinaryNode>{node("remove-companion-device", {{"jid", me->id}, {"reason", "user_initiated"}})}));
   }
   end(kLoggedOut, msg.empty() ? "Intentional Logout" : msg);
 }

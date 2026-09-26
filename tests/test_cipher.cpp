@@ -1,12 +1,11 @@
 #include <gtest/gtest.h>
-#include "crypto/cipher.h"
 #include "common.h"
+#include "crypto/cipher.h"
 using namespace wa;
 using namespace wa::crypto;
 
 TEST(Cipher, Sha256Empty) {
-  EXPECT_EQ(toHex(sha256({})),
-    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+  EXPECT_EQ(toHex(sha256({})), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
 }
 
 TEST(Cipher, HkdfRfc5869Case1) {
@@ -15,8 +14,8 @@ TEST(Cipher, HkdfRfc5869Case1) {
   Bytes info = fromHex("f0f1f2f3f4f5f6f7f8f9");
   Bytes okm = hkdf(ikm, 42, salt, info);
   EXPECT_EQ(toHex(okm),
-    "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf"
-    "34007208d5b887185865");
+            "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf"
+            "34007208d5b887185865");
 }
 
 TEST(Cipher, AesGcmRoundTrip) {
@@ -36,19 +35,17 @@ TEST(Cipher, AesGcmTamperFails) {
 
 TEST(Cipher, Sha512Abc) {
   EXPECT_EQ(toHex(sha512({'a', 'b', 'c'})),
-    "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a"
-    "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f");
+            "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a"
+            "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f");
 }
 
-TEST(Cipher, Md5Abc) {
-  EXPECT_EQ(toHex(md5({'a', 'b', 'c'})), "900150983cd24fb0d6963f7d28e17f72");
-}
+TEST(Cipher, Md5Abc) { EXPECT_EQ(toHex(md5({'a', 'b', 'c'})), "900150983cd24fb0d6963f7d28e17f72"); }
 
 TEST(Cipher, HmacSha256Rfc4231Case2) {
   Bytes key{'J', 'e', 'f', 'e'};
   std::string msg = "what do ya want for nothing?";
   EXPECT_EQ(toHex(hmacSha256(key, Bytes(msg.begin(), msg.end()))),
-    "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
 }
 
 TEST(Cipher, AesCbcNistSp80038aWithPkcs7) {
@@ -68,13 +65,14 @@ TEST(Cipher, AesGcmNistVector) {
   // GCM spec test case 16 (AES-256, 60-byte PT, 20-byte AAD).
   Bytes key = fromHex("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308");
   Bytes iv = fromHex("cafebabefacedbaddecaf888");
-  Bytes pt = fromHex("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72"
-                     "1c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39");
+  Bytes pt = fromHex(
+      "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72"
+      "1c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39");
   Bytes aad = fromHex("feedfacedeadbeeffeedfacedeadbeefabaddad2");
   EXPECT_EQ(toHex(aesGcmEncrypt(pt, key, iv, aad)),
-    "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa"
-    "8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662"
-    "76fc6ece0f4e1768cddf8853bb2d551b");
+            "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa"
+            "8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662"
+            "76fc6ece0f4e1768cddf8853bb2d551b");
 }
 
 // Streaming primitives (media files) must match the one-shot ones for any split.

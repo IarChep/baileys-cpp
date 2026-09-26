@@ -30,7 +30,9 @@ class BusinessSocket : public MessagesRecvSocket {
   // The raw <iq> result.
   binary::BinaryNode updateBusinessProfile(const utils::UpdateBusinessProfile& args);
   // Baileys' spelling
-  binary::BinaryNode updateBussinesProfile(const utils::UpdateBusinessProfile& args) { return updateBusinessProfile(args); }
+  binary::BinaryNode updateBussinesProfile(const utils::UpdateBusinessProfile& args) {
+    return updateBusinessProfile(args);
+  }
   // Uploads the photo and sets it; returns its id (fbid).
   std::string updateCoverPhoto(const utils::MediaInput& photo);
   binary::BinaryNode removeCoverPhoto(const std::string& id);

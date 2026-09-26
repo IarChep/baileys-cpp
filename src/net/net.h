@@ -22,10 +22,10 @@ using Deadline = Clock::time_point;
 
 // scheme://[user[:password]@]host[:port][/path?query]
 struct Url {
-  std::string scheme;  // lower-case
-  std::string host;    // without IPv6 brackets
-  uint16_t port = 0;   // the scheme's default when absent
-  std::string target;  // path + query, "/" when empty
+  std::string scheme;          // lower-case
+  std::string host;            // without IPv6 brackets
+  uint16_t port = 0;           // the scheme's default when absent
+  std::string target;          // path + query, "/" when empty
   std::string user, password;  // percent-decoded
 };
 // Throws NetError for anything it cannot parse.
@@ -104,12 +104,12 @@ struct ConnectOptions {
 
 // Opens a stream to host:port, through opts.proxy when set, with TLS on top
 // when `tls` (SNI + certificate and host name verification). Throws NetError.
-[[nodiscard]] std::unique_ptr<Stream> connect(const std::string& host, uint16_t port, bool tls, const ConnectOptions& opts,
-                                Deadline deadline);
+[[nodiscard]] std::unique_ptr<Stream> connect(const std::string& host, uint16_t port, bool tls,
+                                              const ConnectOptions& opts, Deadline deadline);
 
 // Wraps `inner` in a TLS client session for `host` (handshake done before
 // returning).
 [[nodiscard]] std::unique_ptr<Stream> startTls(std::unique_ptr<Stream> inner, const std::string& host,
-                                 const std::string& caFile, Deadline deadline);
+                                               const std::string& caFile, Deadline deadline);
 
 }  // namespace wa::net

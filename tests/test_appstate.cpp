@@ -136,8 +136,7 @@ TEST(AppState, ChatModificationsMatchBaileys) {
   mods["removeChatLabel"].second = group;
   mods["addMessageLabel"].first.addMessageLabel = std::make_pair(std::string("M9"), std::string("5"));
   for (auto& [name, m] : mods)
-    if (m.second.empty() && name != "disableLinkPreviews" && name != "pushName" && name != "quickReply")
-      m.second = jid;
+    if (m.second.empty() && name != "disableLinkPreviews" && name != "pushName" && name != "quickReply") m.second = jid;
 
   int checked = 0;
   json::forEachElement(V("mods"), [&](yyjson_val* c) {
@@ -192,8 +191,8 @@ TEST(AppState, DecodesBaileysPatchesToTheSameState) {
   // no key -> MissingAppStateKeyError (the collection waits for the key)
   yyjson_val* any = json::get(json::get(V("collections"), "regular"), "patches");
   std::vector<proto::SyncdPatch> one{parse<proto::SyncdPatch>(str(yyjson_arr_get(any, 0), "bytes"))};
-  EXPECT_THROW(utils::decodePatches("regular", one, {}, [](const std::string&) { return std::nullopt; }, {},
-                                    std::nullopt, true),
+  EXPECT_THROW(utils::decodePatches(
+                   "regular", one, {}, [](const std::string&) { return std::nullopt; }, {}, std::nullopt, true),
                utils::MissingAppStateKeyError);
 }
 
@@ -274,15 +273,39 @@ TEST(AppState, SyncActionsEmitTheSameEvents) {
     std::vector<LabelsAssociation> assoc;
     std::vector<SettingsUpdate> settings;
     std::optional<std::string> newName;
-    ev.on<ChatsUpdate>([&](const ChatsUpdate& e) { names.push_back("chats.update"); chats.push_back(e.updates.at(0)); });
+    ev.on<ChatsUpdate>([&](const ChatsUpdate& e) {
+      names.push_back("chats.update");
+      chats.push_back(e.updates.at(0));
+    });
     ev.on<ChatsDelete>([&](const ChatsDelete&) { names.push_back("chats.delete"); });
-    ev.on<MessagesDelete>([&](const MessagesDelete& e) { names.push_back("messages.delete"); deleted = e.keys; });
-    ev.on<ContactsUpsert>([&](const ContactsUpsert& e) { names.push_back("contacts.upsert"); contacts = e.contacts; });
-    ev.on<LidMappingUpdate>([&](const LidMappingUpdate& e) { names.push_back("lid-mapping.update"); lids.push_back(e); });
-    ev.on<MessagesUpdate>([&](const MessagesUpdate& e) { names.push_back("messages.update"); updates = e.updates; });
-    ev.on<LabelsEdit>([&](const LabelsEdit& e) { names.push_back("labels.edit"); labels.push_back(e); });
-    ev.on<LabelsAssociation>([&](const LabelsAssociation& e) { names.push_back("labels.association"); assoc.push_back(e); });
-    ev.on<SettingsUpdate>([&](const SettingsUpdate& e) { names.push_back("settings.update"); settings.push_back(e); });
+    ev.on<MessagesDelete>([&](const MessagesDelete& e) {
+      names.push_back("messages.delete");
+      deleted = e.keys;
+    });
+    ev.on<ContactsUpsert>([&](const ContactsUpsert& e) {
+      names.push_back("contacts.upsert");
+      contacts = e.contacts;
+    });
+    ev.on<LidMappingUpdate>([&](const LidMappingUpdate& e) {
+      names.push_back("lid-mapping.update");
+      lids.push_back(e);
+    });
+    ev.on<MessagesUpdate>([&](const MessagesUpdate& e) {
+      names.push_back("messages.update");
+      updates = e.updates;
+    });
+    ev.on<LabelsEdit>([&](const LabelsEdit& e) {
+      names.push_back("labels.edit");
+      labels.push_back(e);
+    });
+    ev.on<LabelsAssociation>([&](const LabelsAssociation& e) {
+      names.push_back("labels.association");
+      assoc.push_back(e);
+    });
+    ev.on<SettingsUpdate>([&](const SettingsUpdate& e) {
+      names.push_back("settings.update");
+      settings.push_back(e);
+    });
     utils::SyncActionContext ctx;
     ctx.ev = &ev;
     ctx.meName = "Old Name";
@@ -386,8 +409,8 @@ TEST(History, ProcessHistoryMessageMatchesBaileys) {
     contacts.push_back(c.id + "|" + c.name.value_or("") + "|" + c.lid.value_or("") + "|" + c.verifiedName.value_or("") +
                        "|" + c.phoneNumber.value_or(""));
   json::forEachElement(json::get(r, "contacts"), [&](yyjson_val* c) {
-    expectedContacts.push_back(str(c, "id") + "|" + str(c, "name") + "|" + str(c, "lid") + "|" + str(c, "verifiedName") +
-                               "|" + str(c, "phoneNumber"));
+    expectedContacts.push_back(str(c, "id") + "|" + str(c, "name") + "|" + str(c, "lid") + "|" +
+                               str(c, "verifiedName") + "|" + str(c, "phoneNumber"));
   });
   EXPECT_EQ(contacts, expectedContacts);
 

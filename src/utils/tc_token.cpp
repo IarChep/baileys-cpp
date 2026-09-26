@@ -115,8 +115,8 @@ std::string resolveIssuanceJid(const std::string& jid, bool issueToLid, signal::
 }
 
 std::optional<std::vector<BinaryNode>> buildTcTokenFromJid(const std::string& jid, auth::SignalKeyStore& keys,
-                                                          signal::LIDMappingStore& lids,
-                                                          std::vector<BinaryNode> baseContent) {
+                                                           signal::LIDMappingStore& lids,
+                                                           std::vector<BinaryNode> baseContent) {
   auto result = [&]() -> std::optional<std::vector<BinaryNode>> {
     if (baseContent.empty()) return std::nullopt;
     return baseContent;

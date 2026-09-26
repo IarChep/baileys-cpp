@@ -26,8 +26,8 @@ using binary::attrOr;
 using binary::BinaryNode;
 using binary::getChild;
 using binary::getChildren;
-using binary::node;
 using binary::kSWhatsAppNet;
+using binary::node;
 using namespace binary;  // jid helpers
 using Stub = proto::WebMessageInfo_StubType;
 
@@ -41,9 +41,7 @@ std::optional<std::string> optAttr(const BinaryNode& n, const char* k) {
   return v;
 }
 
-int64_t toInt(const std::string& s, int64_t fallback = 0) {
-  return parseInt(s).value_or(fallback);
-}
+int64_t toInt(const std::string& s, int64_t fallback = 0) { return parseInt(s).value_or(fallback); }
 
 std::string contentText(const BinaryNode& n) {
   if (auto* b = std::get_if<Bytes>(&n.content)) return std::string(b->begin(), b->end());
@@ -142,9 +140,9 @@ void MessagesRecvSocket::sendMessageAck(const BinaryNode& n, int errorCode) {
 
 void MessagesRecvSocket::rejectCall(const std::string& callId, const std::string& callFrom) {
   const auto me = user();
-  query(node("call", {{"from", me ? me->id : ""}, {"to", callFrom}},
-             std::vector<BinaryNode>{
-                 node("reject", {{"call-id", callId}, {"call-creator", callFrom}, {"count", "0"}})}));
+  query(
+      node("call", {{"from", me ? me->id : ""}, {"to", callFrom}},
+           std::vector<BinaryNode>{node("reject", {{"call-id", callId}, {"call-creator", callFrom}, {"count", "0"}})}));
 }
 
 void MessagesRecvSocket::sendRetryRequest(const BinaryNode& n, bool forceIncludeKeys) {
@@ -790,11 +788,11 @@ void MessagesRecvSocket::onLinkCodeCompanionReg(const BinaryNode& n) {
   const auth::CompanionFinish finish = auth::companionFinish(c, primaryIdentityPub, wrapped);
   updateCreds([&](auth::AuthCreds& cr) { cr.advSecretKey = finish.advSecretKey; });
   query(node("iq", {{"to", kSWhatsAppNet}, {"type", "set"}, {"id", generateMessageTag()}, {"xmlns", "md"}},
-             std::vector<BinaryNode>{node(
-                 "link_code_companion_reg", {{"jid", c.me ? c.me->id : ""}, {"stage", "companion_finish"}},
-                 std::vector<BinaryNode>{node("link_code_pairing_wrapped_key_bundle", {}, finish.wrappedKeyBundle),
-                                         node("companion_identity_public", {}, c.signedIdentityKey.pub),
-                                         node("link_code_pairing_ref", {}, ref)})}));
+             std::vector<BinaryNode>{
+                 node("link_code_companion_reg", {{"jid", c.me ? c.me->id : ""}, {"stage", "companion_finish"}},
+                      std::vector<BinaryNode>{node("link_code_pairing_wrapped_key_bundle", {}, finish.wrappedKeyBundle),
+                                              node("companion_identity_public", {}, c.signedIdentityKey.pub),
+                                              node("link_code_pairing_ref", {}, ref)})}));
   updateCreds([](auth::AuthCreds& cr) { cr.registered = true; });
 }
 
@@ -1075,8 +1073,8 @@ void MessagesRecvSocket::handleMexNotification(const BinaryNode& n) {
     t.enforcementType = "DEFAULT";
     if (t.isActive) {
       yyjson_val* ends = json::get(payload, "time_enforcement_ends");
-      t.timeEnforcementEndsMs = yyjson_is_str(ends) ? toInt(json::getString(ends)) * 1000
-                                                    : utils::unixTimestampMs() + 60'000;
+      t.timeEnforcementEndsMs =
+          yyjson_is_str(ends) ? toInt(json::getString(ends)) * 1000 : utils::unixTimestampMs() + 60'000;
       yyjson_val* et = json::get(payload, "enforcement_type");
       if (yyjson_is_str(et)) t.enforcementType = json::getString(et);
     }
@@ -1194,7 +1192,8 @@ void MessagesRecvSocket::handlePrivacyTokenNotification(const BinaryNode& n) {
   const std::string from = jidNormalizedUser(attrOr(n, "from"));
   const std::string senderLidAttr = attrOr(n, "sender_lid");
   std::string fallbackJid;
-  if (!senderLidAttr.empty() && isLidUser(jidNormalizedUser(senderLidAttr))) fallbackJid = jidNormalizedUser(senderLidAttr);
+  if (!senderLidAttr.empty() && isLidUser(jidNormalizedUser(senderLidAttr)))
+    fallbackJid = jidNormalizedUser(senderLidAttr);
   else fallbackJid = utils::resolveTcTokenJid(from, signalRepository().lidMapping());
   utils::storeTcTokensFromIqResult(n, fallbackJid, keys(), signalRepository().lidMapping(),
                                    [this](const std::string& jid) { trackTcTokenJid(jid); });
@@ -1261,8 +1260,7 @@ void MessagesRecvSocket::handleBadAck(const BinaryNode& n) {
     log::warn("error 463: account restricted or missing tctoken for contact " + key.remoteJid);
   else if (error == utils::ServerErrorCode::SmaxInvalid)
     log::warn("smax-invalid (479): stanza rejected by server for " + key.id);
-  else
-    log::warn("received error in ack: " + error + " for " + key.id);
+  else log::warn("received error in ack: " + error + " for " + key.id);
 
   WAMessageUpdate u;
   u.key = key;

@@ -51,8 +51,7 @@ EncryptResult SessionCipher::encrypt(const Bytes& data) {
 
   Chain* chain = session->getChain(session->currentRatchet.ephemeralKeyPair.pubKey);
   if (!chain) throw SessionError("No sending chain");
-  if (chain->chainType == ChainType::Receiving)
-    throw SignalError("Tried to encrypt on a receiving chain");
+  if (chain->chainType == ChainType::Receiving) throw SignalError("Tried to encrypt on a receiving chain");
   fillMessageKeys(*chain, chain->chainKey.counter + 1);
   const int64_t counter = chain->chainKey.counter;
   const std::vector<Bytes> keys =
@@ -92,8 +91,8 @@ EncryptResult SessionCipher::encrypt(const Bytes& data) {
   return EncryptResult{3, std::move(body), registrationId};
 }
 
-SessionCipher::Decrypted SessionCipher::decryptWithSessions(
-    const Bytes& data, const std::vector<SessionEntry*>& sessions) {
+SessionCipher::Decrypted SessionCipher::decryptWithSessions(const Bytes& data,
+                                                            const std::vector<SessionEntry*>& sessions) {
   if (sessions.empty()) throw SessionError("No sessions available");
   // Try each session, most recently used first; a failed attempt may still
   // have advanced that session's chains, exactly as in libsignal-node.
@@ -102,8 +101,7 @@ SessionCipher::Decrypted SessionCipher::decryptWithSessions(
       Bytes plaintext = doDecryptWhisperMessage(data, session);
       session->indexInfo.used = nowMs();
       return Decrypted{session, std::move(plaintext)};
-    } catch (const std::exception&) {
-    }
+    } catch (const std::exception&) {}
   }
   throw SessionError("No matching sessions found for message");
 }
@@ -162,8 +160,8 @@ Bytes SessionCipher::doDecryptWhisperMessage(const Bytes& messageBuffer, Session
   const std::vector<Bytes> keys = deriveSecrets(messageKey, kZeroSalt, toBytes("WhisperMessageKeys"));
   const KeyPair ourIdentityKey = storage_.getOurIdentity();
   // Most likely failure point when the session does not match; not corruption.
-  verifyMAC(macInput(session->indexInfo.remoteIdentityKey, ourIdentityKey.pubKey, messageProto),
-            keys[1], Bytes(messageBuffer.end() - 8, messageBuffer.end()), 8);
+  verifyMAC(macInput(session->indexInfo.remoteIdentityKey, ourIdentityKey.pubKey, messageProto), keys[1],
+            Bytes(messageBuffer.end() - 8, messageBuffer.end()), 8);
   Bytes plaintext = signal::decrypt(keys[0], str(message.ciphertext()), first16(keys[2]));
   session->pendingPreKey.reset();
   return plaintext;
@@ -181,8 +179,7 @@ void SessionCipher::fillMessageKeys(Chain& chain, int64_t counter) {
   }
 }
 
-void SessionCipher::maybeStepRatchet(SessionEntry& session, const Bytes& remoteKey,
-                                     int64_t previousCounter) {
+void SessionCipher::maybeStepRatchet(SessionEntry& session, const Bytes& remoteKey, int64_t previousCounter) {
   if (session.getChain(remoteKey)) return;
   CurrentRatchet& ratchet = session.currentRatchet;
   if (Chain* previousRatchet = session.getChain(ratchet.lastRemoteEphemeralKey)) {
@@ -203,8 +200,7 @@ void SessionCipher::maybeStepRatchet(SessionEntry& session, const Bytes& remoteK
 void SessionCipher::calculateRatchet(SessionEntry& session, const Bytes& remoteKey, bool sending) {
   CurrentRatchet& ratchet = session.currentRatchet;
   const Bytes sharedSecret = calculateAgreement(remoteKey, ratchet.ephemeralKeyPair.privKey);
-  const std::vector<Bytes> masterKey =
-      deriveSecrets(sharedSecret, ratchet.rootKey, toBytes("WhisperRatchet"), 2);
+  const std::vector<Bytes> masterKey = deriveSecrets(sharedSecret, ratchet.rootKey, toBytes("WhisperRatchet"), 2);
   Chain chain;
   chain.chainKey = ChainKey{-1, masterKey[1]};
   chain.chainType = sending ? ChainType::Sending : ChainType::Receiving;

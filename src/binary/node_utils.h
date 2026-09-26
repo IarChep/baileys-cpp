@@ -45,7 +45,8 @@ void assertNodeErrorFree(const BinaryNode& node);
 // Convenience builders.
 [[nodiscard]] BinaryNode node(std::string tag, std::map<std::string, std::string> attrs = {});
 [[nodiscard]] BinaryNode node(std::string tag, std::map<std::string, std::string> attrs, Bytes content);
-[[nodiscard]] BinaryNode node(std::string tag, std::map<std::string, std::string> attrs, std::vector<BinaryNode> children);
+[[nodiscard]] BinaryNode node(std::string tag, std::map<std::string, std::string> attrs,
+                              std::vector<BinaryNode> children);
 
 // generics.ts encodeBigEndian: value in `t` big-endian bytes.
 [[nodiscard]] Bytes encodeBigEndian(uint64_t value, size_t t = 4);

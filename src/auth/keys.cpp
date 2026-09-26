@@ -23,8 +23,7 @@ std::optional<std::string> SignalKeyStore::getOne(const std::string& type, const
   return it->second;
 }
 
-void SignalKeyStore::setOne(const std::string& type, const std::string& id,
-                            std::optional<std::string> value) {
+void SignalKeyStore::setOne(const std::string& type, const std::string& id, std::optional<std::string> value) {
   KeyDataSet d;
   d[type][id] = std::move(value);
   set(d);
@@ -183,11 +182,9 @@ thread_local const void* tlsOwner = nullptr;
 thread_local void* tlsContext = nullptr;
 }  // namespace
 
-TransactionalKeyStore::TransactionalKeyStore(std::shared_ptr<SignalKeyStore> inner,
-                                             int maxCommitRetries, int delayBetweenTriesMs)
-    : inner_(std::move(inner)),
-      maxCommitRetries_(maxCommitRetries),
-      delayBetweenTriesMs_(delayBetweenTriesMs) {}
+TransactionalKeyStore::TransactionalKeyStore(std::shared_ptr<SignalKeyStore> inner, int maxCommitRetries,
+                                             int delayBetweenTriesMs)
+    : inner_(std::move(inner)), maxCommitRetries_(maxCommitRetries), delayBetweenTriesMs_(delayBetweenTriesMs) {}
 
 TransactionalKeyStore::~TransactionalKeyStore() = default;
 
@@ -276,8 +273,7 @@ std::string encodeKeyPair(const crypto::KeyPair& kp) {
 
 crypto::KeyPair decodeKeyPair(std::string_view text) {
   json::Doc d(text);
-  return {json::getBuffer(json::require(d.root(), "private")),
-          json::getBuffer(json::require(d.root(), "public"))};
+  return {json::getBuffer(json::require(d.root(), "private")), json::getBuffer(json::require(d.root(), "public"))};
 }
 
 std::string encodeBuffer(const Bytes& b) {

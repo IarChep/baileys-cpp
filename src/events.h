@@ -21,8 +21,8 @@ class EventEmitter {
   ListenerId on(std::function<void(const E&)> fn) {
     std::lock_guard<std::mutex> lk(mtx_);
     const ListenerId id = ++nextId_;
-    listeners_.push_back({id, std::type_index(typeid(E)),
-                          [fn = std::move(fn)](const void* e) { fn(*static_cast<const E*>(e)); }});
+    listeners_.push_back(
+        {id, std::type_index(typeid(E)), [fn = std::move(fn)](const void* e) { fn(*static_cast<const E*>(e)); }});
     return id;
   }
 

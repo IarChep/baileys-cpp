@@ -64,7 +64,7 @@ class MessagesRecvSocket : public MessagesSendSocket {
   void trackTcTokenJid(const std::string& jid);
   void flushTcTokenIndex();
 
-  std::shared_ptr<utils::CacheStore<int>> msgRetryCache_;            // Config::msgRetryCounterCache
+  std::shared_ptr<utils::CacheStore<int>> msgRetryCache_;           // Config::msgRetryCounterCache
   std::shared_ptr<utils::CacheStore<WACallEvent>> callOfferCache_;  // Config::callOfferCache
   utils::TtlCache<std::string, bool> identityAssertDebounce_;
   std::atomic<bool> sendActiveReceipts_{false};

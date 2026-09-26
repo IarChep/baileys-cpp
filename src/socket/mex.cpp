@@ -16,9 +16,9 @@ using binary::node;
 std::string WASocket::executeWMexQuery(const std::string& variablesJson, const std::string& queryId,
                                        const std::string& dataPath) {
   const std::string body = "{\"variables\":" + variablesJson + "}";
-  const BinaryNode result = query(node(
-      "iq", {{"id", generateMessageTag()}, {"type", "get"}, {"to", binary::kSWhatsAppNet}, {"xmlns", "w:mex"}},
-      std::vector<BinaryNode>{node("query", {{"query_id", queryId}}, Bytes(body.begin(), body.end()))}));
+  const BinaryNode result = query(
+      node("iq", {{"id", generateMessageTag()}, {"type", "get"}, {"to", binary::kSWhatsAppNet}, {"xmlns", "w:mex"}},
+           std::vector<BinaryNode>{node("query", {{"query_id", queryId}}, Bytes(body.begin(), body.end()))}));
   const BinaryNode* child = binary::getChild(result, "result");
   const Bytes* content = child ? std::get_if<Bytes>(&child->content) : nullptr;
   if (content && !content->empty()) {
@@ -28,8 +28,8 @@ std::string WASocket::executeWMexQuery(const std::string& variablesJson, const s
       std::string messages;
       json::forEachElement(errors, [&](yyjson_val* e) {
         yyjson_val* m = json::get(e, "message");
-        messages += (messages.empty() ? "" : ", ") + (yyjson_is_str(m) && yyjson_get_len(m) ? json::getString(m)
-                                                                                           : std::string("Unknown error"));
+        messages += (messages.empty() ? "" : ", ") +
+                    (yyjson_is_str(m) && yyjson_get_len(m) ? json::getString(m) : std::string("Unknown error"));
       });
       int code = 400;
       yyjson_val* ec = json::get(json::get(yyjson_arr_get_first(errors), "extensions"), "error_code");
@@ -49,8 +49,8 @@ std::string WASocket::executeWMexQuery(const std::string& variablesJson, const s
 }
 
 ConnectionUpdate::ReachoutTimelock WASocket::fetchAccountReachoutTimelock() {
-  const std::string raw = executeWMexQuery("{}", mex::QueryIds::ReachoutTimelock,
-                                           mex::XWAPaths::FetchAccountReachoutTimelock);
+  const std::string raw =
+      executeWMexQuery("{}", mex::QueryIds::ReachoutTimelock, mex::XWAPaths::FetchAccountReachoutTimelock);
   const json::Doc doc(raw);
   ConnectionUpdate::ReachoutTimelock t;
   t.enforcementType = "DEFAULT";

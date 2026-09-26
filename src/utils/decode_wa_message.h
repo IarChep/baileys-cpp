@@ -51,7 +51,7 @@ struct DecodedMessage {
 // decodeMessageNode: parses (does not decrypt) a <message> stanza. Throws
 // WaError on malformed stanzas.
 [[nodiscard]] DecodedMessage decodeMessageNode(const binary::BinaryNode& stanza, const std::string& meId,
-                                 const std::string& meLid);
+                                               const std::string& meLid);
 
 [[nodiscard]] std::string getDecryptionJid(const std::string& sender, signal::SignalRepository& repository);
 
@@ -63,6 +63,6 @@ void decryptMessageNode(const binary::BinaryNode& stanza, DecodedMessage& decode
 
 // stanza-ack.ts buildAckStanza.
 [[nodiscard]] binary::BinaryNode buildAckStanza(const binary::BinaryNode& node, int errorCode = 0,
-                                  const std::string& meId = "");
+                                                const std::string& meId = "");
 
 }  // namespace wa::utils

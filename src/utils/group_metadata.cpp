@@ -66,8 +66,8 @@ GroupMetadata extractGroupMetadata(const BinaryNode& result) {
   m.subjectOwnerUsername = nonEmpty(*group, "s_o_username");
   m.subjectTime = num(*group, "s_t");
   const auto participants = getChildren(*group, "participant");
-  m.size = attr(*group, "size") ? static_cast<int>(num(*group, "size").value_or(0))
-                                : static_cast<int>(participants.size());
+  m.size =
+      attr(*group, "size") ? static_cast<int>(num(*group, "size").value_or(0)) : static_cast<int>(participants.size());
   m.creation = num(*group, "creation");
   if (auto c = nonEmpty(*group, "creator")) m.owner = jidNormalizedUser(*c);
   if (auto c = nonEmpty(*group, "creator_pn")) m.ownerPn = jidNormalizedUser(*c);
@@ -124,8 +124,7 @@ std::vector<GroupParticipantResult> participantResults(const BinaryNode& result,
   std::vector<GroupParticipantResult> out;
   const BinaryNode* n = getChild(result, action);
   if (!n) return out;
-  for (const BinaryNode* p : getChildren(*n, "participant"))
-    out.push_back({statusOf(*p), attrOr(*p, "jid"), *p});
+  for (const BinaryNode* p : getChildren(*n, "participant")) out.push_back({statusOf(*p), attrOr(*p, "jid"), *p});
   return out;
 }
 

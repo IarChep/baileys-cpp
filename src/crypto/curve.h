@@ -13,12 +13,12 @@ struct KeyPair {
 };
 
 [[nodiscard]] KeyPair generateKeyPair();
-[[nodiscard]] KeyPair keyPairFromPrivate(const Bytes& priv);            // derive pub from priv
-[[nodiscard]] Bytes sharedKey(const Bytes& priv, const Bytes& pub);     // X25519 -> 32 bytes
+[[nodiscard]] KeyPair keyPairFromPrivate(const Bytes& priv);         // derive pub from priv
+[[nodiscard]] Bytes sharedKey(const Bytes& priv, const Bytes& pub);  // X25519 -> 32 bytes
 // XEdDSA, deterministic exactly like curve25519-js `sign(sk, msg)` (which
 // libsignal-node/Baileys use): same key + message -> same 64 bytes.
 [[nodiscard]] Bytes sign(const Bytes& priv, const Bytes& msg);
 [[nodiscard]] bool verify(const Bytes& pub, const Bytes& msg, const Bytes& sig);
-[[nodiscard]] Bytes signalPubKey(const Bytes& pub32);                   // prepend 0x05 -> 33 bytes
-[[nodiscard]] Bytes rawPubKey(const Bytes& pub);                        // strip 0x05 -> 32 bytes
+[[nodiscard]] Bytes signalPubKey(const Bytes& pub32);  // prepend 0x05 -> 33 bytes
+[[nodiscard]] Bytes rawPubKey(const Bytes& pub);       // strip 0x05 -> 32 bytes
 }  // namespace wa::crypto

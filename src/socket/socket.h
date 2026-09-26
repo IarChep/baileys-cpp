@@ -17,20 +17,20 @@
 #include "binary/node.h"
 #include "config.h"
 #include "crypto/curve.h"
-#include "wa_error.h"
 #include "events.h"
-#include "utils/event_buffer.h"
 #include "noise/noise_handler.h"
 #include "signal/repository.h"
 #include "socket/usync.h"
 #include "socket/ws_client.h"
+#include "utils/event_buffer.h"
 #include "utils/http.h"
+#include "wa_error.h"
 
 namespace wa::socket {
 
 // ---- events (Types/Events.ts) ----
 
-struct ConnectionUpdate {  // 'connection.update'
+struct ConnectionUpdate {                 // 'connection.update'
   std::optional<std::string> connection;  // "connecting"|"open"|"close"
   std::optional<std::string> qr;
   std::optional<int> lastDisconnectReason;
@@ -107,10 +107,8 @@ class WASocket {
   // Sends `node` (an id is generated if missing) and waits for the stanza with
   // the same id. Throws WaError on timeout (408), connection loss (428) or an
   // <error/> child in the reply.
-  binary::BinaryNode query(binary::BinaryNode node,
-                           std::optional<std::chrono::milliseconds> timeout = std::nullopt);
-  void end(int statusCode, const std::string& error,
-           std::optional<NextAction> action = std::nullopt);
+  binary::BinaryNode query(binary::BinaryNode node, std::optional<std::chrono::milliseconds> timeout = std::nullopt);
+  void end(int statusCode, const std::string& error, std::optional<NextAction> action = std::nullopt);
   void logout(const std::string& msg = "");
 
   int getAvailablePreKeysOnServer();
@@ -211,11 +209,11 @@ class WASocket {
 
  private:
   // --- transport (noiseMtx_ guards noise_ and the order of sent frames) ---
-  void sendFrame(const Bytes& data);          // encrypt + frame + ws send
-  void sendFrameLocked(const Bytes& data);    // caller holds noiseMtx_
-  void onWsBytes(const Bytes& data);          // IX thread
-  void onFrameLocked(Bytes frame);            // IX thread, holds noiseMtx_
-  void validateConnectionLocked();            // clientHello
+  void sendFrame(const Bytes& data);        // encrypt + frame + ws send
+  void sendFrameLocked(const Bytes& data);  // caller holds noiseMtx_
+  void onWsBytes(const Bytes& data);        // IX thread
+  void onFrameLocked(Bytes frame);          // IX thread, holds noiseMtx_
+  void validateConnectionLocked();          // clientHello
 
   // --- worker ---
   void workerLoop();
@@ -262,7 +260,7 @@ class WASocket {
   std::chrono::steady_clock::time_point lastRecv_;
   int64_t serverTimeOffsetMs_ = 0;
   std::vector<SocketEndHandler> endHandlers_;  // guarded by stateMtx_
-  std::condition_variable stateCv_;  // finished_, handshake, registration, stop
+  std::condition_variable stateCv_;            // finished_, handshake, registration, stop
 
   // pending query() calls by stanza id
   std::mutex pendingMtx_;

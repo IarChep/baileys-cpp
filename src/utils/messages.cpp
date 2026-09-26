@@ -164,7 +164,8 @@ proto::Message prepareWAMessageMedia(const MediaMessageInput& in, const MediaTyp
   const std::string cacheKey = !in.media.url.empty() && opts.mediaCache ? mediaType + ":" + in.media.url : "";
   bool cacheHit = false;
   if (!cacheKey.empty()) {
-    if (auto cached = opts.mediaCache->get(cacheKey); cached && m.ParseFromArray(cached->data(), static_cast<int>(cached->size()))) {
+    if (auto cached = opts.mediaCache->get(cacheKey);
+        cached && m.ParseFromArray(cached->data(), static_cast<int>(cached->size()))) {
       log::debug("got media cache hit for " + cacheKey);
       cacheHit = true;
     } else {
@@ -321,7 +322,7 @@ proto::Message generateWAMessageContent(const AnyMessageContent& c, const Messag
     pin->set_type(static_cast<proto::Message_PinInChatMessage_Type>(c.pinType));
     pin->set_sendertimestampms(unixTimestampMs());
     m.mutable_messagecontextinfo()->set_messageaddondurationinsecs(c.pinType == 1 ? (c.pinTime ? c.pinTime : 86400)
-                                                                                : 0);
+                                                                                  : 0);
   } else if (c.buttonReply) {
     if (c.buttonReply->type == "template") {
       auto* t = m.mutable_templatebuttonreplymessage();
@@ -462,7 +463,7 @@ WAMessage generateWAMessageFromContent(const std::string& jid, proto::Message me
 
   if (opts.quoted && !binary::isJidNewsletter(jid) && key) {
     const WAMessage& quoted = *opts.quoted;
-    std::string participant = quoted.key.fromMe ? opts.userJid
+    std::string participant = quoted.key.fromMe                    ? opts.userJid
                               : !quoted.info.participant().empty() ? quoted.info.participant()
                               : !quoted.key.participant.empty()    ? quoted.key.participant
                                                                    : quoted.key.remoteJid;
@@ -589,7 +590,6 @@ std::string generateParticipantHashV2(std::vector<std::string> participants) {
   return "2:" + base64Encode(crypto::sha256(toBytes(joined))).substr(0, 6);
 }
 
-
 // ---------------------------------------------------------------- messages.ts helpers
 
 std::optional<std::string> extractUrlFromText(const std::string& text) {
@@ -634,7 +634,8 @@ void updateMessageWithReceipt(proto::WebMessageInfo& msg, const proto::UserRecei
 
 void updateMessageWithReaction(proto::WebMessageInfo& msg, proto::Reaction reaction) {
   const std::string authorId = author(reaction.key());
-  dropAuthor(msg.mutable_reactions(), authorId, [](const proto::Reaction& r) -> const proto::MessageKey& { return r.key(); });
+  dropAuthor(msg.mutable_reactions(), authorId,
+             [](const proto::Reaction& r) -> const proto::MessageKey& { return r.key(); });
   if (!reaction.has_text()) reaction.set_text("");
   *msg.add_reactions() = std::move(reaction);
 }
@@ -689,7 +690,8 @@ std::vector<EventResponseAggregation> getAggregateResponsesInEventMessage(const 
   std::vector<EventResponseAggregation> out{{"GOING", {}}, {"NOT_GOING", {}}, {"MAYBE", {}}};
   for (const auto& update : msg.eventresponses()) {
     if (!update.eventresponsemessage().has_response()) continue;
-    const std::string type = proto::Message_EventResponseMessage_EventResponseType_Name(update.eventresponsemessage().response());
+    const std::string type =
+        proto::Message_EventResponseMessage_EventResponseType_Name(update.eventresponsemessage().response());
     for (auto& agg : out)
       if (agg.response == type) agg.responders.push_back(author(update.eventresponsemessagekey(), meId));
   }

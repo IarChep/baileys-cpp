@@ -6,11 +6,11 @@
 #include "binary/jid.h"
 #include "binary/node_utils.h"
 #include "common.h"
-#include "logger.h"
 #include "crypto/curve.h"
-#include "wa_error.h"
+#include "logger.h"
 #include "signal/errors.h"
 #include "signal/session_cipher.h"
+#include "wa_error.h"
 
 namespace wa::signal {
 
@@ -34,8 +34,7 @@ std::optional<Bytes> extractIdentityFromPkmsg(const Bytes& ciphertext) {
 
 ProtocolAddress jidToSignalProtocolAddress(const std::string& jid) {
   binary::FullJid d = jidDecode(jid);
-  if (d.user.empty())
-    throw std::runtime_error("JID decoded but user is empty: \"" + jid + "\"");
+  if (d.user.empty()) throw std::runtime_error("JID decoded but user is empty: \"" + jid + "\"");
   const std::string signalUser =
       d.domainType != binary::kWhatsApp ? d.user + "_" + std::to_string(d.domainType) : d.user;
   if (d.device == 99 && d.server != "hosted" && d.server != "hosted.lid")
@@ -144,8 +143,7 @@ class SignalRepository::Storage : public SignalStorage, public SenderKeyStore {
   }
   void storeSenderKey(const SenderKeyName& name, const SenderKeyRecord& record) override {
     const std::string json = record.serialize();
-    repo_.keys_.setOne(auth::KeyType::SenderKey, name.toString(),
-                       auth::encodeBuffer(Bytes(json.begin(), json.end())));
+    repo_.keys_.setOne(auth::KeyType::SenderKey, name.toString(), auth::encodeBuffer(Bytes(json.begin(), json.end())));
   }
 
  private:
@@ -197,8 +195,7 @@ std::pair<SenderKeyName, SenderKeyDistributionMessage> SignalRepository::ensureS
 }
 
 SignalRepository::GroupEncrypted SignalRepository::encryptGroupMessage(const std::string& group,
-                                                                       const std::string& meId,
-                                                                       const Bytes& data) {
+                                                                       const std::string& meId, const Bytes& data) {
   return keys_.transaction(
       [&]() {
         auto [name, skdm] = ensureSenderKeyAndCreateSkdm(group, meId);
@@ -220,19 +217,14 @@ void SignalRepository::processSenderKeyDistributionMessage(const std::string& gr
   const SenderKeyDistributionMessage skdm = SenderKeyDistributionMessage::parse(skdmBytes);
   keys_.transaction(
       [&]() {
-        if (!keys_.getOne(auth::KeyType::SenderKey, name.toString()))
-          storage_->storeSenderKey(name, SenderKeyRecord());
+        if (!keys_.getOne(auth::KeyType::SenderKey, name.toString())) storage_->storeSenderKey(name, SenderKeyRecord());
         GroupSessionBuilder(*storage_).process(name, skdm);
       },
       groupId);
 }
 
 Bytes SignalRepository::getSenderKeyDistributionMessage(const std::string& group, const std::string& meId) {
-  return keys_.transaction(
-      [&]() {
-        return ensureSenderKeyAndCreateSkdm(group, meId).second.serialize();
-      },
-      group);
+  return keys_.transaction([&]() { return ensureSenderKeyAndCreateSkdm(group, meId).second.serialize(); }, group);
 }
 
 bool SignalRepository::hasSenderKey(const std::string& group, const std::string& meId) {
@@ -297,7 +289,8 @@ SignalRepository::Migration SignalRepository::migrateSession(const std::string& 
     const auto device = parseInt(sessionKey.substr(dot + 1));
     if (!device) continue;
     const int deviceNum = static_cast<int>(*device);
-    std::string jid = deviceNum == 0 ? user + "@s.whatsapp.net" : user + ":" + std::to_string(deviceNum) + "@s.whatsapp.net";
+    std::string jid =
+        deviceNum == 0 ? user + "@s.whatsapp.net" : user + ":" + std::to_string(deviceNum) + "@s.whatsapp.net";
     if (deviceNum == 99) jid = user + ":99@hosted";
     deviceJids.push_back(jid);
   }

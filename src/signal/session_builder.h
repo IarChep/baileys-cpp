@@ -28,8 +28,7 @@ struct PreKeyBundle {
 
 class SessionBuilder {
  public:
-  SessionBuilder(SignalStorage& storage, ProtocolAddress address)
-      : storage_(storage), addr_(std::move(address)) {}
+  SessionBuilder(SignalStorage& storage, ProtocolAddress address) : storage_(storage), addr_(std::move(address)) {}
 
   // Starts an outgoing session from the peer's bundle and stores it.
   // Unlike libsignal-node (which skips it), the signed-prekey signature is
@@ -39,8 +38,7 @@ class SessionBuilder {
   // Adds the session described by an incoming PreKeySignalMessage to `record`.
   // Returns the one-time prekey id it consumed (0 = none), or nullopt when the
   // session already existed.
-  std::optional<uint32_t> initIncoming(SessionRecord& record,
-                                       const proto::PreKeySignalMessage& message);
+  std::optional<uint32_t> initIncoming(SessionRecord& record, const proto::PreKeySignalMessage& message);
 
   // Exposed for SessionCipher's ratchet steps and for tests.
   static void calculateSendingRatchet(SessionEntry& session, const Bytes& remoteKey);
@@ -48,8 +46,7 @@ class SessionBuilder {
  private:
   SessionEntry initSession(bool isInitiator, const std::optional<KeyPair>& ourEphemeralKey,
                            std::optional<KeyPair> ourSignedKey, const Bytes& theirIdentityPubKey,
-                           const std::optional<Bytes>& theirEphemeralPubKey,
-                           std::optional<Bytes> theirSignedPubKey,
+                           const std::optional<Bytes>& theirEphemeralPubKey, std::optional<Bytes> theirSignedPubKey,
                            std::optional<uint32_t> registrationId);
 
   SignalStorage& storage_;

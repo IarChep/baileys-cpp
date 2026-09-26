@@ -1,8 +1,8 @@
 #include <gtest/gtest.h>
 
 #include "binary/binary.h"
-#include "binary/node.h"
 #include "binary/constants.h"
+#include "binary/node.h"
 #include "binary/node_utils.h"
 
 #include <zlib.h>
@@ -11,13 +11,10 @@
 
 using namespace wa::binary;
 
-static BinaryNode reencode(const BinaryNode& n) {
-  return decodeBinaryNode(encodeBinaryNode(n));
-}
+static BinaryNode reencode(const BinaryNode& n) { return decodeBinaryNode(encodeBinaryNode(n)); }
 
 TEST(Binary, SimpleIqRoundTrip) {
-  BinaryNode n{"iq", {{"to", "@s.whatsapp.net"}, {"type", "result"}, {"id", "abc123"}},
-               std::monostate{}};
+  BinaryNode n{"iq", {{"to", "@s.whatsapp.net"}, {"type", "result"}, {"id", "abc123"}}, std::monostate{}};
   BinaryNode back = reencode(n);
   EXPECT_EQ(back.tag, "iq");
   EXPECT_EQ(back.attrs.at("type"), "result");
@@ -103,17 +100,15 @@ TEST(Binary, CorruptCompressedFrameThrows) {
 // Device JIDs go over the wire as AD_JID with a domain byte; LID/hosted
 // servers must survive the round trip (pair-success carries device lid).
 TEST(Binary, AdJidDomainsRoundTrip) {
-  for (const char* jid : {"1234:5@s.whatsapp.net", "98765:5@lid", "1234:0@s.whatsapp.net",
-                          "555:2@hosted", "777:3@hosted.lid"}) {
+  for (const char* jid :
+       {"1234:5@s.whatsapp.net", "98765:5@lid", "1234:0@s.whatsapp.net", "555:2@hosted", "777:3@hosted.lid"}) {
     BinaryNode n{"device", {{"jid", jid}}, std::monostate{}};
     Bytes enc = encodeBinaryNode(n);
     EXPECT_NE(std::find(enc.begin(), enc.end(), Tags::AdJid), enc.end()) << jid;
     std::string back = decodeBinaryNode(enc).attrs.at("jid");
     // jidEncode drops a zero device, as in TS.
-    if (std::string(jid) == "1234:0@s.whatsapp.net")
-      EXPECT_EQ(back, "1234@s.whatsapp.net");
-    else
-      EXPECT_EQ(back, jid);
+    if (std::string(jid) == "1234:0@s.whatsapp.net") EXPECT_EQ(back, "1234@s.whatsapp.net");
+    else EXPECT_EQ(back, jid);
   }
 }
 
@@ -122,11 +117,11 @@ TEST(Binary, GetBinaryNodeMessages) {
   m.mutable_key()->set_id("ABC");
   m.mutable_key()->set_remotejid("1@s.whatsapp.net");
   const std::string raw = m.SerializeAsString();
-  BinaryNode parent = wa::binary::node(
-      "ib", {},
-      std::vector<BinaryNode>{wa::binary::node("message", {}, wa::Bytes(raw.begin(), raw.end())),
-                                  wa::binary::node("other", {}, wa::Bytes{1, 2}),
-                                  wa::binary::node("message", {}, wa::Bytes(raw.begin(), raw.end()))});
+  BinaryNode parent =
+      wa::binary::node("ib", {},
+                       std::vector<BinaryNode>{wa::binary::node("message", {}, wa::Bytes(raw.begin(), raw.end())),
+                                               wa::binary::node("other", {}, wa::Bytes{1, 2}),
+                                               wa::binary::node("message", {}, wa::Bytes(raw.begin(), raw.end()))});
   auto msgs = wa::binary::getBinaryNodeMessages(parent);
   ASSERT_EQ(msgs.size(), 2u);
   EXPECT_EQ(msgs[0].key().id(), "ABC");
@@ -148,6 +143,6 @@ TEST(Common, ParseIntegers) {
   EXPECT_FALSE(wa::parseInt("-"));
   EXPECT_EQ(wa::parseInt("ff", 16), 255);
   EXPECT_EQ(wa::parseUint("18446744073709551615"), UINT64_MAX);
-  EXPECT_FALSE(wa::parseUint("-1"));  // std::stoull would wrap around
+  EXPECT_FALSE(wa::parseUint("-1"));            // std::stoull would wrap around
   EXPECT_EQ(wa::parseUint("1a;ext", 16), 26u);  // chunk-size lines
 }

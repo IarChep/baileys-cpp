@@ -48,7 +48,7 @@ std::optional<std::array<int, 3>> parseBaileysDefaultsVersion(const std::string&
 }
 
 std::optional<std::array<int, 3>> fetchLatestBaileysVersion(const std::string& caFile, int timeoutSecs,
-                                                           const std::string& proxy) {
+                                                            const std::string& proxy) {
   utils::HttpOptions http;
   http.tlsCaFile = caFile;
   http.proxy = proxy;

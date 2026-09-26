@@ -16,9 +16,10 @@
 #include "common/example.h"
 
 int main(int argc, char** argv) {
-  auto opts = example::parseArgs(argc, argv,
-                                 "usage: send_message JID_OR_PHONE KIND ARGS...\n"
-                                 "  KIND: text | image | video | voice | audio | document | sticker | location | poll | link");
+  auto opts =
+      example::parseArgs(argc, argv,
+                         "usage: send_message JID_OR_PHONE KIND ARGS...\n"
+                         "  KIND: text | image | video | voice | audio | document | sticker | location | poll | link");
   if (opts.args.size() < 3) {
     std::cerr << "usage: send_message JID_OR_PHONE KIND ARGS... (--help)\n";
     return 2;

@@ -12,18 +12,15 @@ using binary::node;
 
 BinaryNode xmppSignedPreKey(const SignedPreKey& key) {
   return node("skey", {},
-              std::vector<BinaryNode>{node("id", {}, encodeBigEndian(key.keyId, 3)),
-                                      node("value", {}, key.keyPair.pub),
+              std::vector<BinaryNode>{node("id", {}, encodeBigEndian(key.keyId, 3)), node("value", {}, key.keyPair.pub),
                                       node("signature", {}, key.signature)});
 }
 
 BinaryNode xmppPreKey(const crypto::KeyPair& pair, uint32_t id) {
-  return node("key", {},
-              std::vector<BinaryNode>{node("id", {}, encodeBigEndian(id, 3)), node("value", {}, pair.pub)});
+  return node("key", {}, std::vector<BinaryNode>{node("id", {}, encodeBigEndian(id, 3)), node("value", {}, pair.pub)});
 }
 
-std::map<uint32_t, crypto::KeyPair> getNextPreKeys(AuthState& state, uint32_t count,
-                                                   PreKeyUpdate& update) {
+std::map<uint32_t, crypto::KeyPair> getNextPreKeys(AuthState& state, uint32_t count, PreKeyUpdate& update) {
   const AuthCreds& creds = state.creds;
   // generateOrGetPreKeys
   const int64_t available = int64_t(creds.nextPreKeyId) - creds.firstUnuploadedPreKeyId;

@@ -1,11 +1,11 @@
 // TLS client sessions (mbedTLS) over any net::Stream: a TCP socket, or
 // another TLS stream when an https:// proxy tunnels to a TLS target.
+#include <arpa/inet.h>
 #include <mbedtls/error.h>
 #include <mbedtls/net_sockets.h>
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crt.h>
 #include <psa/crypto.h>
-#include <arpa/inet.h>
 
 #include <algorithm>
 #include <cstring>
@@ -118,9 +118,7 @@ class TlsStream final : public Stream {
     throw NetError("TLS write failed: " + mbedError(rc));
   }
 
-  bool hasPending() const noexcept override {
-    return mbedtls_ssl_get_bytes_avail(&ssl_) > 0 || inner_->hasPending();
-  }
+  bool hasPending() const noexcept override { return mbedtls_ssl_get_bytes_avail(&ssl_) > 0 || inner_->hasPending(); }
   int fd() const noexcept override { return inner_->fd(); }
 
  private:
@@ -134,8 +132,7 @@ class TlsStream final : public Stream {
     } else {
       if (caFile.rfind("-----BEGIN", 0) == 0)  // PEM text; the length includes the NUL
         rc = mbedtls_x509_crt_parse(&ca_, reinterpret_cast<const unsigned char*>(caFile.c_str()), caFile.size() + 1);
-      else
-        rc = mbedtls_x509_crt_parse_file(&ca_, caFile.c_str());
+      else rc = mbedtls_x509_crt_parse_file(&ca_, caFile.c_str());
       // > 0: some certificates of a system bundle did not parse; fine while
       // at least one did.
       if (rc < 0 || ca_.version == 0) throw NetError("cannot load TLS CA bundle " + caFile + ": " + mbedError(rc));
@@ -203,14 +200,10 @@ class TlsStream final : public Stream {
     try {
       const IoResult r = static_cast<Stream*>(ctx)->write({buf, len});
       switch (r.status) {
-        case Io::Ok:
-          return static_cast<int>(r.n);
-        case Io::WantWrite:
-          return MBEDTLS_ERR_SSL_WANT_WRITE;
-        case Io::WantRead:
-          return MBEDTLS_ERR_SSL_WANT_READ;
-        case Io::Eof:
-          return MBEDTLS_ERR_NET_CONN_RESET;
+        case Io::Ok: return static_cast<int>(r.n);
+        case Io::WantWrite: return MBEDTLS_ERR_SSL_WANT_WRITE;
+        case Io::WantRead: return MBEDTLS_ERR_SSL_WANT_READ;
+        case Io::Eof: return MBEDTLS_ERR_NET_CONN_RESET;
       }
     } catch (...) {  // nothing may unwind through mbedTLS (C)
     }
@@ -221,14 +214,10 @@ class TlsStream final : public Stream {
     try {
       const IoResult r = static_cast<Stream*>(ctx)->read({buf, len});
       switch (r.status) {
-        case Io::Ok:
-          return static_cast<int>(r.n);
-        case Io::WantRead:
-          return MBEDTLS_ERR_SSL_WANT_READ;
-        case Io::WantWrite:
-          return MBEDTLS_ERR_SSL_WANT_WRITE;
-        case Io::Eof:
-          return 0;
+        case Io::Ok: return static_cast<int>(r.n);
+        case Io::WantRead: return MBEDTLS_ERR_SSL_WANT_READ;
+        case Io::WantWrite: return MBEDTLS_ERR_SSL_WANT_WRITE;
+        case Io::Eof: return 0;
       }
     } catch (...) {  // nothing may unwind through mbedTLS (C)
     }

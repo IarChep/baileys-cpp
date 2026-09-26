@@ -81,9 +81,7 @@ bool isJidStatusBroadcast(std::string_view jid) noexcept { return jid == "status
 bool isJidNewsletter(std::string_view jid) noexcept { return endsWith(jid, "@newsletter"); }
 bool isJidMetaAI(std::string_view jid) noexcept { return endsWith(jid, "@bot"); }
 
-bool areJidsSameUser(std::string_view a, std::string_view b) {
-  return jidDecode(a).user == jidDecode(b).user;
-}
+bool areJidsSameUser(std::string_view a, std::string_view b) { return jidDecode(a).user == jidDecode(b).user; }
 
 std::string jidNormalizedUser(std::string_view jid) {
   FullJid d = jidDecode(jid);

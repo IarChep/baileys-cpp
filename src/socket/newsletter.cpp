@@ -102,7 +102,8 @@ std::string NewsletterSocket::newsletterSubscribers(const std::string& jid) {
   return executeWMexQuery(idVars(jid), mex::QueryIds::Subscribers, mex::XWAPaths::NewsletterSubscribers);
 }
 
-std::optional<NewsletterMetadata> NewsletterSocket::newsletterMetadata(const std::string& type, const std::string& key) {
+std::optional<NewsletterMetadata> NewsletterSocket::newsletterMetadata(const std::string& type,
+                                                                       const std::string& key) {
   std::string upper = type;
   for (char& c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
   const std::string vars =
@@ -161,8 +162,9 @@ std::string NewsletterSocket::newsletterRemovePicture(const std::string& jid) {
 void NewsletterSocket::newsletterReactMessage(const std::string& jid, const std::string& serverId,
                                               const std::optional<std::string>& reaction) {
   const bool has = reaction && !reaction->empty();
-  BinaryNode msg = node("message", {{"to", jid}, {"type", "reaction"}, {"server_id", serverId}, {"id", generateMessageTag()}},
-                        std::vector<BinaryNode>{has ? node("reaction", {{"code", *reaction}}) : node("reaction")});
+  BinaryNode msg =
+      node("message", {{"to", jid}, {"type", "reaction"}, {"server_id", serverId}, {"id", generateMessageTag()}},
+           std::vector<BinaryNode>{has ? node("reaction", {{"code", *reaction}}) : node("reaction")});
   if (!has) msg.attrs["edit"] = "7";
   query(msg);
 }

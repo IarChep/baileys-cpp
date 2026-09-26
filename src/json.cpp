@@ -4,18 +4,15 @@
 
 #include <algorithm>
 #include <cstdlib>
-#include <vector>
 #include <stdexcept>
+#include <vector>
 
 namespace wa::json {
 
 Doc::Doc(std::string_view text) {
   yyjson_read_err err;
-  doc_ = yyjson_read_opts(const_cast<char*>(text.data()), text.size(), YYJSON_READ_NOFLAG,
-                          nullptr, &err);
-  if (!doc_)
-    throw std::runtime_error(std::string("invalid JSON at byte ") + std::to_string(err.pos) +
-                             ": " + err.msg);
+  doc_ = yyjson_read_opts(const_cast<char*>(text.data()), text.size(), YYJSON_READ_NOFLAG, nullptr, &err);
+  if (!doc_) throw std::runtime_error(std::string("invalid JSON at byte ") + std::to_string(err.pos) + ": " + err.msg);
 }
 
 Doc::~Doc() {

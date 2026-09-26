@@ -7,8 +7,7 @@ namespace wa::signal {
 
 // ---------------------------------------------------------- chain/message keys
 
-SenderMessageKey::SenderMessageKey(uint32_t iteration, Bytes seed)
-    : iteration_(iteration), seed_(std::move(seed)) {
+SenderMessageKey::SenderMessageKey(uint32_t iteration, Bytes seed) : iteration_(iteration), seed_(std::move(seed)) {
   const std::vector<Bytes> d = deriveSecrets(seed_, Bytes(32, 0), toBytes("WhisperGroup"));
   iv_.assign(d[0].begin(), d[0].begin() + 16);
   cipherKey_.assign(d[0].begin() + 16, d[0].end());
@@ -25,8 +24,8 @@ SenderChainKey SenderChainKey::getNext() const {
 
 // ---------------------------------------------------------------- state
 
-SenderKeyState::SenderKeyState(uint32_t id, uint32_t iteration, Bytes chainKey,
-                               Bytes signingPublic, Bytes signingPrivate) {
+SenderKeyState::SenderKeyState(uint32_t id, uint32_t iteration, Bytes chainKey, Bytes signingPublic,
+                               Bytes signingPrivate) {
   s_.senderKeyId = id;
   s_.chainIteration = iteration;
   s_.chainSeed = std::move(chainKey);
@@ -55,8 +54,7 @@ bool SenderKeyState::hasSenderMessageKey(uint32_t iteration) const {
 
 void SenderKeyState::addSenderMessageKey(const SenderMessageKey& key) {
   s_.senderMessageKeys.emplace_back(key.getIteration(), key.getSeed());
-  if (s_.senderMessageKeys.size() > kMaxMessageKeys)
-    s_.senderMessageKeys.erase(s_.senderMessageKeys.begin());
+  if (s_.senderMessageKeys.size() > kMaxMessageKeys) s_.senderMessageKeys.erase(s_.senderMessageKeys.begin());
 }
 
 std::optional<SenderMessageKey> SenderKeyState::removeSenderMessageKey(uint32_t iteration) {

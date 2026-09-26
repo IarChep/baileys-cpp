@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
-#include "auth/creds.h"
 #include <cstdio>
 #include <filesystem>
+#include "auth/creds.h"
 using namespace wa::auth;
 
 TEST(Creds, InitShape) {
@@ -31,11 +31,9 @@ TEST(Creds, SaveLoadRoundTrip) {
   EXPECT_TRUE(loaded->registered);
   // Verify owner-only permissions (no group/other bits).
   auto perms = std::filesystem::status(path).permissions();
-  EXPECT_EQ(perms & std::filesystem::perms::group_all,  std::filesystem::perms::none);
+  EXPECT_EQ(perms & std::filesystem::perms::group_all, std::filesystem::perms::none);
   EXPECT_EQ(perms & std::filesystem::perms::others_all, std::filesystem::perms::none);
   std::remove(path.c_str());
 }
 
-TEST(Creds, LoadMissingReturnsNullopt) {
-  EXPECT_FALSE(loadCreds("/tmp/does_not_exist_wa.json").has_value());
-}
+TEST(Creds, LoadMissingReturnsNullopt) { EXPECT_FALSE(loadCreds("/tmp/does_not_exist_wa.json").has_value()); }

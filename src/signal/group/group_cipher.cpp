@@ -49,8 +49,8 @@ void SenderKeyMessage::verifySignature(const Bytes& signatureKey) const {
 
 // ------------------------------------------------ SenderKeyDistributionMessage
 
-SenderKeyDistributionMessage::SenderKeyDistributionMessage(uint32_t id, uint32_t iteration,
-                                                           Bytes chainKey, Bytes signatureKey)
+SenderKeyDistributionMessage::SenderKeyDistributionMessage(uint32_t id, uint32_t iteration, Bytes chainKey,
+                                                           Bytes signatureKey)
     : id_(id), iteration_(iteration), chainKey_(std::move(chainKey)), signatureKey_(std::move(signatureKey)) {
   proto::SenderKeyDistributionMessage m;
   m.set_id(id_);
@@ -93,8 +93,7 @@ Bytes GroupCipher::encrypt(const Bytes& paddedPlaintext) {
   } catch (const std::exception&) {
     throw SignalError("InvalidMessageException");
   }
-  SenderKeyMessage message(state->getKeyId(), senderKey.getIteration(), ciphertext,
-                           state->getSigningKeyPrivate());
+  SenderKeyMessage message(state->getKeyId(), senderKey.getIteration(), ciphertext, state->getSigningKeyPrivate());
   store_.storeSenderKey(name_, record);
   return message.serialize();
 }
@@ -125,8 +124,8 @@ SenderMessageKey GroupCipher::getSenderKey(SenderKeyState& state, uint32_t itera
       if (!key) throw SignalError("No sender message key found for iteration");
       return *key;
     }
-    throw SignalError("Received message with old counter: " + std::to_string(chainKey.getIteration()) +
-                      ", " + std::to_string(iteration));
+    throw SignalError("Received message with old counter: " + std::to_string(chainKey.getIteration()) + ", " +
+                      std::to_string(iteration));
   }
   if (iteration - chainKey.getIteration() > 2000) throw SignalError("Over 2000 messages into the future!");
   while (chainKey.getIteration() < iteration) {
@@ -141,8 +140,7 @@ SenderMessageKey GroupCipher::getSenderKey(SenderKeyState& state, uint32_t itera
 
 void GroupSessionBuilder::process(const SenderKeyName& name, const SenderKeyDistributionMessage& message) {
   SenderKeyRecord record = store_.loadSenderKey(name);
-  record.addSenderKeyState(message.getId(), message.getIteration(), message.getChainKey(),
-                           message.getSignatureKey());
+  record.addSenderKeyState(message.getId(), message.getIteration(), message.getChainKey(), message.getSignatureKey());
   store_.storeSenderKey(name, record);
 }
 

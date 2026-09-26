@@ -87,7 +87,8 @@ OrderDetails parseOrderDetailsNode(const BinaryNode& node) {
 }
 
 BinaryNode toProductNode(const std::optional<std::string>& productId, const ProductUpdate& product,
-                         const std::vector<std::string>& imageUrls, const std::optional<std::string>* originCountryCode) {
+                         const std::vector<std::string>& imageUrls,
+                         const std::optional<std::string>* originCountryCode) {
   std::map<std::string, std::string> attrs;
   std::vector<BinaryNode> content;
   if (productId) content.push_back(binary::node("id", {}, bytes(*productId)));
@@ -106,9 +107,9 @@ BinaryNode toProductNode(const std::optional<std::string>& productId, const Prod
     if (!*originCountryCode) {
       attrs["compliance_category"] = "COUNTRY_ORIGIN_EXEMPT";
     } else {
-      content.push_back(binary::node(
-          "compliance_info", {},
-          std::vector<BinaryNode>{binary::node("country_code_origin", {}, bytes(**originCountryCode))}));
+      content.push_back(
+          binary::node("compliance_info", {},
+                       std::vector<BinaryNode>{binary::node("country_code_origin", {}, bytes(**originCountryCode))}));
     }
   }
   if (product.isHidden) attrs["is_hidden"] = *product.isHidden ? "true" : "false";

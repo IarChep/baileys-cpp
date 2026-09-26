@@ -27,7 +27,8 @@ inline constexpr int kMaxSyncAttempts = 2;
 // ---- LTHash (WhatsApp Patch Integrity) ----
 // Each value MAC is expanded to 128 bytes (HKDF) and added to / subtracted
 // from the hash as 64 little-endian uint16 lanes.
-[[nodiscard]] Bytes ltHashSubtractThenAdd(const Bytes& base, const std::vector<Bytes>& subtract, const std::vector<Bytes>& add);
+[[nodiscard]] Bytes ltHashSubtractThenAdd(const Bytes& base, const std::vector<Bytes>& subtract,
+                                          const std::vector<Bytes>& add);
 
 // 'app-state-sync-version' key-store value: {version, hash, indexValueMap}
 struct LTHashState {
@@ -45,17 +46,19 @@ struct MutationKeys {
 [[nodiscard]] MutationKeys mutationKeys(const Bytes& keyData);
 
 [[nodiscard]] Bytes generateMac(proto::SyncdMutation_SyncdOperation operation, const Bytes& data, const Bytes& keyId,
-                  const Bytes& key);
-[[nodiscard]] Bytes generateSnapshotMac(const Bytes& ltHash, int64_t version, const WAPatchName& name, const Bytes& key);
+                                const Bytes& key);
+[[nodiscard]] Bytes generateSnapshotMac(const Bytes& ltHash, int64_t version, const WAPatchName& name,
+                                        const Bytes& key);
 [[nodiscard]] Bytes generatePatchMac(const Bytes& snapshotMac, const std::vector<Bytes>& valueMacs, int64_t version,
-                       const WAPatchName& name, const Bytes& key);
+                                     const WAPatchName& name, const Bytes& key);
 
 // AES-256-CBC with the IV prefixed (crypto.ts aesEncrypt / aesDecrypt)
 [[nodiscard]] Bytes aesEncryptPrefixedIv(const Bytes& plain, const Bytes& key);
 [[nodiscard]] Bytes aesDecryptPrefixedIv(const Bytes& data, const Bytes& key);
 
 // Looks up an app-state sync key by its base64 id.
-using AppStateKeyFetcher = std::function<std::optional<proto::Message_AppStateSyncKeyData>(const std::string& keyIdB64)>;
+using AppStateKeyFetcher =
+    std::function<std::optional<proto::Message_AppStateSyncKeyData>(const std::string& keyIdB64)>;
 
 // A key we do not have (yet): the collection waits for APP_STATE_SYNC_KEY_SHARE.
 struct MissingAppStateKeyError : WaError {
@@ -95,31 +98,33 @@ struct EncodedPatch {
   LTHashState state;
 };
 [[nodiscard]] EncodedPatch encodeSyncdPatch(const WAPatchCreate& create, const std::string& myAppStateKeyId,
-                              const LTHashState& state, const AppStateKeyFetcher& getKey);
+                                            const LTHashState& state, const AppStateKeyFetcher& getKey);
 
 struct LtHashResult {
   Bytes hash;
   std::map<std::string, Bytes> indexValueMap;
 };
 using OnMutation = std::function<void(const ChatMutation&)>;
-[[nodiscard]] LtHashResult decodeSyncdMutations(const std::vector<proto::SyncdMutation>& mutations, const LTHashState& initial,
-                                  const AppStateKeyFetcher& getKey, const OnMutation& onMutation, bool validateMacs);
-[[nodiscard]] LtHashResult decodeSyncdPatch(const proto::SyncdPatch& patch, const WAPatchName& name, const LTHashState& initial,
-                              const AppStateKeyFetcher& getKey, const OnMutation& onMutation, bool validateMacs);
+[[nodiscard]] LtHashResult decodeSyncdMutations(const std::vector<proto::SyncdMutation>& mutations,
+                                                const LTHashState& initial, const AppStateKeyFetcher& getKey,
+                                                const OnMutation& onMutation, bool validateMacs);
+[[nodiscard]] LtHashResult decodeSyncdPatch(const proto::SyncdPatch& patch, const WAPatchName& name,
+                                            const LTHashState& initial, const AppStateKeyFetcher& getKey,
+                                            const OnMutation& onMutation, bool validateMacs);
 
 struct DecodedAppState {
   LTHashState state;
   ChatMutationMap mutationMap;
 };
 [[nodiscard]] DecodedAppState decodeSyncdSnapshot(const WAPatchName& name, const proto::SyncdSnapshot& snapshot,
-                                    const AppStateKeyFetcher& getKey, std::optional<int64_t> minimumVersion,
-                                    bool validateMacs = true);
+                                                  const AppStateKeyFetcher& getKey,
+                                                  std::optional<int64_t> minimumVersion, bool validateMacs = true);
 // Downloads an external blob (snapshots, large patches) -> decrypted bytes.
 using BlobDownloader = std::function<Bytes(const proto::ExternalBlobReference&)>;
 [[nodiscard]] DecodedAppState decodePatches(const WAPatchName& name, std::vector<proto::SyncdPatch> patches,
-                              const LTHashState& initial, const AppStateKeyFetcher& getKey,
-                              const BlobDownloader& download, std::optional<int64_t> minimumVersion,
-                              bool validateMacs = true);
+                                            const LTHashState& initial, const AppStateKeyFetcher& getKey,
+                                            const BlobDownloader& download, std::optional<int64_t> minimumVersion,
+                                            bool validateMacs = true);
 
 struct CollectionPatches {
   WAPatchName name;
@@ -128,7 +133,8 @@ struct CollectionPatches {
   std::optional<proto::SyncdSnapshot> snapshot;
 };
 // The collections of a w:sync:app:state reply, in reply order.
-[[nodiscard]] std::vector<CollectionPatches> extractSyncdPatches(const binary::BinaryNode& result, const BlobDownloader& download);
+[[nodiscard]] std::vector<CollectionPatches> extractSyncdPatches(const binary::BinaryNode& result,
+                                                                 const BlobDownloader& download);
 
 // ---- chat modifications (Types/Chat.ts ChatModification) ----
 struct LastMessage {  // an entry of LastMessageList
@@ -191,6 +197,6 @@ void processSyncAction(const ChatMutation& mutation, SyncActionContext& ctx);
 
 // sync-action-utils.ts processContactAction
 [[nodiscard]] std::vector<Contact> contactsFromContactAction(const proto::SyncActionValue_ContactAction& action,
-                                               const std::string& id);
+                                                             const std::string& id);
 
 }  // namespace wa::utils

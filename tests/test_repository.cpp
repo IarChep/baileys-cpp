@@ -105,23 +105,23 @@ TEST(USync, ParsesResult) {
           std::vector<BinaryNode>{node(
               "list", {},
               std::vector<BinaryNode>{
-                  node("user", {{"jid", "15551234567@s.whatsapp.net"}},
-                       std::vector<BinaryNode>{
-                           node("contact", {{"type", "in"}}),
-                           node("devices", {},
-                                std::vector<BinaryNode>{
-                                    node("device-list", {},
-                                         std::vector<BinaryNode>{node("device", {{"id", "0"}}),
-                                                                 node("device", {{"id", "12"}, {"key-index", "3"}}),
-                                                                 node("device", {{"id", "99"}, {"key-index", "4"},
-                                                                                 {"is_hosted", "true"}})}),
-                                    node("key-index-list", {{"ts", "1700000000"}}, Bytes{1, 2})}),
-                           node("lid", {{"val", "123456789@lid"}}),
-                           node("status", {{"t", "1690000000"}}, b("hey there")),
-                       }),
+                  node(
+                      "user", {{"jid", "15551234567@s.whatsapp.net"}},
+                      std::vector<BinaryNode>{
+                          node("contact", {{"type", "in"}}),
+                          node("devices", {},
+                               std::vector<BinaryNode>{
+                                   node("device-list", {},
+                                        std::vector<BinaryNode>{
+                                            node("device", {{"id", "0"}}),
+                                            node("device", {{"id", "12"}, {"key-index", "3"}}),
+                                            node("device", {{"id", "99"}, {"key-index", "4"}, {"is_hosted", "true"}})}),
+                                   node("key-index-list", {{"ts", "1700000000"}}, Bytes{1, 2})}),
+                          node("lid", {{"val", "123456789@lid"}}),
+                          node("status", {{"t", "1690000000"}}, b("hey there")),
+                      }),
                   node("user", {{"jid", "15550000000@s.whatsapp.net"}},
-                       std::vector<BinaryNode>{node("contact", {{"type", "out"}}),
-                                               node("status", {{"code", "401"}})}),
+                       std::vector<BinaryNode>{node("contact", {{"type", "out"}}), node("status", {{"code", "401"}})}),
               })})});
   auto r = q.parseResult(reply);
   ASSERT_TRUE(r);
@@ -288,9 +288,9 @@ TEST(Repository, RetryReceiptBundle) {
   std::vector<BinaryNode> keysContent;
   for (const BinaryNode& c : binary::getAllChildren(user))
     if (c.tag != "registration") keysContent.push_back(c);
-  BinaryNode receipt = node("receipt", {{"type", "retry"}},
-                            std::vector<BinaryNode>{*binary::getChild(user, "registration"),
-                                                    node("keys", {}, keysContent)});
+  BinaryNode receipt =
+      node("receipt", {{"type", "retry"}},
+           std::vector<BinaryNode>{*binary::getChild(user, "registration"), node("keys", {}, keysContent)});
   auto parsed = signal::extractE2ESessionFromRetryReceipt(receipt);
   ASSERT_TRUE(parsed);
   EXPECT_EQ(parsed->registrationId, bob.state.creds.registrationId);

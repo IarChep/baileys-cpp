@@ -220,7 +220,8 @@ std::string hostOfUrl(const std::string& url) {
 void downloadContentFromMessage(const DownloadableMessage& media, const MediaType& type,
                                 const MediaDecryptor::Sink& sink, const MediaDownloadOptions& opts) {
   const std::string host = !opts.host.empty() ? opts.host : hostOfUrl(media.url);
-  const std::string url = !media.directPath.empty() ? getUrlFromDirectPath(media.directPath, host, opts.scheme) : media.url;
+  const std::string url =
+      !media.directPath.empty() ? getUrlFromDirectPath(media.directPath, host, opts.scheme) : media.url;
   if (url.empty()) throw WaError("No valid media URL or directPath present in message", 400);
 
   // IXWebSocket streams the body before the status is known, so an error
@@ -270,8 +271,7 @@ void downloadContentFromMessage(const DownloadableMessage& media, const MediaTyp
 Bytes downloadContentFromMessage(const DownloadableMessage& media, const MediaType& type,
                                  const MediaDownloadOptions& opts) {
   Bytes out;
-  downloadContentFromMessage(
-      media, type, [&](const uint8_t* d, size_t n) { out.insert(out.end(), d, d + n); }, opts);
+  downloadContentFromMessage(media, type, [&](const uint8_t* d, size_t n) { out.insert(out.end(), d, d + n); }, opts);
   return out;
 }
 
@@ -388,8 +388,8 @@ BinaryNode encryptMediaRetryRequest(const WAMessageKey& key, const Bytes& mediaK
   proto::ServerErrorReceipt recp;
   recp.set_stanzaid(key.id);
   const Bytes iv = crypto::randomBytes(12);
-  const Bytes ciphertext = crypto::aesGcmEncrypt(toBytes(recp.SerializeAsString()), getMediaRetryKey(mediaKey), iv,
-                                                 toBytes(key.id));
+  const Bytes ciphertext =
+      crypto::aesGcmEncrypt(toBytes(recp.SerializeAsString()), getMediaRetryKey(mediaKey), iv, toBytes(key.id));
   BinaryNode rmr = node("rmr", {{"jid", key.remoteJid}, {"from_me", key.fromMe ? "true" : "false"}});
   if (!key.participant.empty()) rmr.attrs["participant"] = key.participant;
   return node("receipt", {{"id", key.id}, {"to", binary::jidNormalizedUser(meId)}, {"type", "server-error"}},

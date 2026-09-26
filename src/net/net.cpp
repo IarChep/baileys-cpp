@@ -85,7 +85,8 @@ Url parseUrl(const std::string& url) {
   if (u.host.empty()) throw NetError("invalid URL (no host): " + url);
   if (!portStr.empty()) {
     const auto port = parseUint(portStr);
-    if (!std::all_of(portStr.begin(), portStr.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)); }) ||
+    if (!std::all_of(portStr.begin(), portStr.end(),
+                     [](char c) { return std::isdigit(static_cast<unsigned char>(c)); }) ||
         !port || *port > 65535 || *port == 0)
       throw NetError("invalid URL (port): " + url);
     u.port = static_cast<uint16_t>(*port);
@@ -132,10 +133,8 @@ size_t readSome(Stream& s, std::span<uint8_t> buf, Deadline deadline) {
   for (;;) {
     const IoResult r = s.read(buf);
     switch (r.status) {
-      case Io::Ok:
-        return r.n;
-      case Io::Eof:
-        return 0;
+      case Io::Ok: return r.n;
+      case Io::Eof: return 0;
       case Io::WantRead:
         if (!s.hasPending() && !waitFd(s.fd(), false, deadline)) throw NetError("read timed out");
         break;
@@ -151,11 +150,8 @@ void writeAll(Stream& s, std::span<const uint8_t> data, Deadline deadline) {
   while (off < data.size()) {
     const IoResult r = s.write(data.subspan(off));
     switch (r.status) {
-      case Io::Ok:
-        off += r.n;
-        break;
-      case Io::Eof:
-        throw NetError("connection closed while writing");
+      case Io::Ok: off += r.n; break;
+      case Io::Eof: throw NetError("connection closed while writing");
       case Io::WantWrite:
         if (!waitFd(s.fd(), true, deadline)) throw NetError("write timed out");
         break;
@@ -339,8 +335,7 @@ void socks5Connect(Stream& s, const Url& proxy, const std::string& host, uint16_
     readExact(s, res, 2, deadline);
     if (res[1] != 0) throw NetError("SOCKS5 proxy rejected the credentials");
   } else if (choice[1] != 0) {
-    throw NetError(auth ? "SOCKS5 proxy accepts none of our auth methods"
-                        : "SOCKS5 proxy requires authentication");
+    throw NetError(auth ? "SOCKS5 proxy accepts none of our auth methods" : "SOCKS5 proxy requires authentication");
   }
 
   std::vector<uint8_t> req{5, 1, 0};
@@ -386,9 +381,9 @@ void socks5Connect(Stream& s, const Url& proxy, const std::string& host, uint16_
   readExact(s, res, 4, deadline);
   if (res[0] != 5) throw NetError("bad SOCKS5 reply");
   if (res[1] != 0) {
-    static const char* kReasons[] = {"succeeded", "general failure", "not allowed by ruleset", "network unreachable",
-                                     "host unreachable", "connection refused", "TTL expired",
-                                     "command not supported", "address type not supported"};
+    static const char* kReasons[] = {"succeeded",           "general failure",       "not allowed by ruleset",
+                                     "network unreachable", "host unreachable",      "connection refused",
+                                     "TTL expired",         "command not supported", "address type not supported"};
     const std::string why = res[1] < 9 ? kReasons[res[1]] : "error " + std::to_string(res[1]);
     throw NetError("SOCKS5 proxy could not connect to " + authority(host, port) + ": " + why);
   }

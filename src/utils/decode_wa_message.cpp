@@ -20,8 +20,8 @@ std::string getDecryptionJid(const std::string& sender, signal::SignalRepository
 }
 
 namespace {
-void storeMappingFromEnvelope(const BinaryNode& stanza, const std::string& sender,
-                              signal::SignalRepository& repository, const std::string& decryptionJid) {
+void storeMappingFromEnvelope(const BinaryNode& stanza, const std::string& sender, signal::SignalRepository& repository,
+                              const std::string& decryptionJid) {
   const AddressingContext ctx = extractAddressingContext(stanza);
   if (!ctx.senderAlt.empty() && isLidUser(ctx.senderAlt) && isPnUser(sender) && decryptionJid == sender) {
     try {

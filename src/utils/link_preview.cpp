@@ -41,10 +41,10 @@ void appendUtf8(std::string& out, uint32_t cp) {
 // HTML character references (the common named ones + numeric), as cheerio decodes them.
 std::string decodeEntities(const std::string& s) {
   static const std::map<std::string, uint32_t> named = {
-      {"amp", '&'},    {"lt", '<'},       {"gt", '>'},       {"quot", '"'},    {"apos", '\''},  {"nbsp", 0xa0},
-      {"copy", 0xa9},  {"reg", 0xae},     {"trade", 0x2122}, {"hellip", 0x2026}, {"mdash", 0x2014},
-      {"ndash", 0x2013}, {"laquo", 0xab}, {"raquo", 0xbb},   {"lsquo", 0x2018}, {"rsquo", 0x2019},
-      {"ldquo", 0x201c}, {"rdquo", 0x201d}, {"bull", 0x2022}, {"middot", 0xb7}, {"euro", 0x20ac}};
+      {"amp", '&'},     {"lt", '<'},      {"gt", '>'},       {"quot", '"'},      {"apos", '\''},    {"nbsp", 0xa0},
+      {"copy", 0xa9},   {"reg", 0xae},    {"trade", 0x2122}, {"hellip", 0x2026}, {"mdash", 0x2014}, {"ndash", 0x2013},
+      {"laquo", 0xab},  {"raquo", 0xbb},  {"lsquo", 0x2018}, {"rsquo", 0x2019},  {"ldquo", 0x201c}, {"rdquo", 0x201d},
+      {"bull", 0x2022}, {"middot", 0xb7}, {"euro", 0x20ac}};
   std::string out;
   for (size_t i = 0; i < s.size(); ++i) {
     if (s[i] != '&') {
@@ -80,7 +80,7 @@ std::string decodeEntities(const std::string& s) {
 }
 
 struct Tag {
-  std::string name;  // lower-case
+  std::string name;                          // lower-case
   std::map<std::string, std::string> attrs;  // lower-case names, decoded values (first wins)
 };
 
@@ -105,7 +105,8 @@ std::vector<Tag> scanTags(const std::string& html, std::string* titleText) {
       continue;
     }
     size_t nameEnd = j;
-    while (nameEnd < n && (std::isalnum(static_cast<unsigned char>(html[nameEnd])) || html[nameEnd] == '-' || html[nameEnd] == ':'))
+    while (nameEnd < n &&
+           (std::isalnum(static_cast<unsigned char>(html[nameEnd])) || html[nameEnd] == '-' || html[nameEnd] == ':'))
       ++nameEnd;
     if (nameEnd == j) {
       i = j;
@@ -118,7 +119,8 @@ std::vector<Tag> scanTags(const std::string& html, std::string* titleText) {
       while (k < n && (std::isspace(static_cast<unsigned char>(html[k])) || html[k] == '/')) ++k;
       if (k >= n || html[k] == '>') break;
       size_t an = k;
-      while (an < n && !std::isspace(static_cast<unsigned char>(html[an])) && html[an] != '=' && html[an] != '>' && html[an] != '/')
+      while (an < n && !std::isspace(static_cast<unsigned char>(html[an])) && html[an] != '=' && html[an] != '>' &&
+             html[an] != '/')
         ++an;
       std::string attr = lower(html.substr(k, an - k));
       k = an;
@@ -177,7 +179,8 @@ std::string normalizePath(const std::string& url) {
   const size_t pathStart = url.find('/', scheme + 3);
   if (pathStart == std::string::npos) return url;
   const size_t pathEnd = url.find_first_of("?#", pathStart);
-  const std::string path = url.substr(pathStart, pathEnd == std::string::npos ? std::string::npos : pathEnd - pathStart);
+  const std::string path =
+      url.substr(pathStart, pathEnd == std::string::npos ? std::string::npos : pathEnd - pathStart);
   std::vector<std::string> out;
   size_t i = 1;
   bool trailing = false;
@@ -205,7 +208,8 @@ std::string resolveUrl(const std::string& ref, const std::string& base) {
   static const std::regex absolute("^[a-zA-Z][a-zA-Z0-9+.-]*:");
   if (std::regex_search(ref, absolute)) return normalizePath(ref);
   const size_t scheme = base.find("://");
-  if (ref.rfind("//", 0) == 0) return normalizePath((scheme == std::string::npos ? "https:" : base.substr(0, scheme + 1)) + ref);
+  if (ref.rfind("//", 0) == 0)
+    return normalizePath((scheme == std::string::npos ? "https:" : base.substr(0, scheme + 1)) + ref);
   if (!ref.empty() && ref[0] == '/') return normalizePath(origin(base) + ref);
   if (!ref.empty() && (ref[0] == '?' || ref[0] == '#')) return base.substr(0, base.find(ref[0])) + ref;
   std::string dir = base.substr(0, base.find_first_of("?#"));
@@ -229,14 +233,13 @@ LinkPreviewInfo parseLinkPreviewHtml(const std::string& html, const std::string&
     }
     return std::nullopt;
   };
-  auto either = [](std::optional<std::string> a, std::optional<std::string> b) {
-    return a && !a->empty() ? a : b;
-  };
+  auto either = [](std::optional<std::string> a, std::optional<std::string> b) { return a && !a->empty() ? a : b; };
   LinkPreviewInfo info;
   info.url = url;
   auto title = either(meta("og:title", "property"), meta("og:title", "name"));
   info.title = title && !title->empty() ? *title : titleText;
-  auto description = either(either(meta("description", "name"), meta("Description", "name")), meta("og:description", "property"));
+  auto description =
+      either(either(meta("description", "name"), meta("Description", "name")), meta("og:description", "property"));
   if (description && !description->empty()) info.description = description;
 
   // og:image (property, else name), then link[rel=image_src], then every <img src>
@@ -254,7 +257,8 @@ LinkPreviewInfo parseLinkPreviewHtml(const std::string& html, const std::string&
     for (const Tag& t : tags) {
       auto rel = t.attrs.find("rel");
       auto href = t.attrs.find("href");
-      if (t.name == "link" && rel != t.attrs.end() && rel->second == "image_src" && href != t.attrs.end() && !href->second.empty()) {
+      if (t.name == "link" && rel != t.attrs.end() && rel->second == "image_src" && href != t.attrs.end() &&
+          !href->second.empty()) {
         info.images.push_back(resolveUrl(href->second, url));
         break;
       }
@@ -301,7 +305,8 @@ bool isValidPreviewUrl(const std::string& url, bool allowPrivateHosts) {
 
 std::optional<UrlInfo> getUrlInfo(const std::string& text, const UrlInfoOptions& opts) {
   std::string previewLink = text;
-  if (previewLink.rfind("https://", 0) != 0 && previewLink.rfind("http://", 0) != 0) previewLink = "https://" + previewLink;
+  if (previewLink.rfind("https://", 0) != 0 && previewLink.rfind("http://", 0) != 0)
+    previewLink = "https://" + previewLink;
   if (!isValidPreviewUrl(previewLink, opts.allowPrivateHosts)) return std::nullopt;  // "did not receive a valid url"
 
   HttpOptions http;

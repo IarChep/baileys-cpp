@@ -8,10 +8,10 @@
 
 #include "WAProto.pb.h"
 #include "common.h"
-#include "types/contact.h"
-#include "types/message.h"
 #include "logger.h"
 #include "signal/repository.h"
+#include "types/contact.h"
+#include "types/message.h"
 #include "utils/cache_store.h"
 #include "utils/video_thumbnail.h"
 
@@ -81,10 +81,10 @@ struct Config {
   struct FetchOptions {
     std::map<std::string, std::string> headers;
   } options;
-  int connectTimeoutMs = 20'000;     // Noise handshake must finish within this
-  int keepAliveIntervalMs = 30'000;  // ping cadence + dead-connection detection
+  int connectTimeoutMs = 20'000;       // Noise handshake must finish within this
+  int keepAliveIntervalMs = 30'000;    // ping cadence + dead-connection detection
   int defaultQueryTimeoutMs = 60'000;  // query() timeout
-  int qrTimeoutMs = 0;               // 0 = Baileys default: 60s first QR, 20s after
+  int qrTimeoutMs = 0;                 // 0 = Baileys default: 60s first QR, 20s after
 
   // SocketConfig.transactionOpts: key-store commit retries.
   struct TransactionOpts {
@@ -100,7 +100,7 @@ struct Config {
   bool markOnlineOnConnect = true;  // send "available" presence on open
   bool fireInitQueries = true;      // props / blocklist / privacy on open
   bool emitOwnEvents = true;
-  int retryRequestDelayMs = 250;    // pause between retry receipts
+  int retryRequestDelayMs = 250;  // pause between retry receipts
   int maxMsgRetryCount = 5;
   bool enableAutoSessionRecreation = true;
   bool enableRecentMessageCache = true;  // MessageRetryManager (resend on retry)

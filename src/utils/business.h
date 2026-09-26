@@ -77,8 +77,8 @@ struct CatalogResult {
 
 // updateBussinesProfile input (UpdateBussinesProfileProps)
 struct BusinessHoursDay {
-  std::string day;   // sun | mon | tue | wed | thu | fri | sat
-  std::string mode;  // specific_hours | open_24h | appointment_only
+  std::string day;                                    // sun | mon | tue | wed | thu | fri | sat
+  std::string mode;                                   // specific_hours | open_24h | appointment_only
   std::string openTimeInMinutes, closeTimeInMinutes;  // specific_hours only
 };
 struct UpdateBusinessProfile {
@@ -99,8 +99,8 @@ struct UpdateBusinessProfile {
 [[nodiscard]] Product parseProductNode(const binary::BinaryNode& productNode);
 // `imageUrls`: the uploaded images. `originCountryCode`: nullptr when the
 // input has no such field (updates), else the create's value.
-[[nodiscard]] binary::BinaryNode toProductNode(const std::optional<std::string>& productId, const ProductUpdate& product,
-                                 const std::vector<std::string>& imageUrls,
-                                 const std::optional<std::string>* originCountryCode);
+[[nodiscard]] binary::BinaryNode toProductNode(const std::optional<std::string>& productId,
+                                               const ProductUpdate& product, const std::vector<std::string>& imageUrls,
+                                               const std::optional<std::string>* originCountryCode);
 
 }  // namespace wa::utils

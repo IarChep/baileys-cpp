@@ -60,7 +60,8 @@ void serialize(Bytes& b, int key, const Value& value, int flag) {
     serializeInteger(b, key, *i, flag);
   } else if (auto* d = std::get_if<double>(&value)) {
     // Number.isInteger: integral doubles take the integer encodings
-    if (std::isfinite(*d) && std::floor(*d) == *d && std::fabs(*d) < 9.2e18) serializeInteger(b, key, static_cast<int64_t>(*d), flag);
+    if (std::isfinite(*d) && std::floor(*d) == *d && std::fabs(*d) < 9.2e18)
+      serializeInteger(b, key, static_cast<int64_t>(*d), flag);
     else putDouble(b, key, flag, *d);
   } else {
     const std::string& s = std::get<std::string>(value);
@@ -93,8 +94,13 @@ int findGlobal(const std::string& name) {
 }  // namespace
 
 Bytes encodeWAM(const BinaryInfo& info) {
-  Bytes b{'W', 'A', 'M', static_cast<uint8_t>(info.protocolVersion), 1 /* random flag */,
-          static_cast<uint8_t>((info.sequence >> 8) & 0xff), static_cast<uint8_t>(info.sequence & 0xff),
+  Bytes b{'W',
+          'A',
+          'M',
+          static_cast<uint8_t>(info.protocolVersion),
+          1 /* random flag */,
+          static_cast<uint8_t>((info.sequence >> 8) & 0xff),
+          static_cast<uint8_t>(info.sequence & 0xff),
           0 /* regular channel */};
   for (const EventInput& ev : info.events) {
     for (const auto& [name, value] : ev.globals) serialize(b, findGlobal(name), value, FLAG_GLOBAL);

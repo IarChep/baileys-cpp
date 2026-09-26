@@ -49,7 +49,8 @@ class VideoThumbnailer {
 
 // Tries each one in order until one returns a thumbnail (null entries are
 // skipped).
-[[nodiscard]] std::shared_ptr<VideoThumbnailer> makeFallbackVideoThumbnailer(std::vector<std::shared_ptr<VideoThumbnailer>> chain);
+[[nodiscard]] std::shared_ptr<VideoThumbnailer> makeFallbackVideoThumbnailer(
+    std::vector<std::shared_ptr<VideoThumbnailer>> chain);
 
 // Runs the `ffmpeg` executable like Baileys:
 //   ffmpeg -ss 00:00:00 -i IN -y -vf scale=W:-1 -vframes 1 -f image2 OUT

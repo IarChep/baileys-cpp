@@ -10,9 +10,9 @@
 #include "WAProto.pb.h"
 #include "binary/node.h"
 #include "common.h"
-#include "utils/http.h"
 #include "crypto/cipher.h"
 #include "types/message.h"
+#include "utils/http.h"
 
 // Port of Baileys/src/Utils/messages-media.ts: media keys, encryption for
 // upload, download + decryption, media re-upload (retry) requests.
@@ -76,7 +76,7 @@ struct EncryptedMedia {
 // encryptedStream: encrypts `plain` for `type` with a fresh media key (or
 // the given one).
 [[nodiscard]] EncryptedMedia encryptMedia(const Bytes& plain, const MediaType& type,
-                            std::optional<Bytes> mediaKey = std::nullopt);
+                                          std::optional<Bytes> mediaKey = std::nullopt);
 
 // Streaming decryption of a downloaded media file (what
 // downloadEncryptedContent does), with optional byte range. When the whole
@@ -119,7 +119,7 @@ struct DownloadableMessage {
 struct MediaDownloadOptions {
   uint64_t startByte = 0;
   uint64_t endByte = 0;
-  std::string host;            // media host override
+  std::string host;              // media host override
   std::string scheme = "https";  // tests serve media over plain http
   std::string tlsCaFile;
   std::string proxy;  // Config::fetchAgent
@@ -127,8 +127,9 @@ struct MediaDownloadOptions {
   std::map<std::string, std::string> headers;
 };
 
-[[nodiscard]] std::string getUrlFromDirectPath(const std::string& directPath, const std::string& host = kDefaultMediaHost,
-                                 const std::string& scheme = "https");
+[[nodiscard]] std::string getUrlFromDirectPath(const std::string& directPath,
+                                               const std::string& host = kDefaultMediaHost,
+                                               const std::string& scheme = "https");
 
 // downloadContentFromMessage: fetches + decrypts, streaming plaintext into
 // `sink`. Throws WaError with the HTTP status (404/410 = re-upload needed).
@@ -137,12 +138,12 @@ struct MediaDownloadOptions {
 void downloadContentFromMessage(const DownloadableMessage& media, const MediaType& type,
                                 const MediaDecryptor::Sink& sink, const MediaDownloadOptions& opts = {});
 [[nodiscard]] Bytes downloadContentFromMessage(const DownloadableMessage& media, const MediaType& type,
-                                 const MediaDownloadOptions& opts = {});
+                                               const MediaDownloadOptions& opts = {});
 
 // The media content of a message (image/video/audio/document/sticker/ptv,
 // unwrapping ephemeral/view-once/...), its field name and media type.
 struct MediaContent {
-  std::shared_ptr<const proto::Message> holder;         // keeps `message` alive
+  std::shared_ptr<const proto::Message> holder;        // keeps `message` alive
   const google::protobuf::Message* message = nullptr;  // e.g. Message_ImageMessage
   std::string contentType;                             // "imageMessage"
   MediaType mediaType;                                 // "image"
@@ -165,7 +166,8 @@ struct MediaContent {
 // ---- media re-upload (retry) ----
 [[nodiscard]] Bytes getMediaRetryKey(const Bytes& mediaKey);
 // <receipt type="server-error"> asking the phone to re-upload the media.
-[[nodiscard]] binary::BinaryNode encryptMediaRetryRequest(const WAMessageKey& key, const Bytes& mediaKey, const std::string& meId);
+[[nodiscard]] binary::BinaryNode encryptMediaRetryRequest(const WAMessageKey& key, const Bytes& mediaKey,
+                                                          const std::string& meId);
 struct MediaRetryUpdate {
   WAMessageKey key;
   std::optional<Bytes> ciphertext, iv;
@@ -173,8 +175,8 @@ struct MediaRetryUpdate {
   int errorCode = 0;  // HTTP-like status for errors
 };
 [[nodiscard]] MediaRetryUpdate decodeMediaRetryNode(const binary::BinaryNode& node);
-[[nodiscard]] proto::MediaRetryNotification decryptMediaRetryData(const Bytes& ciphertext, const Bytes& iv, const Bytes& mediaKey,
-                                                    const std::string& msgId);
+[[nodiscard]] proto::MediaRetryNotification decryptMediaRetryData(const Bytes& ciphertext, const Bytes& iv,
+                                                                  const Bytes& mediaKey, const std::string& msgId);
 [[nodiscard]] int getStatusCodeForMediaRetry(int resultType);  // 0 when unknown
 
 }  // namespace wa::utils

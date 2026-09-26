@@ -15,14 +15,15 @@ namespace wa::utils {
 
 // generics.ts
 [[nodiscard]] Bytes writeRandomPadMax16(const Bytes& msg);
-[[nodiscard]] Bytes unpadRandomMax16(const Bytes& e);  // throws on bad padding
+[[nodiscard]] Bytes unpadRandomMax16(const Bytes& e);                // throws on bad padding
 [[nodiscard]] Bytes encodeWAMessage(const proto::Message& message);  // encode + random pad
 [[nodiscard]] std::string getKeyAuthor(const WAMessageKey& key, const std::string& meId = "me");
 [[nodiscard]] int64_t unixTimestampSeconds();
 [[nodiscard]] int64_t unixTimestampMs();
 // Receipt type -> message status: undefined -> DELIVERY_ACK, sender -> SERVER_ACK,
 // read/read-self -> READ, played -> PLAYED; nullopt for unknown types.
-[[nodiscard]] std::optional<proto::WebMessageInfo_Status> getStatusFromReceiptType(const std::optional<std::string>& type);
+[[nodiscard]] std::optional<proto::WebMessageInfo_Status> getStatusFromReceiptType(
+    const std::optional<std::string>& type);
 [[nodiscard]] std::string getCallStatusFromNode(const binary::BinaryNode& node);
 
 // messages.ts

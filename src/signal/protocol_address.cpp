@@ -7,8 +7,7 @@
 
 namespace wa::signal {
 
-ProtocolAddress::ProtocolAddress(std::string id_, uint32_t deviceId_)
-    : id(std::move(id_)), deviceId(deviceId_) {
+ProtocolAddress::ProtocolAddress(std::string id_, uint32_t deviceId_) : id(std::move(id_)), deviceId(deviceId_) {
   if (id.find('.') != std::string::npos) throw std::invalid_argument("encoded addr detected");
 }
 

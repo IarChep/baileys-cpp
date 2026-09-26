@@ -45,17 +45,15 @@ class Doc {
 // Uint8Array's {"0":..,"1":..}, a bare byte array, or a base64 string.
 // Missing/null -> empty.
 [[nodiscard]] Bytes getBuffer(yyjson_val* v);
-[[nodiscard]] int64_t getInt(yyjson_val* v);         // any JSON number; throws otherwise
-[[nodiscard]] bool getBool(yyjson_val* v);           // throws unless a bool
+[[nodiscard]] int64_t getInt(yyjson_val* v);  // any JSON number; throws otherwise
+[[nodiscard]] bool getBool(yyjson_val* v);    // throws unless a bool
 
 template <class F>  // f(std::string_view key, yyjson_val* value), in document order
 void forEachMember(yyjson_val* obj, F&& f) {
   if (!yyjson_is_obj(obj)) return;
   size_t idx, max;
   yyjson_val *key, *val;
-  yyjson_obj_foreach(obj, idx, max, key, val) {
-    f(std::string_view(yyjson_get_str(key), yyjson_get_len(key)), val);
-  }
+  yyjson_obj_foreach(obj, idx, max, key, val) { f(std::string_view(yyjson_get_str(key), yyjson_get_len(key)), val); }
 }
 
 template <class F>  // f(yyjson_val* element)

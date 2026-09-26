@@ -13,7 +13,7 @@
 namespace wa::net {
 class Stream;
 enum class Io;
-}
+}  // namespace wa::net
 
 namespace wa::socket {
 
@@ -28,10 +28,10 @@ struct WsOptions {
   // Baileys' `agent`: proxy URL (http, https, socks4(a), socks5(h); see
   // net::ConnectOptions). Empty = direct.
   std::string proxy;
-  std::string origin;  // Origin header (Baileys: https://web.whatsapp.com)
+  std::string origin;                          // Origin header (Baileys: https://web.whatsapp.com)
   std::map<std::string, std::string> headers;  // extra handshake headers
   int connectTimeoutMs = 20'000;               // TCP + proxy + TLS + upgrade
-  log::Sink logger;  // what the I/O thread (and the callbacks on it) log; empty = global
+  log::Sink logger;                            // what the I/O thread (and the callbacks on it) log; empty = global
 };
 
 // Binary WebSocket client (RFC 6455) of the socket: one I/O thread per

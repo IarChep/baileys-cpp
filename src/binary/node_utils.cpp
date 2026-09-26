@@ -76,8 +76,7 @@ BinaryNode node(std::string tag, std::map<std::string, std::string> attrs) {
 BinaryNode node(std::string tag, std::map<std::string, std::string> attrs, Bytes content) {
   return BinaryNode{std::move(tag), std::move(attrs), std::move(content)};
 }
-BinaryNode node(std::string tag, std::map<std::string, std::string> attrs,
-                std::vector<BinaryNode> children) {
+BinaryNode node(std::string tag, std::map<std::string, std::string> attrs, std::vector<BinaryNode> children) {
   return BinaryNode{std::move(tag), std::move(attrs), std::move(children)};
 }
 

@@ -1,7 +1,7 @@
 #include <gtest/gtest.h>
 
-#include "crypto/curve.h"
 #include "common.h"
+#include "crypto/curve.h"
 using namespace wa;
 using namespace wa::crypto;
 

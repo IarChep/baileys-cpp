@@ -29,7 +29,7 @@ enum : uint8_t {
 }  // namespace Tags
 
 // Wire-order token dictionaries; decoder indexes into these by byte value.
-extern const std::vector<std::string> kSingleByteTokens;                 // 236 entries
-extern const std::vector<std::vector<std::string>> kDoubleByteTokens;    // 4 dicts of 256
+extern const std::vector<std::string> kSingleByteTokens;               // 236 entries
+extern const std::vector<std::vector<std::string>> kDoubleByteTokens;  // 4 dicts of 256
 
 }  // namespace wa::binary

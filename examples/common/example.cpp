@@ -195,12 +195,9 @@ int run(const Options& opts, wa::auth::Config cfg, Hooks hooks) {
       std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
       continue;
     }
-    if (reason == wa::socket::kLoggedOut)
-      std::cout << "logged out: delete " << opts.authFolder << "/ and pair again\n";
-    else if (reason == 405)
-      std::cout << "WhatsApp rejected the client version\n";
-    else
-      std::cout << "connection closed (" << reason << ")\n";
+    if (reason == wa::socket::kLoggedOut) std::cout << "logged out: delete " << opts.authFolder << "/ and pair again\n";
+    else if (reason == 405) std::cout << "WhatsApp rejected the client version\n";
+    else std::cout << "connection closed (" << reason << ")\n";
     exitCode = 1;
     break;
   }

@@ -99,7 +99,7 @@ class SessionEntry {
 
   void addChain(const Bytes& key, Chain value);  // throws on overwrite
   Chain* getChain(const Bytes& key);
-  void deleteChain(const Bytes& key);            // throws if missing
+  void deleteChain(const Bytes& key);  // throws if missing
   const InsertionOrderedMap<Chain>& chains() const { return chains_; }
 
   yyjson_mut_val* serialize(json::Writer& w) const;

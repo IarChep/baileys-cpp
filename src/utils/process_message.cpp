@@ -103,8 +103,7 @@ bool shouldIncrementChatUnread(const WAMessage& message) { return !message.key.f
 std::string getChatId(const WAMessageKey& key) {
   if (key.remoteJid.empty()) throw WaError("Cannot derive chat id: message key is missing remoteJid");
   if (isJidBroadcast(key.remoteJid) && !isJidStatusBroadcast(key.remoteJid) && !key.fromMe) {
-    if (key.participant.empty())
-      throw WaError("Cannot derive chat id: broadcast message key is missing participant");
+    if (key.participant.empty()) throw WaError("Cannot derive chat id: broadcast message key is missing participant");
     return key.participant;
   }
   return key.remoteJid;
@@ -167,8 +166,8 @@ void processMessage(const WAMessage& message, ProcessMessageContext& ctx) {
     switch (type) {
       case PType::Message_ProtocolMessage_Type_HISTORY_SYNC_NOTIFICATION: {
         const auto& hist = protocolMsg.historysyncnotification();
-        log::info("got history notification " + message.key.id + " (process=" +
-                  (ctx.shouldProcessHistoryMsg ? "true" : "false") + ")");
+        log::info("got history notification " + message.key.id +
+                  " (process=" + (ctx.shouldProcessHistoryMsg ? "true" : "false") + ")");
         if (ctx.shouldProcessHistoryMsg) {
           if (hist.synctype() != proto::Message_HistorySyncType_ON_DEMAND && ctx.updateCreds) {
             const std::string entry = "{\"key\":" + messageKeyToJson(message.key) +
@@ -283,8 +282,7 @@ void processMessage(const WAMessage& message, ProcessMessageContext& ctx) {
         for (const auto& p : pairs) ctx.signalRepository->migrateSession(p.pn, p.lid);
         break;
       }
-      default:
-        break;
+      default: break;
     }
   } else if (content && content->has_reactionmessage()) {
     MessageReaction r;
@@ -306,8 +304,7 @@ void processMessage(const WAMessage& message, ProcessMessageContext& ctx) {
         const std::string meNorm = jidNormalizedUser(meId);
         std::string creatorKey = !creationKey.participant.empty() ? creationKey.participant : creationKey.remoteJid;
         std::string creatorPn = creatorKey;
-        if (isLidUser(creatorKey))
-          creatorPn = ctx.signalRepository->lidMapping().getPNForLID(creatorKey).value_or("");
+        if (isLidUser(creatorKey)) creatorPn = ctx.signalRepository->lidMapping().getPNForLID(creatorKey).value_or("");
         WAMessageKey ck;
         ck.remoteJid = jidNormalizedUser(creatorPn);
         ck.fromMe = meNorm == creatorPn;
@@ -444,8 +441,14 @@ void processMessage(const WAMessage& message, ProcessMessageContext& ctx) {
         break;
       }
       case Stub::WebMessageInfo_StubType_GROUP_MEMBERSHIP_JOIN_APPROVAL_REQUEST_NON_ADMIN_ADD: {
-        GroupJoinRequest r{jid, message.key.participant, message.key.participantAlt, message.key.participantUsername,
-                           "", "", params.size() > 1 ? params[1] : "", params.size() > 2 ? params[2] : ""};
+        GroupJoinRequest r{jid,
+                           message.key.participant,
+                           message.key.participantAlt,
+                           message.key.participantUsername,
+                           "",
+                           "",
+                           params.size() > 1 ? params[1] : "",
+                           params.size() > 2 ? params[2] : ""};
         try {
           json::Doc d(p0);
           if (auto* v = json::get(d.root(), "lid"); v && yyjson_is_str(v)) r.participant = json::getString(v);
@@ -455,8 +458,7 @@ void processMessage(const WAMessage& message, ProcessMessageContext& ctx) {
         ev.emit(r);
         break;
       }
-      default:
-        break;
+      default: break;
     }
   }
 

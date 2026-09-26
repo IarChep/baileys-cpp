@@ -36,18 +36,10 @@ class Decoder {
         node.content = readList(tag);
       } else {
         switch (tag) {
-          case Tags::Binary8:
-            node.content = readBytes(readByte());
-            break;
-          case Tags::Binary20:
-            node.content = readBytes(readInt20());
-            break;
-          case Tags::Binary32:
-            node.content = readBytes(readInt(4));
-            break;
-          default:
-            node.content = readString(tag);
-            break;
+          case Tags::Binary8: node.content = readBytes(readByte()); break;
+          case Tags::Binary20: node.content = readBytes(readInt20()); break;
+          case Tags::Binary32: node.content = readBytes(readInt(4)); break;
+          default: node.content = readString(tag); break;
         }
       }
     }
@@ -90,9 +82,7 @@ class Decoder {
     return ((next() & 15u) << 16) + (next() << 8) + next();
   }
 
-  static bool isListTag(int tag) {
-    return tag == Tags::ListEmpty || tag == Tags::List8 || tag == Tags::List16;
-  }
+  static bool isListTag(int tag) { return tag == Tags::ListEmpty || tag == Tags::List8 || tag == Tags::List16; }
   size_t readListSize(int tag) {
     switch (tag) {
       case Tags::ListEmpty: return 0;
@@ -184,8 +174,7 @@ class Decoder {
       case Tags::Dictionary0:
       case Tags::Dictionary1:
       case Tags::Dictionary2:
-      case Tags::Dictionary3:
-        return getTokenDouble(tag - Tags::Dictionary0, readByte());
+      case Tags::Dictionary3: return getTokenDouble(tag - Tags::Dictionary0, readByte());
       case Tags::ListEmpty: return "";
       case Tags::Binary8: return readStringFromChars(readByte());
       case Tags::Binary20: return readStringFromChars(readInt20());

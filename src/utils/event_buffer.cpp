@@ -34,20 +34,38 @@ void assignSet(google::protobuf::Message& dst, const google::protobuf::Message& 
           case FieldDescriptor::CPPTYPE_STRING:
             r->AddString(&dst, f, src.GetReflection()->GetRepeatedString(src, f, i));
             break;
-          case FieldDescriptor::CPPTYPE_INT32: r->AddInt32(&dst, f, src.GetReflection()->GetRepeatedInt32(src, f, i)); break;
-          case FieldDescriptor::CPPTYPE_INT64: r->AddInt64(&dst, f, src.GetReflection()->GetRepeatedInt64(src, f, i)); break;
-          case FieldDescriptor::CPPTYPE_UINT32: r->AddUInt32(&dst, f, src.GetReflection()->GetRepeatedUInt32(src, f, i)); break;
-          case FieldDescriptor::CPPTYPE_UINT64: r->AddUInt64(&dst, f, src.GetReflection()->GetRepeatedUInt64(src, f, i)); break;
-          case FieldDescriptor::CPPTYPE_BOOL: r->AddBool(&dst, f, src.GetReflection()->GetRepeatedBool(src, f, i)); break;
-          case FieldDescriptor::CPPTYPE_ENUM: r->AddEnumValue(&dst, f, src.GetReflection()->GetRepeatedEnumValue(src, f, i)); break;
-          case FieldDescriptor::CPPTYPE_FLOAT: r->AddFloat(&dst, f, src.GetReflection()->GetRepeatedFloat(src, f, i)); break;
-          case FieldDescriptor::CPPTYPE_DOUBLE: r->AddDouble(&dst, f, src.GetReflection()->GetRepeatedDouble(src, f, i)); break;
+          case FieldDescriptor::CPPTYPE_INT32:
+            r->AddInt32(&dst, f, src.GetReflection()->GetRepeatedInt32(src, f, i));
+            break;
+          case FieldDescriptor::CPPTYPE_INT64:
+            r->AddInt64(&dst, f, src.GetReflection()->GetRepeatedInt64(src, f, i));
+            break;
+          case FieldDescriptor::CPPTYPE_UINT32:
+            r->AddUInt32(&dst, f, src.GetReflection()->GetRepeatedUInt32(src, f, i));
+            break;
+          case FieldDescriptor::CPPTYPE_UINT64:
+            r->AddUInt64(&dst, f, src.GetReflection()->GetRepeatedUInt64(src, f, i));
+            break;
+          case FieldDescriptor::CPPTYPE_BOOL:
+            r->AddBool(&dst, f, src.GetReflection()->GetRepeatedBool(src, f, i));
+            break;
+          case FieldDescriptor::CPPTYPE_ENUM:
+            r->AddEnumValue(&dst, f, src.GetReflection()->GetRepeatedEnumValue(src, f, i));
+            break;
+          case FieldDescriptor::CPPTYPE_FLOAT:
+            r->AddFloat(&dst, f, src.GetReflection()->GetRepeatedFloat(src, f, i));
+            break;
+          case FieldDescriptor::CPPTYPE_DOUBLE:
+            r->AddDouble(&dst, f, src.GetReflection()->GetRepeatedDouble(src, f, i));
+            break;
         }
       }
       continue;
     }
     switch (f->cpp_type()) {
-      case FieldDescriptor::CPPTYPE_MESSAGE: r->MutableMessage(&dst, f)->CopyFrom(src.GetReflection()->GetMessage(src, f)); break;
+      case FieldDescriptor::CPPTYPE_MESSAGE:
+        r->MutableMessage(&dst, f)->CopyFrom(src.GetReflection()->GetMessage(src, f));
+        break;
       case FieldDescriptor::CPPTYPE_STRING: r->SetString(&dst, f, src.GetReflection()->GetString(src, f)); break;
       case FieldDescriptor::CPPTYPE_INT32: r->SetInt32(&dst, f, src.GetReflection()->GetInt32(src, f)); break;
       case FieldDescriptor::CPPTYPE_INT64: r->SetInt64(&dst, f, src.GetReflection()->GetInt64(src, f)); break;
@@ -79,9 +97,14 @@ void assignUpdate(WAMessageUpdate& pending, const WAMessageUpdate& u) {
 // Object.assign(contact, trimUndefined(update))
 void assignContact(Contact& dst, const Contact& src) {
   if (!src.id.empty()) dst.id = src.id;
-  for (auto [d, s] : {std::pair{&dst.lid, &src.lid}, {&dst.phoneNumber, &src.phoneNumber}, {&dst.name, &src.name},
-                      {&dst.notify, &src.notify}, {&dst.username, &src.username}, {&dst.verifiedName, &src.verifiedName},
-                      {&dst.imgUrl, &src.imgUrl}, {&dst.status, &src.status}})
+  for (auto [d, s] : {std::pair{&dst.lid, &src.lid},
+                      {&dst.phoneNumber, &src.phoneNumber},
+                      {&dst.name, &src.name},
+                      {&dst.notify, &src.notify},
+                      {&dst.username, &src.username},
+                      {&dst.verifiedName, &src.verifiedName},
+                      {&dst.imgUrl, &src.imgUrl},
+                      {&dst.status, &src.status}})
     if (*s) *d = *s;
 }
 
@@ -255,8 +278,8 @@ bool EventBuffer::intercept(std::type_index type, const void* event) {
     if (buffering_) buffered = appendLocked(type, event);
     else {
       static const std::set<std::type_index> kBufferable = {
-          typeid(MessagingHistorySet), typeid(ChatsUpsert),     typeid(ChatsUpdate),   typeid(ChatsDelete),
-          typeid(ContactsUpsert),      typeid(ContactsUpdate),  typeid(MessagesUpsert), typeid(MessagesUpdate),
+          typeid(MessagingHistorySet), typeid(ChatsUpsert),      typeid(ChatsUpdate),          typeid(ChatsDelete),
+          typeid(ContactsUpsert),      typeid(ContactsUpdate),   typeid(MessagesUpsert),       typeid(MessagesUpdate),
           typeid(MessagesDelete),      typeid(MessagesReaction), typeid(MessageReceiptUpdate), typeid(GroupsUpdate)};
       bufferable = kBufferable.count(type) > 0;
     }
@@ -276,7 +299,8 @@ bool EventBuffer::intercept(std::type_index type, const void* event) {
   else if (type == typeid(MessagesUpdate)) single.messagesUpdate = *static_cast<const MessagesUpdate*>(event);
   else if (type == typeid(MessagesDelete)) single.messagesDelete = *static_cast<const MessagesDelete*>(event);
   else if (type == typeid(MessagesReaction)) single.messagesReaction = *static_cast<const MessagesReaction*>(event);
-  else if (type == typeid(MessageReceiptUpdate)) single.messageReceiptUpdate = *static_cast<const MessageReceiptUpdate*>(event);
+  else if (type == typeid(MessageReceiptUpdate))
+    single.messageReceiptUpdate = *static_cast<const MessageReceiptUpdate*>(event);
   else if (type == typeid(GroupsUpdate)) single.groupsUpdate = *static_cast<const GroupsUpdate*>(event);
   deliver(single);
   return true;
@@ -301,9 +325,7 @@ bool EventBuffer::appendLocked(std::type_index type, const void* event) {
       data.chatUpdates.erase(id);
     }
   };
-  auto eraseDelete = [&](const std::string& id) {
-    std::erase(data.chatDeletes, id);
-  };
+  auto eraseDelete = [&](const std::string& id) { std::erase(data.chatDeletes, id); };
 
   if (type == typeid(MessagingHistorySet)) {
     const auto& e = *static_cast<const MessagingHistorySet*>(event);
@@ -495,7 +517,8 @@ bool EventBuffer::appendLocked(std::type_index type, const void* event) {
           }
         }
       } else {
-        WAMessageUpdate pending = data.messageUpdates.find(key) ? *data.messageUpdates.find(key) : WAMessageUpdate{u.key, {}, false};
+        WAMessageUpdate pending =
+            data.messageUpdates.find(key) ? *data.messageUpdates.find(key) : WAMessageUpdate{u.key, {}, false};
         assignUpdate(pending, u);
         data.messageUpdates.set(key, pending);
       }
@@ -591,7 +614,8 @@ EventBatch EventBuffer::consolidateLocked() {
     b.messagesUpsert = std::move(u);
   }
   if (!data.messageUpdates.empty()) b.messagesUpdate = MessagesUpdate{data.messageUpdates.values()};
-  if (!data.messageDeletes.empty()) b.messagesDelete = MessagesDelete{data.messageDeletes.values(), std::nullopt, false};
+  if (!data.messageDeletes.empty())
+    b.messagesDelete = MessagesDelete{data.messageDeletes.values(), std::nullopt, false};
   MessagesReaction reactions;
   data.messageReactions.forEach([&](const std::string&, const BufferedEventData::KeyedInfo& k) {
     for (const auto& r : k.info.reactions()) reactions.reactions.push_back({k.key, r});

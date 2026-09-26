@@ -23,8 +23,7 @@ int64_t num(const std::string& s) {  // JS unary +
 BinaryNode queryElement(USyncProtocol p) {
   switch (p) {
     case USyncProtocol::Devices: return node("devices", {{"version", "2"}});
-    case USyncProtocol::Bot:
-      return node("bot", {}, std::vector<BinaryNode>{node("profile", {{"v", "1"}})});
+    case USyncProtocol::Bot: return node("bot", {}, std::vector<BinaryNode>{node("profile", {{"v", "1"}})});
     default: return node(protocolName(p));
   }
 }
@@ -43,8 +42,7 @@ std::optional<BinaryNode> userElement(USyncProtocol p, const USyncUser& u) {
       return node("contact");
     }
     case USyncProtocol::Bot:
-      return node("bot", {},
-                  std::vector<BinaryNode>{node("profile", {{"persona_id", u.personaId.value_or("")}})});
+      return node("bot", {}, std::vector<BinaryNode>{node("profile", {{"persona_id", u.personaId.value_or("")}})});
     case USyncProtocol::Lid:
       if (u.lid) return node("lid", {{"jid", *u.lid}});
       return std::nullopt;
@@ -65,8 +63,7 @@ ParsedDeviceInfo parseDevices(const BinaryNode& n) {
     for (const BinaryNode& d : binary::getAllChildren(*list)) {
       if (d.tag != "device") continue;
       info.deviceList.push_back({static_cast<uint32_t>(num(attrOr(d, "id"))),
-                                 static_cast<uint32_t>(num(attrOr(d, "key-index"))),
-                                 attrOr(d, "is_hosted") == "true"});
+                                 static_cast<uint32_t>(num(attrOr(d, "key-index"))), attrOr(d, "is_hosted") == "true"});
     }
   }
   if (const BinaryNode* k = binary::getChild(n, "key-index-list")) {
@@ -148,11 +145,10 @@ BinaryNode USyncQuery::toNode(const std::string& sid) const {
   std::vector<BinaryNode> queryContent;
   for (USyncProtocol p : protocols) queryContent.push_back(queryElement(p));
   return node("iq", {{"to", binary::kSWhatsAppNet}, {"type", "get"}, {"xmlns", "usync"}},
-              std::vector<BinaryNode>{node(
-                  "usync",
-                  {{"context", context}, {"mode", mode}, {"sid", sid}, {"last", "true"}, {"index", "0"}},
-                  std::vector<BinaryNode>{node("query", {}, std::move(queryContent)),
-                                          node("list", {}, std::move(userNodes))})});
+              std::vector<BinaryNode>{
+                  node("usync", {{"context", context}, {"mode", mode}, {"sid", sid}, {"last", "true"}, {"index", "0"}},
+                       std::vector<BinaryNode>{node("query", {}, std::move(queryContent)),
+                                               node("list", {}, std::move(userNodes))})});
 }
 
 std::optional<USyncQueryResult> USyncQuery::parseResult(const BinaryNode& result) const {
@@ -161,9 +157,7 @@ std::optional<USyncQueryResult> USyncQuery::parseResult(const BinaryNode& result
   const BinaryNode* usync = binary::getChild(result, "usync");
   const BinaryNode* list = usync ? binary::getChild(*usync, "list") : nullptr;
   if (!list) return out;
-  auto enabled = [&](USyncProtocol p) {
-    return std::find(protocols.begin(), protocols.end(), p) != protocols.end();
-  };
+  auto enabled = [&](USyncProtocol p) { return std::find(protocols.begin(), protocols.end(), p) != protocols.end(); };
   for (const BinaryNode& user : binary::getAllChildren(*list)) {
     auto id = attr(user, "jid");
     if (!id) continue;

@@ -23,11 +23,11 @@ struct KeyPair {
 // crypto.js
 [[nodiscard]] Bytes encrypt(const Bytes& key, const Bytes& data, const Bytes& iv);  // AES-256-CBC
 [[nodiscard]] Bytes decrypt(const Bytes& key, const Bytes& data, const Bytes& iv);
-[[nodiscard]] Bytes calculateMAC(const Bytes& key, const Bytes& data);             // HMAC-SHA256
-[[nodiscard]] Bytes hash(const Bytes& data);                                       // SHA-512
+[[nodiscard]] Bytes calculateMAC(const Bytes& key, const Bytes& data);  // HMAC-SHA256
+[[nodiscard]] Bytes hash(const Bytes& data);                            // SHA-512
 // HKDF-SHA256 returning `chunks` (1..3) 32-byte blocks; salt must be 32 bytes.
 [[nodiscard]] std::vector<Bytes> deriveSecrets(const Bytes& input, const Bytes& salt, const Bytes& info,
-                                 int chunks = 3);
+                                               int chunks = 3);
 // Throws SignalError("Bad MAC") unless mac == HMAC(key, data)[0..length).
 void verifyMAC(const Bytes& data, const Bytes& key, const Bytes& mac, size_t length);
 

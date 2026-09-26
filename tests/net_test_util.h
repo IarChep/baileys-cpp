@@ -100,8 +100,7 @@ class TlsConn : public Conn {
     mbedtls_ssl_setup(&ssl_, &conf_);
     mbedtls_ssl_set_bio(&ssl_, &fd_, send, recv, nullptr);
     int rc;
-    while ((rc = mbedtls_ssl_handshake(&ssl_)) == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
-    }
+    while ((rc = mbedtls_ssl_handshake(&ssl_)) == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) {}
     ok_ = rc == 0;
   }
   ~TlsConn() override {
@@ -306,8 +305,7 @@ class Proxy {
       c.writeAll(ok ? "HTTP/1.1 200 Connection established\r\n\r\n" : "HTTP/1.1 502 Bad Gateway\r\n\r\n");
     else if (kind_ == Kind::Socks5)
       c.writeAll(std::string(ok ? "\x05\x00\x00\x01" : "\x05\x05\x00\x01", 4) + std::string(6, '\0'));
-    else
-      c.writeAll(std::string("\x00", 1) + (ok ? "\x5a" : "\x5b") + std::string(6, '\0'));
+    else c.writeAll(std::string("\x00", 1) + (ok ? "\x5a" : "\x5b") + std::string(6, '\0'));
   }
 
   bool httpConnect(Conn& c, std::string& host, uint16_t& port) {

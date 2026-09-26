@@ -20,8 +20,7 @@ namespace wa::socket {
 
 namespace {
 
-constexpr uint8_t kOpContinuation = 0x0, kOpText = 0x1, kOpBinary = 0x2, kOpClose = 0x8, kOpPing = 0x9,
-                  kOpPong = 0xA;
+constexpr uint8_t kOpContinuation = 0x0, kOpText = 0x1, kOpBinary = 0x2, kOpClose = 0x8, kOpPing = 0x9, kOpPong = 0xA;
 constexpr uint64_t kMaxMessage = 256ull << 20;
 constexpr int kCloseWaitMs = 1500;  // how long close() waits for the server's close frame
 
@@ -491,8 +490,7 @@ void WsClient::loop(net::Stream& s, Bytes rx) {
     if (rc < 0 && errno != EINTR) throw net::NetError("poll failed");
     if (rc > 0 && fds[1].revents) {
       uint8_t drain[64];
-      while (::read(wakeRead_, drain, sizeof drain) > 0) {
-      }
+      while (::read(wakeRead_, drain, sizeof drain) > 0) {}
     }
   }
 }

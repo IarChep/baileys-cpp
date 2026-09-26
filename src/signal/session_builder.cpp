@@ -11,8 +11,7 @@ void SessionBuilder::initOutgoing(const PreKeyBundle& device) {
   const std::string fqAddr = addr_.toString();
   if (!storage_.isTrustedIdentity(addr_.id, device.identityKey))
     throw UntrustedIdentityKeyError(addr_.id, device.identityKey);
-  if (!verifySignature(device.identityKey, device.signedPreKey.publicKey,
-                       device.signedPreKey.signature))
+  if (!verifySignature(device.identityKey, device.signedPreKey.publicKey, device.signedPreKey.signature))
     throw SignalError("Signature verification failed for signed prekey");
 
   KeyPair baseKey = generateKeyPair();
@@ -33,13 +32,11 @@ void SessionBuilder::initOutgoing(const PreKeyBundle& device) {
   storage_.storeSession(fqAddr, record);
 }
 
-std::optional<uint32_t> SessionBuilder::initIncoming(SessionRecord& record,
-                                                     const proto::PreKeySignalMessage& message) {
+std::optional<uint32_t> SessionBuilder::initIncoming(SessionRecord& record, const proto::PreKeySignalMessage& message) {
   const std::string fqAddr = addr_.toString();
   const Bytes identityKey = str(message.identitykey());
   const Bytes baseKey = str(message.basekey());
-  if (!storage_.isTrustedIdentity(fqAddr, identityKey))
-    throw UntrustedIdentityKeyError(addr_.id, identityKey);
+  if (!storage_.isTrustedIdentity(fqAddr, identityKey)) throw UntrustedIdentityKeyError(addr_.id, identityKey);
   if (record.getSession(baseKey)) return std::nullopt;  // we just haven't replied yet
 
   // protobufjs decodes absent uint32 fields as 0, which JS treats as "none".
@@ -49,15 +46,13 @@ std::optional<uint32_t> SessionBuilder::initIncoming(SessionRecord& record,
   if (!signedPreKeyPair) throw PreKeyError("Missing SignedPreKey");
 
   if (SessionEntry* open = record.getOpenSession()) record.closeSession(*open);
-  record.setSession(initSession(false, preKeyPair, signedPreKeyPair, identityKey, baseKey,
-                                std::nullopt, message.registrationid()));
+  record.setSession(
+      initSession(false, preKeyPair, signedPreKeyPair, identityKey, baseKey, std::nullopt, message.registrationid()));
   return message.prekeyid();
 }
 
-SessionEntry SessionBuilder::initSession(bool isInitiator,
-                                         const std::optional<KeyPair>& ourEphemeralKey,
-                                         std::optional<KeyPair> ourSignedKey,
-                                         const Bytes& theirIdentityPubKey,
+SessionEntry SessionBuilder::initSession(bool isInitiator, const std::optional<KeyPair>& ourEphemeralKey,
+                                         std::optional<KeyPair> ourSignedKey, const Bytes& theirIdentityPubKey,
                                          const std::optional<Bytes>& theirEphemeralPubKey,
                                          std::optional<Bytes> theirSignedPubKey,
                                          std::optional<uint32_t> registrationId) {
@@ -83,8 +78,7 @@ SessionEntry SessionBuilder::initSession(bool isInitiator,
     const Bytes a4 = calculateAgreement(*theirEphemeralPubKey, ourEphemeralKey->privKey);
     std::copy(a4.begin(), a4.end(), sharedSecret.begin() + 128);
   }
-  const std::vector<Bytes> masterKey =
-      deriveSecrets(sharedSecret, Bytes(32, 0), toBytes("WhisperText"));
+  const std::vector<Bytes> masterKey = deriveSecrets(sharedSecret, Bytes(32, 0), toBytes("WhisperText"));
 
   SessionEntry session = SessionRecord::createEntry();
   session.registrationId = registrationId;
@@ -108,8 +102,7 @@ SessionEntry SessionBuilder::initSession(bool isInitiator,
 void SessionBuilder::calculateSendingRatchet(SessionEntry& session, const Bytes& remoteKey) {
   CurrentRatchet& ratchet = session.currentRatchet;
   const Bytes sharedSecret = calculateAgreement(remoteKey, ratchet.ephemeralKeyPair.privKey);
-  const std::vector<Bytes> masterKey =
-      deriveSecrets(sharedSecret, ratchet.rootKey, toBytes("WhisperRatchet"));
+  const std::vector<Bytes> masterKey = deriveSecrets(sharedSecret, ratchet.rootKey, toBytes("WhisperRatchet"));
   Chain chain;
   chain.chainKey = ChainKey{-1, masterKey[1]};
   chain.chainType = ChainType::Sending;

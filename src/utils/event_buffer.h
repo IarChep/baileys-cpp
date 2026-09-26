@@ -173,8 +173,8 @@ class EventBuffer : public EventEmitter::Interceptor {
   std::set<std::string> historyCache_;
   bool buffering_ = false;
   int bufferCount_ = 0;
-  uint64_t bufferGen_ = 0;      // invalidates the pending auto-flush timeout
-  bool flushPending_ = false;   // flushPendingTimeout
+  uint64_t bufferGen_ = 0;     // invalidates the pending auto-flush timeout
+  bool flushPending_ = false;  // flushPendingTimeout
   uint64_t flushPendingGen_ = 0;
   std::vector<std::pair<uint64_t, std::function<void(const EventBatch&)>>> processHandlers_;
   uint64_t nextHandlerId_ = 0;

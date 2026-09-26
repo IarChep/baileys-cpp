@@ -94,8 +94,7 @@ Bytes aesCbc(const Bytes& in, const Bytes& key, const Bytes& iv, mbedtls_operati
   int rc = mbedtls_cipher_setup(&ctx, mbedtls_cipher_info_from_type(MBEDTLS_CIPHER_AES_256_CBC));
   if (rc == 0) rc = mbedtls_cipher_setkey(&ctx, key.data(), 256, op);
   if (rc == 0) rc = mbedtls_cipher_set_padding_mode(&ctx, MBEDTLS_PADDING_PKCS7);
-  if (rc == 0)
-    rc = mbedtls_cipher_crypt(&ctx, iv.data(), iv.size(), in.data(), in.size(), out.data(), &olen);
+  if (rc == 0) rc = mbedtls_cipher_crypt(&ctx, iv.data(), iv.size(), in.data(), in.size(), out.data(), &olen);
   mbedtls_cipher_free(&ctx);
   if (rc != 0) fail(op == MBEDTLS_ENCRYPT ? "AES-CBC encrypt failed" : "AES-CBC decrypt failed", rc);
   out.resize(olen);
@@ -116,8 +115,7 @@ Bytes md5(const Bytes& data) { return digest(MBEDTLS_MD_MD5, data); }
 
 Bytes hmacSha256(const Bytes& key, const Bytes& data) {
   Bytes out(32);
-  int rc = mbedtls_md_hmac(md(MBEDTLS_MD_SHA256), key.data(), key.size(), data.data(),
-                           data.size(), out.data());
+  int rc = mbedtls_md_hmac(md(MBEDTLS_MD_SHA256), key.data(), key.size(), data.data(), data.size(), out.data());
   if (rc != 0) fail("HMAC-SHA256 failed", rc);
   return out;
 }
@@ -132,8 +130,8 @@ Bytes hmacSha512(const Bytes& key, const Bytes& data) {
 Bytes hkdf(const Bytes& ikm, size_t length, const Bytes& salt, const Bytes& info) {
   // RFC 5869 allows an empty IKM (Baileys' finishInit uses one); mbedTLS accepts it.
   Bytes out(length);
-  int rc = mbedtls_hkdf(md(MBEDTLS_MD_SHA256), salt.data(), salt.size(), ikm.data(), ikm.size(),
-                        info.data(), info.size(), out.data(), out.size());
+  int rc = mbedtls_hkdf(md(MBEDTLS_MD_SHA256), salt.data(), salt.size(), ikm.data(), ikm.size(), info.data(),
+                        info.size(), out.data(), out.size());
   if (rc != 0) fail("HKDF failed", rc);
   return out;
 }
@@ -145,9 +143,8 @@ Bytes aesGcmEncrypt(const Bytes& plaintext, const Bytes& key, const Bytes& iv, c
   Bytes out(plaintext.size() + kGcmTagLen);
   int rc = mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES, key.data(), 256);
   if (rc == 0)
-    rc = mbedtls_gcm_crypt_and_tag(&ctx, MBEDTLS_GCM_ENCRYPT, plaintext.size(), iv.data(),
-                                   iv.size(), aad.data(), aad.size(), plaintext.data(), out.data(),
-                                   kGcmTagLen, out.data() + plaintext.size());
+    rc = mbedtls_gcm_crypt_and_tag(&ctx, MBEDTLS_GCM_ENCRYPT, plaintext.size(), iv.data(), iv.size(), aad.data(),
+                                   aad.size(), plaintext.data(), out.data(), kGcmTagLen, out.data() + plaintext.size());
   mbedtls_gcm_free(&ctx);
   if (rc != 0) fail("AES-GCM encrypt failed", rc);
   return out;
@@ -162,9 +159,8 @@ Bytes aesGcmDecrypt(const Bytes& ciphertext, const Bytes& key, const Bytes& iv, 
   Bytes out(ctLen);
   int rc = mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES, key.data(), 256);
   if (rc == 0)
-    rc = mbedtls_gcm_auth_decrypt(&ctx, ctLen, iv.data(), iv.size(), aad.data(), aad.size(),
-                                  ciphertext.data() + ctLen, kGcmTagLen, ciphertext.data(),
-                                  out.data());
+    rc = mbedtls_gcm_auth_decrypt(&ctx, ctLen, iv.data(), iv.size(), aad.data(), aad.size(), ciphertext.data() + ctLen,
+                                  kGcmTagLen, ciphertext.data(), out.data());
   mbedtls_gcm_free(&ctx);
   if (rc == MBEDTLS_ERR_GCM_AUTH_FAILED) fail("AES-GCM decrypt: authentication tag mismatch");
   if (rc != 0) fail("AES-GCM decrypt failed", rc);
@@ -270,8 +266,8 @@ Sha256Stream::~Sha256Stream() {
 void Sha256Stream::update(std::span<const uint8_t> data) {
   auto* ctx = static_cast<mbedtls_md_context_t*>(ctx_);
   if (data.empty()) return;
-  const int rc = hmac_ ? mbedtls_md_hmac_update(ctx, data.data(), data.size())
-                       : mbedtls_md_update(ctx, data.data(), data.size());
+  const int rc =
+      hmac_ ? mbedtls_md_hmac_update(ctx, data.data(), data.size()) : mbedtls_md_update(ctx, data.data(), data.size());
   if (rc != 0) fail("SHA-256 update failed", rc);
 }
 

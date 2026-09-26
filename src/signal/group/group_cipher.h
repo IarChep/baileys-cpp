@@ -31,8 +31,7 @@ class SenderKeyMessage {
   static constexpr size_t kSignatureLength = 64;
   static constexpr int kCurrentVersion = 3;
 
-  SenderKeyMessage(uint32_t keyId, uint32_t iteration, const Bytes& ciphertext,
-                   const Bytes& signaturePrivateKey);
+  SenderKeyMessage(uint32_t keyId, uint32_t iteration, const Bytes& ciphertext, const Bytes& signaturePrivateKey);
   static SenderKeyMessage parse(const Bytes& serialized);
 
   uint32_t getKeyId() const { return keyId_; }
@@ -94,8 +93,8 @@ class GroupSessionBuilder {
 };
 
 // keyhelper.ts
-Bytes generateSenderKey();         // 32 random bytes
-uint32_t generateSenderKeyId();    // [0, 2^31 - 1)
+Bytes generateSenderKey();       // 32 random bytes
+uint32_t generateSenderKeyId();  // [0, 2^31 - 1)
 KeyPair generateSenderSigningKey();
 
 }  // namespace wa::signal

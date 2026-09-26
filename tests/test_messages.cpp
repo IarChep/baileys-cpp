@@ -4,8 +4,8 @@
 
 #include <fstream>
 #include <set>
-#include <thread>
 #include <sstream>
+#include <thread>
 
 #include "auth/keys.h"
 #include "binary/node_utils.h"
@@ -112,8 +112,8 @@ TEST(Messages, AckStanzaMatchesBaileys) {
   json::forEachElement(V("ack"), [&](yyjson_val* c) {
     const BinaryNode in = nodeFromJson(json::get(c, "node"));
     const BinaryNode expected = nodeFromJson(json::get(c, "result"));
-    const BinaryNode got = utils::buildAckStanza(in, static_cast<int>(json::getInt(json::get(c, "code"))),
-                                                 "15550001111:7@s.whatsapp.net");
+    const BinaryNode got =
+        utils::buildAckStanza(in, static_cast<int>(json::getInt(json::get(c, "code"))), "15550001111:7@s.whatsapp.net");
     EXPECT_EQ(got.tag, expected.tag);
     EXPECT_EQ(got.attrs, expected.attrs) << binary::toString(got) << " vs " << binary::toString(expected);
   });
@@ -128,7 +128,8 @@ TEST(Messages, PollVoteAndEventResponseDecryption) {
     const auto vote = utils::decryptPollVote(
         enc, {str(c, "pollCreatorJid"), str(c, "pollMsgId"), b64(str(c, "pollEncKey")), str(c, "voterJid")});
     std::vector<std::string> expected;
-    json::forEachElement(json::get(c, "selectedOptions"), [&](yyjson_val* o) { expected.push_back(json::getString(o)); });
+    json::forEachElement(json::get(c, "selectedOptions"),
+                         [&](yyjson_val* o) { expected.push_back(json::getString(o)); });
     ASSERT_EQ(vote.selectedoptions_size(), static_cast<int>(expected.size()));
     for (int i = 0; i < vote.selectedoptions_size(); i++) {
       const std::string& s = vote.selectedoptions(i);
@@ -173,7 +174,8 @@ TEST(Messages, ExtractGroupMetadataMatchesBaileys) {
   EXPECT_EQ(*m.isCommunity, json::getBool(json::get(e, "isCommunity")));
   EXPECT_EQ(*m.ephemeralDuration, json::getInt(json::get(e, "ephemeralDuration")));
   std::vector<std::string> expected;
-  json::forEachElement(json::get(g, "participantsJson"), [&](yyjson_val* p) { expected.push_back(json::getString(p)); });
+  json::forEachElement(json::get(g, "participantsJson"),
+                       [&](yyjson_val* p) { expected.push_back(json::getString(p)); });
   ASSERT_EQ(m.participants.size(), expected.size());
   for (size_t i = 0; i < expected.size(); i++) {
     EXPECT_EQ(m.participants[i].toJson(), expected[i]);  // JSON.stringify byte-exact
@@ -220,14 +222,26 @@ TEST(Messages, ProcessMessageEventsMatchBaileys) {
     std::vector<MessagesReaction> reactions;
     std::vector<GroupParticipantsUpdate> parts;
     std::vector<GroupsUpdate> groups;
-    ev.on<ChatsUpdate>([&](const ChatsUpdate& e) { names.push_back("chats.update"); chats.push_back(e); });
-    ev.on<MessagesUpdate>([&](const MessagesUpdate& e) { names.push_back("messages.update"); updates.push_back(e); });
-    ev.on<MessagesReaction>([&](const MessagesReaction& e) { names.push_back("messages.reaction"); reactions.push_back(e); });
+    ev.on<ChatsUpdate>([&](const ChatsUpdate& e) {
+      names.push_back("chats.update");
+      chats.push_back(e);
+    });
+    ev.on<MessagesUpdate>([&](const MessagesUpdate& e) {
+      names.push_back("messages.update");
+      updates.push_back(e);
+    });
+    ev.on<MessagesReaction>([&](const MessagesReaction& e) {
+      names.push_back("messages.reaction");
+      reactions.push_back(e);
+    });
     ev.on<GroupParticipantsUpdate>([&](const GroupParticipantsUpdate& e) {
       names.push_back("group-participants.update");
       parts.push_back(e);
     });
-    ev.on<GroupsUpdate>([&](const GroupsUpdate& e) { names.push_back("groups.update"); groups.push_back(e); });
+    ev.on<GroupsUpdate>([&](const GroupsUpdate& e) {
+      names.push_back("groups.update");
+      groups.push_back(e);
+    });
 
     utils::ProcessMessageContext ctx;
     ctx.creds = creds;
@@ -267,8 +281,8 @@ TEST(Messages, ProcessMessageEventsMatchBaileys) {
         EXPECT_EQ(u.messageDeleted, yyjson_is_null(json::get(up, "message")));
         if (auto* v = json::get(up, "messageStubType")) EXPECT_EQ(u.update.messagestubtype(), json::getInt(v));
         if (auto* v = json::get(up, "messageTimestamp")) EXPECT_EQ(u.update.messagetimestamp(), json::getInt(v));
-        if (auto* v = json::get(json::get(json::get(json::get(up, "message"), "editedMessage"), "message"),
-                                "conversation"))
+        if (auto* v =
+                json::get(json::get(json::get(json::get(up, "message"), "editedMessage"), "message"), "conversation"))
           EXPECT_EQ(u.update.message().editedmessage().message().conversation(), json::getString(v));
       } else if (names[i] == "messages.reaction") {
         const MessageReaction& r = reactions.at(0).reactions.at(0);
@@ -517,7 +531,8 @@ TEST(Send, GenerateContentMatchesBaileys) {
   }
   cases["delete"].deleteKey = target;
   cases["disappearing"].disappearingMessagesInChat = 86400;
-  cases["groupInvite"].groupInvite = utils::GroupInviteContent{"CODE", 1700001000, "join", "120363000000000000@g.us", "G"};
+  cases["groupInvite"].groupInvite =
+      utils::GroupInviteContent{"CODE", 1700001000, "join", "120363000000000000@g.us", "G"};
   cases["pin"].pin = target;
   cases["pin"].pinType = 1;
   cases["pin"].pinTime = 604800;
@@ -593,7 +608,8 @@ TEST(Send, GenerateFromContentWithQuoteAndEphemeral) {
   proto::WebMessageInfo expected;
   ASSERT_TRUE(expected.ParseFromArray(b.data(), static_cast<int>(b.size())));
   EXPECT_EQ(out.toProto().SerializeAsString(), expected.SerializeAsString())
-      << utils::protoToJson(out.toProto()) << "\n" << utils::protoToJson(expected);
+      << utils::protoToJson(out.toProto()) << "\n"
+      << utils::protoToJson(expected);
 }
 
 TEST(Send, MessageTypeParticipantHashAndIds) {
@@ -645,11 +661,14 @@ TEST(Send, ReportingTokenMatchesBaileys) {
 
 TEST(MessageHelpers, DeviceAndUrlMatchBaileys) {
   // expectations produced by baileys@7.0.0-rc14
-  const std::vector<std::pair<std::string, std::string>> devices = {
-      {"3A1234567890ABCDEF12", "ios"},           {"3EB0123456789ABCDEF0123", "unknown"},
-      {"ABCDEFGHIJKLMNOPQRSTU", "android"},      {"0123456789abcdef0123456789abcdef", "android"},
-      {"3F12", "desktop"},                       {"ABCDEFGHIJKLMNOPQR", "desktop"},
-      {"XYZ", "unknown"},                        {"3EB0123456789ABCDEF012", "web"}};
+  const std::vector<std::pair<std::string, std::string>> devices = {{"3A1234567890ABCDEF12", "ios"},
+                                                                    {"3EB0123456789ABCDEF0123", "unknown"},
+                                                                    {"ABCDEFGHIJKLMNOPQRSTU", "android"},
+                                                                    {"0123456789abcdef0123456789abcdef", "android"},
+                                                                    {"3F12", "desktop"},
+                                                                    {"ABCDEFGHIJKLMNOPQR", "desktop"},
+                                                                    {"XYZ", "unknown"},
+                                                                    {"3EB0123456789ABCDEF012", "web"}};
   for (const auto& [id, dev] : devices) EXPECT_EQ(utils::getDevice(id), dev) << id;
   EXPECT_EQ(utils::extractUrlFromText("see https://example.com/a?b=1 now"),
             std::optional<std::string>("https://example.com/a?b=1"));
@@ -733,9 +752,10 @@ TEST(MessageHelpers, AggregatesPollVotesAndEventResponses) {
 TEST(Wam, EncodesLikeBaileys) {
   wam::BinaryInfo info;
   info.sequence = 300;
-  info.events.push_back({"WamDroppedEvent",
-                         {{"droppedEventCode", int64_t(5)}, {"droppedEventCount", int64_t(70000)}, {"isFromWamsys", true}},
-                         {}});
+  info.events.push_back(
+      {"WamDroppedEvent",
+       {{"droppedEventCode", int64_t(5)}, {"droppedEventCount", int64_t(70000)}, {"isFromWamsys", true}},
+       {}});
   info.events.push_back({"MetaVerifiedInteraction",
                          {{"businessOwnerJid", std::string("x@s.whatsapp.net")},
                           {"businessOwnerPlatform", int64_t(2)},

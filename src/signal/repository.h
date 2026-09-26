@@ -29,8 +29,7 @@ class SignalRepository {
  public:
   using CredsProvider = std::function<auth::AuthCreds()>;
 
-  SignalRepository(CredsProvider creds, auth::TransactionalKeyStore& keys,
-                   LIDMappingStore::PnToLidFn pnToLid = {});
+  SignalRepository(CredsProvider creds, auth::TransactionalKeyStore& keys, LIDMappingStore::PnToLidFn pnToLid = {});
   virtual ~SignalRepository();
 
   // type: "pkmsg" | "msg"
@@ -45,8 +44,10 @@ class SignalRepository {
     Bytes ciphertext;
     Bytes senderKeyDistributionMessage;
   };
-  [[nodiscard]] virtual GroupEncrypted encryptGroupMessage(const std::string& group, const std::string& meId, const Bytes& data);
-  [[nodiscard]] virtual Bytes decryptGroupMessage(const std::string& group, const std::string& authorJid, const Bytes& msg);
+  [[nodiscard]] virtual GroupEncrypted encryptGroupMessage(const std::string& group, const std::string& meId,
+                                                           const Bytes& data);
+  [[nodiscard]] virtual Bytes decryptGroupMessage(const std::string& group, const std::string& authorJid,
+                                                  const Bytes& msg);
   virtual void processSenderKeyDistributionMessage(const std::string& groupId, const std::string& authorJid,
                                                    const Bytes& axolotlSenderKeyDistributionMessage);
   [[nodiscard]] virtual Bytes getSenderKeyDistributionMessage(const std::string& group, const std::string& meId);
@@ -78,8 +79,8 @@ class SignalRepository {
 
  private:
   class Storage;
-  std::pair<SenderKeyName, SenderKeyDistributionMessage> ensureSenderKeyAndCreateSkdm(
-      const std::string& group, const std::string& meId);
+  std::pair<SenderKeyName, SenderKeyDistributionMessage> ensureSenderKeyAndCreateSkdm(const std::string& group,
+                                                                                      const std::string& meId);
 
   CredsProvider creds_;
   auth::TransactionalKeyStore& keys_;

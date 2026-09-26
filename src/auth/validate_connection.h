@@ -17,8 +17,8 @@ namespace wa::auth {
 
 // EXACT string: "https://wa.me/settings/linked_devices#" + join([...],",")
 [[nodiscard]] std::string buildPairingQRData(const std::string& ref, const std::string& noiseKeyB64,
-                               const std::string& identityKeyB64, const std::string& advB64,
-                               const std::string& platformId);
+                                             const std::string& identityKeyB64, const std::string& advB64,
+                                             const std::string& platformId);
 
 // browser-utils.ts getPlatformId: DeviceProps.PlatformType number of the
 // browser name ("chrome" -> "1"), "1" when unknown.
@@ -43,7 +43,7 @@ struct CompanionFinish {
   std::string advSecretKey;  // base64
 };
 [[nodiscard]] CompanionFinish companionFinish(const AuthCreds& creds, const Bytes& primaryIdentityPub,
-                                const Bytes& wrappedPrimaryEphemeralPub);
+                                              const Bytes& wrappedPrimaryEphemeralPub);
 
 struct PairingResult {
   binary::BinaryNode reply;

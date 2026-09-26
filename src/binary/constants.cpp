@@ -1,6 +1,8 @@
 #include "binary/constants.h"
 
 namespace wa::binary {
+// Data tables, laid out several entries per line.
+// clang-format off
 
 // Ported verbatim from Baileys/src/WABinary/constants.ts
 // SINGLE_BYTE_TOKENS (constants.ts:1056), index MUST match wire byte order.
@@ -231,4 +233,5 @@ const std::vector<std::vector<std::string>> kDoubleByteTokens = {
     },
 };
 
+// clang-format on
 }  // namespace wa::binary

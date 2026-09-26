@@ -16,8 +16,8 @@ namespace wa::utils {
 
 struct HttpOptions {
   std::map<std::string, std::string> headers;
-  std::string tlsCaFile;  // resolved with resolveTlsCaFile for https URLs
-  int timeoutSecs = 60;  // connect, and then each read/write (inactivity)
+  std::string tlsCaFile;        // resolved with resolveTlsCaFile for https URLs
+  int timeoutSecs = 60;         // connect, and then each read/write (inactivity)
   bool followRedirects = true;  // up to 10; 303 (and 301/302 after POST) turn into GET
   // Baileys' `fetchAgent`: proxy URL (see net::ConnectOptions); empty = direct.
   std::string proxy;
@@ -36,8 +36,8 @@ struct CaseInsensitiveLess {
 using HttpHeaders = std::map<std::string, std::string, CaseInsensitiveLess>;
 
 struct HttpResult {
-  int status = 0;  // 0 when the request failed before a response
-  std::string body;  // empty when a chunk callback consumed it
+  int status = 0;       // 0 when the request failed before a response
+  std::string body;     // empty when a chunk callback consumed it
   HttpHeaders headers;  // repeated fields joined with ", "
   std::string error;
 };
@@ -46,7 +46,7 @@ struct HttpResult {
 // (other responses still land in `body`). Network errors are reported in
 // `error` (status 0 when no response arrived), never thrown.
 [[nodiscard]] HttpResult httpRequest(const std::string& method, const std::string& url, const std::string& body,
-                       const HttpOptions& opts = {},
-                       const std::function<void(const std::string& chunk)>& onChunk = {});
+                                     const HttpOptions& opts = {},
+                                     const std::function<void(const std::string& chunk)>& onChunk = {});
 
 }  // namespace wa::utils

@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
-#include "noise/noise_handler.h"
 #include "crypto/curve.h"
+#include "noise/noise_handler.h"
 using namespace wa;
 using namespace wa::noise;
 
@@ -23,7 +23,7 @@ TEST(Noise, DecodeFrameReassemblesSplitBytes) {
   auto cb = [&](Bytes f) { got.push_back(f); };
   h.decodeFrame(Bytes(frame.begin(), frame.begin() + 2), cb);  // partial
   EXPECT_TRUE(got.empty());
-  h.decodeFrame(Bytes(frame.begin() + 2, frame.end()), cb);    // rest
+  h.decodeFrame(Bytes(frame.begin() + 2, frame.end()), cb);  // rest
   ASSERT_EQ(got.size(), 1u);
   EXPECT_EQ(got[0], payload);
 }

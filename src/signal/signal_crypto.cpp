@@ -31,21 +31,16 @@ bool verifySignature(const Bytes& pubKey, const Bytes& message, const Bytes& sig
   return crypto::verify(pubKey, message, signature);
 }
 
-Bytes encrypt(const Bytes& key, const Bytes& data, const Bytes& iv) {
-  return crypto::aesCbcEncrypt(data, key, iv);
-}
+Bytes encrypt(const Bytes& key, const Bytes& data, const Bytes& iv) { return crypto::aesCbcEncrypt(data, key, iv); }
 
-Bytes decrypt(const Bytes& key, const Bytes& data, const Bytes& iv) {
-  return crypto::aesCbcDecrypt(data, key, iv);
-}
+Bytes decrypt(const Bytes& key, const Bytes& data, const Bytes& iv) { return crypto::aesCbcDecrypt(data, key, iv); }
 
 Bytes calculateMAC(const Bytes& key, const Bytes& data) { return crypto::hmacSha256(key, data); }
 
 Bytes hash(const Bytes& data) { return crypto::sha512(data); }
 
 // crypto.js deriveSecrets: RFC 5869 extract + the first `chunks` expand blocks.
-std::vector<Bytes> deriveSecrets(const Bytes& input, const Bytes& salt, const Bytes& info,
-                                 int chunks) {
+std::vector<Bytes> deriveSecrets(const Bytes& input, const Bytes& salt, const Bytes& info, int chunks) {
   if (salt.size() != 32) throw SignalError("Got salt of incorrect length");
   if (chunks < 1 || chunks > 3) throw SignalError("Invalid chunk count");
   const Bytes prk = calculateMAC(salt, input);

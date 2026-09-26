@@ -109,9 +109,8 @@ proto::ClientPayload generateLoginNode(const std::string& userJid, const Config&
 
 proto::ClientPayload generateRegistrationNode(const AuthCreds& creds, const Config& cfg) {
   // buildHash = md5(join(version, "."))
-  std::string versionStr = std::to_string(cfg.version[0]) + "." +
-                           std::to_string(cfg.version[1]) + "." +
-                           std::to_string(cfg.version[2]);
+  std::string versionStr =
+      std::to_string(cfg.version[0]) + "." + std::to_string(cfg.version[1]) + "." + std::to_string(cfg.version[2]);
   Bytes buildHash = crypto::md5(strToBytes(versionStr));
 
   // DeviceProps — validate-connection.ts:110
@@ -247,8 +246,8 @@ CompanionFinish companionFinish(const AuthCreds& creds, const Bytes& primaryIden
 std::string buildPairingQRData(const std::string& ref, const std::string& noiseKeyB64,
                                const std::string& identityKeyB64, const std::string& advB64,
                                const std::string& platformId) {
-  return "https://wa.me/settings/linked_devices#" + ref + "," + noiseKeyB64 + "," +
-         identityKeyB64 + "," + advB64 + "," + platformId;
+  return "https://wa.me/settings/linked_devices#" + ref + "," + noiseKeyB64 + "," + identityKeyB64 + "," + advB64 +
+         "," + platformId;
 }
 
 // validate-connection.ts:256 — re-encode ADVSignedDeviceIdentity WITHOUT the
@@ -314,20 +313,17 @@ PairingResult configureSuccessfulPairing(const BinaryNode& stanza, const AuthCre
   Bytes deviceDetails = strToBytes(account.details());
 
   proto::ADVDeviceIdentity deviceIdentity;
-  if (!deviceIdentity.ParseFromArray(deviceDetails.data(),
-                                     static_cast<int>(deviceDetails.size())))
+  if (!deviceIdentity.ParseFromArray(deviceDetails.data(), static_cast<int>(deviceDetails.size())))
     throw std::runtime_error("Failed to decode ADVDeviceIdentity");
 
-  const Bytes& accountSigPrefix = (deviceIdentity.devicetype() == proto::HOSTED)
-                                      ? WA_ADV_HOSTED_ACCOUNT_SIG_PREFIX
-                                      : WA_ADV_ACCOUNT_SIG_PREFIX;
+  const Bytes& accountSigPrefix =
+      (deviceIdentity.devicetype() == proto::HOSTED) ? WA_ADV_HOSTED_ACCOUNT_SIG_PREFIX : WA_ADV_ACCOUNT_SIG_PREFIX;
   Bytes accountMsg = concat({accountSigPrefix, deviceDetails, creds.signedIdentityKey.pub});
   if (!crypto::verify(accountSignatureKey, accountMsg, accountSignature)) {
     throw std::runtime_error("Failed to verify account signature");
   }
 
-  Bytes deviceMsg = concat({WA_ADV_DEVICE_SIG_PREFIX, deviceDetails,
-                            creds.signedIdentityKey.pub, accountSignatureKey});
+  Bytes deviceMsg = concat({WA_ADV_DEVICE_SIG_PREFIX, deviceDetails, creds.signedIdentityKey.pub, accountSignatureKey});
   Bytes deviceSignature = crypto::sign(creds.signedIdentityKey.priv, deviceMsg);
   account.set_devicesignature(bytesToStr(deviceSignature));
 

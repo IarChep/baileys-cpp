@@ -13,9 +13,13 @@ namespace wa::utils {
 
 namespace {
 
-uint32_t be32(const uint8_t* p) { return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3]; }
+uint32_t be32(const uint8_t* p) {
+  return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
+}
 uint64_t be64(const uint8_t* p) { return (uint64_t(be32(p)) << 32) | be32(p + 4); }
-uint32_t le32(const uint8_t* p) { return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24); }
+uint32_t le32(const uint8_t* p) {
+  return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+}
 uint16_t le16(const uint8_t* p) { return uint16_t(p[0] | (p[1] << 8)); }
 uint64_t le64(const uint8_t* p) { return uint64_t(le32(p)) | (uint64_t(le32(p + 4)) << 32); }
 
@@ -111,13 +115,12 @@ std::optional<double> mp3Duration(const Bytes& b) {
   size_t i = 0;
   if (b.size() >= 10 && std::memcmp(b.data(), "ID3", 3) == 0)
     i = 10 + ((b[6] & 0x7f) << 21 | (b[7] & 0x7f) << 14 | (b[8] & 0x7f) << 7 | (b[9] & 0x7f));
-  static const int kBitrates[2][3][16] = {
-      {{0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448, 0},
-       {0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 0},
-       {0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0}},
-      {{0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256, 0},
-       {0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0},
-       {0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0}}};
+  static const int kBitrates[2][3][16] = {{{0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448, 0},
+                                           {0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 0},
+                                           {0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0}},
+                                          {{0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256, 0},
+                                           {0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0},
+                                           {0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0}}};
   static const int kRates[4][3] = {{11025, 12000, 8000}, {0, 0, 0}, {22050, 24000, 16000}, {44100, 48000, 32000}};
   double seconds = 0;
   bool first = true;
@@ -130,7 +133,7 @@ std::optional<double> mp3Duration(const Bytes& b) {
       continue;
     }
     const int versionBits = (h[1] >> 3) & 3;  // 3 = MPEG1, 2 = MPEG2, 0 = MPEG2.5
-    const int layerBits = (h[1] >> 1) & 3;     // 3 = I, 2 = II, 1 = III
+    const int layerBits = (h[1] >> 1) & 3;    // 3 = I, 2 = II, 1 = III
     const int bitrateIdx = h[2] >> 4, rateIdx = (h[2] >> 2) & 3, padding = (h[2] >> 1) & 1;
     if (versionBits == 1 || layerBits == 0 || bitrateIdx == 0 || bitrateIdx == 15 || rateIdx == 3) {
       ++i;
@@ -148,7 +151,8 @@ std::optional<double> mp3Duration(const Bytes& b) {
       first = false;
       const int sideInfo = mpeg1 ? (((h[3] >> 6) == 3) ? 17 : 32) : (((h[3] >> 6) == 3) ? 9 : 17);
       const size_t x = i + 4 + sideInfo;
-      if (x + 12 <= b.size() && (std::memcmp(b.data() + x, "Xing", 4) == 0 || std::memcmp(b.data() + x, "Info", 4) == 0) &&
+      if (x + 12 <= b.size() &&
+          (std::memcmp(b.data() + x, "Xing", 4) == 0 || std::memcmp(b.data() + x, "Info", 4) == 0) &&
           (be32(b.data() + x + 4) & 1))
         return double(be32(b.data() + x + 8)) * samples / rate;
     }
@@ -184,7 +188,8 @@ std::optional<std::vector<float>> wavSamples(const Bytes& b) {
         if (format == 3 && bits == 32) std::memcpy(&v, s, 4);
         else if (bits == 8) v = (float(s[0]) - 128.f) / 128.f;
         else if (bits == 16) v = float(int16_t(le16(s))) / 32768.f;
-        else if (bits == 24) v = float(int32_t(uint32_t(s[0]) << 8 | uint32_t(s[1]) << 16 | uint32_t(s[2]) << 24) >> 8) / 8388608.f;
+        else if (bits == 24)
+          v = float(int32_t(uint32_t(s[0]) << 8 | uint32_t(s[1]) << 16 | uint32_t(s[2]) << 24) >> 8) / 8388608.f;
         else if (bits == 32) v = float(double(int32_t(le32(s))) / 2147483648.0);
         out.push_back(v);
       }

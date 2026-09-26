@@ -79,8 +79,7 @@ TEST(AuthState, LoadsFolderWrittenByBaileys) {
   EXPECT_TRUE(keys.getOne(KeyType::PreKey, "812"));
   EXPECT_FALSE(keys.getOne(KeyType::PreKey, "2"));
   EXPECT_EQ(decodeString(*keys.getOne(KeyType::LidMapping, "15551234567")), "123456789");
-  EXPECT_EQ(decodeStringArray(*keys.getOne(KeyType::DeviceList, "15551234567")),
-            (std::vector<std::string>{"0", "12"}));
+  EXPECT_EQ(decodeStringArray(*keys.getOne(KeyType::DeviceList, "15551234567")), (std::vector<std::string>{"0", "12"}));
   EXPECT_EQ(decodeBuffer(*keys.getOne(KeyType::IdentityKey, "123456789_1.12")).size(), 33u);
   signal::SessionRecord record = signal::SessionRecord::deserialize(*keys.getOne(KeyType::Session, "bob.1"));
   EXPECT_TRUE(record.haveOpenSession());
@@ -91,25 +90,25 @@ TEST(AuthState, CredsJsonRoundTripsToBaileysExactShape) {
   auto dir = baileysFolder();
   const std::string baileysCreds = readAll(dir / "creds.json");
   EXPECT_TRUE(jsonEqual(credsToJson(credsFromJson(baileysCreds)), baileysCreds))
-      << credsToJson(credsFromJson(baileysCreds)) << "\nvs\n" << baileysCreds;
+      << credsToJson(credsFromJson(baileysCreds)) << "\nvs\n"
+      << baileysCreds;
   std::filesystem::remove_all(dir);
 }
 
 TEST(AuthState, ReadsM1CredsFormat) {
   // creds.json as written by the M1 build (plain base64 strings).
   AuthCreds fresh = initAuthCreds();
-  const std::string m1 = std::string("{\"noiseKey\":{\"private\":\"") + base64Encode(fresh.noiseKey.priv) +
-                         "\",\"public\":\"" + base64Encode(fresh.noiseKey.pub) +
-                         "\"},\"signedIdentityKey\":{\"private\":\"" + base64Encode(fresh.signedIdentityKey.priv) +
-                         "\",\"public\":\"" + base64Encode(fresh.signedIdentityKey.pub) +
-                         "\"},\"signedPreKey\":{\"keyId\":1,\"keyPair\":{\"private\":\"" +
-                         base64Encode(fresh.signedPreKey.keyPair.priv) + "\",\"public\":\"" +
-                         base64Encode(fresh.signedPreKey.keyPair.pub) + "\"},\"signature\":\"" +
-                         base64Encode(fresh.signedPreKey.signature) +
-                         "\"},\"registrationId\":42,\"advSecretKey\":\"" + fresh.advSecretKey +
-                         "\",\"registered\":true,\"nextPreKeyId\":1,\"firstUnuploadedPreKeyId\":1,"
-                         "\"me\":{\"id\":\"1:2@s.whatsapp.net\",\"lid\":\"9:2@lid\"},\"account\":\"CgMBAgM=\","
-                         "\"signalIdentities\":[{\"identifier\":\"9:2@lid\",\"identifierKey\":\"BQEC\"}]}";
+  const std::string m1 =
+      std::string("{\"noiseKey\":{\"private\":\"") + base64Encode(fresh.noiseKey.priv) + "\",\"public\":\"" +
+      base64Encode(fresh.noiseKey.pub) + "\"},\"signedIdentityKey\":{\"private\":\"" +
+      base64Encode(fresh.signedIdentityKey.priv) + "\",\"public\":\"" + base64Encode(fresh.signedIdentityKey.pub) +
+      "\"},\"signedPreKey\":{\"keyId\":1,\"keyPair\":{\"private\":\"" + base64Encode(fresh.signedPreKey.keyPair.priv) +
+      "\",\"public\":\"" + base64Encode(fresh.signedPreKey.keyPair.pub) + "\"},\"signature\":\"" +
+      base64Encode(fresh.signedPreKey.signature) + "\"},\"registrationId\":42,\"advSecretKey\":\"" +
+      fresh.advSecretKey +
+      "\",\"registered\":true,\"nextPreKeyId\":1,\"firstUnuploadedPreKeyId\":1,"
+      "\"me\":{\"id\":\"1:2@s.whatsapp.net\",\"lid\":\"9:2@lid\"},\"account\":\"CgMBAgM=\","
+      "\"signalIdentities\":[{\"identifier\":\"9:2@lid\",\"identifierKey\":\"BQEC\"}]}";
   AuthCreds c = credsFromJson(m1);
   EXPECT_EQ(c.noiseKey.priv, fresh.noiseKey.priv);
   EXPECT_EQ(c.signedPreKey.signature, fresh.signedPreKey.signature);
@@ -150,7 +149,7 @@ TEST(AuthState, TransactionsBufferWritesUntilCommit) {
         EXPECT_TRUE(keys.isInTransaction());
         EXPECT_EQ(keys.getOne("t", "a"), std::optional<std::string>("A"));  // read-your-writes
         EXPECT_FALSE(keys.getOne("t", "outside"));
-        EXPECT_FALSE(inner->getOne("t", "a"));  // not committed yet
+        EXPECT_FALSE(inner->getOne("t", "a"));                                          // not committed yet
         keys.transaction([&]() { keys.setOne("t", "b", std::string("B")); }, "other");  // joins
         EXPECT_FALSE(inner->getOne("t", "b"));
       },
@@ -211,9 +210,10 @@ TEST(AuthState, BaileysReadsFolderWrittenByCpp) {
     MultiFileAuthState to(dir);
     to.state().creds = from.state().creds;
     to.saveCreds();
-    for (const auto& [type, id] : std::vector<std::pair<std::string, std::string>>{
-             {KeyType::PreKey, "1"}, {KeyType::LidMapping, "15551234567"},
-             {KeyType::DeviceList, "15551234567"}, {KeyType::Session, "bob.1"}}) {
+    for (const auto& [type, id] : std::vector<std::pair<std::string, std::string>>{{KeyType::PreKey, "1"},
+                                                                                   {KeyType::LidMapping, "15551234567"},
+                                                                                   {KeyType::DeviceList, "15551234567"},
+                                                                                   {KeyType::Session, "bob.1"}}) {
       std::string value = *from.state().keys->getOne(type, id);
       // Re-encode through our codecs where we have them.
       if (type == KeyType::PreKey) value = encodeKeyPair(decodeKeyPair(value));

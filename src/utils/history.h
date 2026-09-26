@@ -27,9 +27,9 @@ struct HistoryData {
 
 // Downloads ('md-msg-hist') + inflates + decodes a HistorySync blob.
 [[nodiscard]] proto::HistorySync downloadHistory(const proto::Message_HistorySyncNotification& msg,
-                                   const MediaDownloadOptions& opts = {});
+                                                 const MediaDownloadOptions& opts = {});
 // The inline bootstrap payload if present, else the download.
 [[nodiscard]] HistoryData downloadAndProcessHistorySyncNotification(const proto::Message_HistorySyncNotification& msg,
-                                                      const MediaDownloadOptions& opts = {});
+                                                                    const MediaDownloadOptions& opts = {});
 
 }  // namespace wa::utils

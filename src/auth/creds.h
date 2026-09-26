@@ -66,7 +66,7 @@ struct AuthCreds {
 };
 
 [[nodiscard]] AuthCreds initAuthCreds();
-[[nodiscard]] uint32_t generateRegistrationId();  // 14 bits, generics.ts
+[[nodiscard]] uint32_t generateRegistrationId();                                            // 14 bits, generics.ts
 [[nodiscard]] SignedPreKey signedKeyPair(const crypto::KeyPair& identity, uint32_t keyId);  // crypto.ts
 
 // JSON (de)serialization. fromJson also reads the M1-era format (plain base64

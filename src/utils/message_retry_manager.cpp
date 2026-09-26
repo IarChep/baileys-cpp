@@ -34,12 +34,13 @@ void MessageRetryManager::addRecentMessage(const std::string& to, const std::str
 }
 
 std::optional<MessageRetryManager::RecentMessage> MessageRetryManager::getRecentMessage(const std::string& to,
-                                                                                       const std::string& id) {
+                                                                                        const std::string& id) {
   return recentMessages_.get(keyToString(to, id));
 }
 
-MessageRetryManager::RecreateDecision MessageRetryManager::shouldRecreateSession(
-    const std::string& jid, bool hasSession, std::optional<RetryReason> errorCode) {
+MessageRetryManager::RecreateDecision MessageRetryManager::shouldRecreateSession(const std::string& jid,
+                                                                                 bool hasSession,
+                                                                                 std::optional<RetryReason> errorCode) {
   const int64_t now = unixTimestampMs();
   auto record = [&]() {
     sessionRecreateHistory_.set(jid, now);
@@ -87,7 +88,9 @@ int MessageRetryManager::incrementRetryCount(const std::string& id) {
 
 int MessageRetryManager::getRetryCount(const std::string& id) { return retryCounters_.get(id).value_or(0); }
 
-bool MessageRetryManager::hasExceededMaxRetries(const std::string& id) { return getRetryCount(id) >= maxMsgRetryCount_; }
+bool MessageRetryManager::hasExceededMaxRetries(const std::string& id) {
+  return getRetryCount(id) >= maxMsgRetryCount_;
+}
 
 void MessageRetryManager::markRetrySuccess(const std::string& id) {
   {

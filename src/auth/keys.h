@@ -24,16 +24,16 @@ namespace wa::auth {
 
 // SignalDataTypeMap keys.
 namespace KeyType {
-inline constexpr const char* PreKey = "pre-key";                // {private, public}
-inline constexpr const char* Session = "session";               // SessionRecord JSON
-inline constexpr const char* SenderKey = "sender-key";          // Buffer(JSON of SenderKeyRecord)
+inline constexpr const char* PreKey = "pre-key";                     // {private, public}
+inline constexpr const char* Session = "session";                    // SessionRecord JSON
+inline constexpr const char* SenderKey = "sender-key";               // Buffer(JSON of SenderKeyRecord)
 inline constexpr const char* SenderKeyMemory = "sender-key-memory";  // {jid: bool}
 inline constexpr const char* AppStateSyncKey = "app-state-sync-key";
 inline constexpr const char* AppStateSyncVersion = "app-state-sync-version";
-inline constexpr const char* LidMapping = "lid-mapping";        // "string"
-inline constexpr const char* DeviceList = "device-list";        // ["0","12"]
+inline constexpr const char* LidMapping = "lid-mapping";  // "string"
+inline constexpr const char* DeviceList = "device-list";  // ["0","12"]
 inline constexpr const char* TcToken = "tctoken";
-inline constexpr const char* IdentityKey = "identity-key";      // Buffer
+inline constexpr const char* IdentityKey = "identity-key";  // Buffer
 }  // namespace KeyType
 
 using KeyValues = std::map<std::string, std::string>;  // id -> JSON text (missing ids absent)
@@ -91,7 +91,7 @@ class CacheableKeyStore : public SignalKeyStore {
  private:
   std::shared_ptr<SignalKeyStore> inner_;
   utils::TtlCache<std::string, std::optional<std::string>> cache_;  // "type.id" -> value (nullopt = deleted)
-  std::mutex mtx_;  // cacheMutex
+  std::mutex mtx_;                                                  // cacheMutex
 };
 
 // addTransactionCapability: inside transaction(work, key) reads are cached and

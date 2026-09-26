@@ -32,8 +32,8 @@ enum class RetryReason : int {
 };
 
 struct RetryStatistics {
-  uint64_t totalRetries = 0, successfulRetries = 0, failedRetries = 0, mediaRetries = 0,
-           sessionRecreations = 0, phoneRequests = 0;
+  uint64_t totalRetries = 0, successfulRetries = 0, failedRetries = 0, mediaRetries = 0, sessionRecreations = 0,
+           phoneRequests = 0;
 };
 
 // Runs `task` after `delay` (on the socket's worker); returns an id for cancel.

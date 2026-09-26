@@ -69,14 +69,15 @@ struct HttpApp {
     const size_t p0 = head.find(' ') + 1;
     const std::string path = head.substr(p0, head.find(' ', p0) - p0);
     auto respond = [&](const std::string& status, const std::string& extra, const std::string& b) {
-      c.writeAll("HTTP/1.1 " + status + "\r\nContent-Length: " + std::to_string(b.size()) + "\r\n" + extra +
-                 "\r\n" + b);
+      c.writeAll("HTTP/1.1 " + status + "\r\nContent-Length: " + std::to_string(b.size()) + "\r\n" + extra + "\r\n" +
+                 b);
     };
     if (path == "/length") {
       respond("200 OK", "X-Test: yes\r\n", "hello length");
     } else if (path == "/chunked") {
-      c.writeAll("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;ext=1\r\nhello\r\n1\r\n \r\n5\r\nchunk\r\n0\r\n"
-                 "X-Trailer: t\r\n\r\n");
+      c.writeAll(
+          "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;ext=1\r\nhello\r\n1\r\n \r\n5\r\nchunk\r\n0\r\n"
+          "X-Trailer: t\r\n\r\n");
     } else if (path == "/eof") {
       c.writeAll("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nuntil the end");
     } else if (path == "/gzip") {
@@ -313,7 +314,7 @@ TEST(Net, HttpBodiesRedirectsAndCompression) {
   EXPECT_EQ(r.status, 200);
   EXPECT_EQ(r.body, "lower-case");
   EXPECT_EQ(r.headers["Content-Type"], "text/plain");  // names are case-insensitive
-  EXPECT_EQ(r.headers["X-DUP"], "a, b");                // repeated fields join
+  EXPECT_EQ(r.headers["X-DUP"], "a, b");               // repeated fields join
   EXPECT_EQ(get(s.url("/both")).body, "hello");
   r = utils::httpRequest("HEAD", s.url("/length"), "", {});
   EXPECT_EQ(r.status, 200);
@@ -581,8 +582,7 @@ TEST(Net, WebSocketCloseCodesAndCancellation) {
   {  // close() while the upgrade hangs returns at once (no connect timeout wait)
     TcpServer silent([](int fd) {
       uint8_t b[1024];
-      while (::recv(fd, b, sizeof b, 0) > 0) {
-      }
+      while (::recv(fd, b, sizeof b, 0) > 0) {}
     });
     socket::WsOptions o;
     o.connectTimeoutMs = 30'000;
@@ -600,8 +600,7 @@ TEST(Net, WebSocketCloseCodesAndCancellation) {
   {  // the connect timeout applies to the upgrade too
     TcpServer silent([](int fd) {
       uint8_t b[1024];
-      while (::recv(fd, b, sizeof b, 0) > 0) {
-      }
+      while (::recv(fd, b, sizeof b, 0) > 0) {}
     });
     socket::WsOptions o;
     o.connectTimeoutMs = 300;
@@ -662,9 +661,11 @@ struct ScriptedServer {
           unsigned char digest[20];
           mbedtls_sha1(reinterpret_cast<const unsigned char*>(in.data()), in.size(), digest);
           const std::string accept = base64Encode(Bytes(digest, digest + 20));
-          std::string reply = response ? response(accept)
-                                       : "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                                         "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
+          std::string reply = response
+                                  ? response(accept)
+                                  : "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                                    "Sec-WebSocket-Accept: " +
+                                        accept + "\r\n\r\n";
           reply += script;  // frames in the same write as the 101
           if (bytewise) {
             for (char ch : reply) {
@@ -823,13 +824,15 @@ TEST(WebSocketRfc, HandshakeIsValidated) {
       {"extension not offered",
        [](const std::string& a) {
          return "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                "Sec-WebSocket-Accept: " + a + "\r\nSec-WebSocket-Extensions: permessage-deflate\r\n\r\n";
+                "Sec-WebSocket-Accept: " +
+                a + "\r\nSec-WebSocket-Extensions: permessage-deflate\r\n\r\n";
        },
        "unrequested extension"},
       {"subprotocol not offered",
        [](const std::string& a) {
          return "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
-                "Sec-WebSocket-Accept: " + a + "\r\nSec-WebSocket-Protocol: chat\r\n\r\n";
+                "Sec-WebSocket-Accept: " +
+                a + "\r\nSec-WebSocket-Protocol: chat\r\n\r\n";
        },
        "unrequested subprotocol"},
       {"not 101", [](const std::string&) { return std::string("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"); },
@@ -847,7 +850,8 @@ TEST(WebSocketRfc, HandshakeIsValidated) {
   // header names and values are case-insensitive where RFC 6455 says so
   ScriptedServer relaxed(frame(0x8, closePayload(1000)), [](const std::string& a) {
     return "HTTP/1.1 101 Switching Protocols\r\nupgrade: WebSocket\r\nconnection: keep-alive, UPGRADE\r\n"
-           "sec-websocket-accept: " + a + "\r\n\r\n";
+           "sec-websocket-accept: " +
+           a + "\r\n\r\n";
   });
   auto p = runScript(relaxed);
   EXPECT_TRUE(p->opened) << p->reason;

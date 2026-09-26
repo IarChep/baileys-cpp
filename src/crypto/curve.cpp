@@ -114,7 +114,7 @@ Bytes sign(const Bytes& priv, const Bytes& msg) {
   uint8_t h[32];
   reduceHash(h, cat({{sig.data(), 32}, {A, 32}, {msg.data(), msg.size()}}));
   crypto_eddsa_mul_add(sig.data() + 32, h, a.b, r.b);  // s = h*a + r
-  sig[63] |= signBit;  // s < L < 2^253, so bit 255 is free
+  sig[63] |= signBit;                                  // s < L < 2^253, so bit 255 is free
   return sig;
 }
 

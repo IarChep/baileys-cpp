@@ -64,8 +64,8 @@ BinaryNode nodeFromJson(yyjson_val* v) {
 }
 
 // Feeds `enc` to a decryptor in random-sized pieces.
-Bytes decryptChunked(const Bytes& enc, const utils::MediaKeys& keys, uint64_t start, uint64_t end,
-                     std::mt19937& rng, size_t offset = 0) {
+Bytes decryptChunked(const Bytes& enc, const utils::MediaKeys& keys, uint64_t start, uint64_t end, std::mt19937& rng,
+                     size_t offset = 0) {
   Bytes out;
   utils::MediaDecryptor dec(keys, [&](const uint8_t* d, size_t n) { out.insert(out.end(), d, d + n); }, start, end);
   size_t i = offset;
@@ -160,8 +160,9 @@ TEST(Media, RetryRequestAndNotificationMatchBaileys) {
   const BinaryNode* enc = binary::getChild(node, "encrypt");
   ASSERT_TRUE(enc);
   // Baileys' request decrypts with our retry key and carries the stanza id
-  const Bytes plain = crypto::aesGcmDecrypt(*binary::getChildBuffer(*enc, "enc_p"), utils::getMediaRetryKey(mediaKey),
-                                            *binary::getChildBuffer(*enc, "enc_iv"), Bytes{'M', 'E', 'D', 'I', 'A', '1'});
+  const Bytes plain =
+      crypto::aesGcmDecrypt(*binary::getChildBuffer(*enc, "enc_p"), utils::getMediaRetryKey(mediaKey),
+                            *binary::getChildBuffer(*enc, "enc_iv"), Bytes{'M', 'E', 'D', 'I', 'A', '1'});
   proto::ServerErrorReceipt recp;
   ASSERT_TRUE(recp.ParseFromArray(plain.data(), static_cast<int>(plain.size())));
   EXPECT_EQ(recp.stanzaid(), "MEDIA1");
@@ -183,18 +184,20 @@ TEST(Media, RetryRequestAndNotificationMatchBaileys) {
   EXPECT_EQ(utils::getStatusCodeForMediaRetry(proto::MediaRetryNotification_ResultType_NOT_FOUND), 404);
 
   // the notification node round-trips through decodeMediaRetryNode
-  BinaryNode n = binary::node(
-      "notification", {{"id", "MEDIA1"}, {"type", "mediaretry"}},
-      std::vector<BinaryNode>{binary::node("encrypt", {},
-                                           std::vector<BinaryNode>{binary::node("enc_p", {}, b64(str(data, "ciphertext"))),
-                                                                   binary::node("enc_iv", {}, b64(str(data, "iv")))}),
-                              binary::node("rmr", {{"jid", key.remoteJid}, {"from_me", "true"}})});
+  BinaryNode n =
+      binary::node("notification", {{"id", "MEDIA1"}, {"type", "mediaretry"}},
+                   std::vector<BinaryNode>{
+                       binary::node("encrypt", {},
+                                    std::vector<BinaryNode>{binary::node("enc_p", {}, b64(str(data, "ciphertext"))),
+                                                            binary::node("enc_iv", {}, b64(str(data, "iv")))}),
+                       binary::node("rmr", {{"jid", key.remoteJid}, {"from_me", "true"}})});
   const auto u = utils::decodeMediaRetryNode(n);
   EXPECT_EQ(u.key.id, "MEDIA1");
   EXPECT_TRUE(u.key.fromMe);
   ASSERT_TRUE(u.ciphertext && u.iv);
   EXPECT_FALSE(u.error);
-  n.content = std::vector<BinaryNode>{binary::node("rmr", {{"jid", key.remoteJid}}), binary::node("error", {{"code", "2"}})};
+  n.content =
+      std::vector<BinaryNode>{binary::node("rmr", {{"jid", key.remoteJid}}), binary::node("error", {{"code", "2"}})};
   const auto e = utils::decodeMediaRetryNode(n);
   ASSERT_TRUE(e.error);
   EXPECT_EQ(e.errorCode, 404);
@@ -296,10 +299,10 @@ TEST(Media, PrepareMediaMessageUploadsEncryptedData) {
 
 // ---------------------------------------------------------------- thumbnails, audio duration
 
+#include "config.h"
 #include "utils/audio.h"
 #include "utils/image.h"
 #include "utils/video_thumbnail.h"
-#include "config.h"
 
 #include <stb_image.h>
 
@@ -343,7 +346,7 @@ TEST(Image, ThumbnailsAndProfilePictures) {
   EXPECT_EQ(thumb.height, 300);
   ASSERT_GE(thumb.jpeg.size(), 3u);
   EXPECT_EQ(thumb.jpeg[0], 0xff);
-  EXPECT_EQ(thumb.jpeg[1], 0xd8);  // JPEG
+  EXPECT_EQ(thumb.jpeg[1], 0xd8);                                        // JPEG
   const utils::ImageThumb again = utils::extractImageThumb(thumb.jpeg);  // the thumbnail itself
   EXPECT_EQ(again.width, 32);
   EXPECT_EQ(again.height, 24);  // aspect kept
@@ -379,8 +382,8 @@ std::string referenceFrame(const Bytes& clip) {
   const auto in = std::filesystem::temp_directory_path() / "baileys-test-ref.mp4";
   const auto out = std::filesystem::temp_directory_path() / "baileys-test-ref.rgb";
   std::ofstream(in, std::ios::binary).write(reinterpret_cast<const char*>(clip.data()), clip.size());
-  const std::string cmd = "ffmpeg -loglevel error -y -i '" + in.string() + "' -vframes 1 -f rawvideo -pix_fmt rgb24 '" +
-                          out.string() + "'";
+  const std::string cmd =
+      "ffmpeg -loglevel error -y -i '" + in.string() + "' -vframes 1 -f rawvideo -pix_fmt rgb24 '" + out.string() + "'";
   std::string rgb;
   if (std::system(cmd.c_str()) == 0) {
     std::ifstream f(out, std::ios::binary);
@@ -428,7 +431,7 @@ TEST(VideoThumbnail, Ffmpeg) {
   ASSERT_TRUE(thumb.has_value());
   const utils::ImageThumb info = utils::extractImageThumb(*thumb);
   EXPECT_EQ(info.width, 32);
-  EXPECT_EQ(info.height, 24);  // scale=32:-1 keeps the aspect
+  EXPECT_EQ(info.height, 24);                                          // scale=32:-1 keeps the aspect
   EXPECT_FALSE(utils::extractVideoThumb(Bytes{1, 2, 3}).has_value());  // not a video
 
   auto ffmpeg = utils::makeFfmpegVideoThumbnailer();
@@ -493,10 +496,9 @@ TEST(VideoThumbnail, PixelFormatsToJpeg) {
       for (int c = 0; c < 3; ++c) EXPECT_NEAR(px[c], want[c], 24) << "x=" << x << " c=" << c;
     }
   };
-  for (auto [fmt, bpp, name] : {std::tuple{utils::RawFrame::Format::RGB, 3, "RGB"},
-                                std::tuple{utils::RawFrame::Format::RGBA, 4, "RGBA"},
-                                std::tuple{utils::RawFrame::Format::BGRA, 4, "BGRA"},
-                                std::tuple{utils::RawFrame::Format::BGRX, 4, "BGRX"}}) {
+  for (auto [fmt, bpp, name] :
+       {std::tuple{utils::RawFrame::Format::RGB, 3, "RGB"}, std::tuple{utils::RawFrame::Format::RGBA, 4, "RGBA"},
+        std::tuple{utils::RawFrame::Format::BGRA, 4, "BGRA"}, std::tuple{utils::RawFrame::Format::BGRX, 4, "BGRX"}}) {
     const int stride = W * bpp + 16;  // padded rows
     std::vector<uint8_t> px(static_cast<size_t>(stride) * H, 0xEE);
     const bool bgr = fmt == utils::RawFrame::Format::BGRA || fmt == utils::RawFrame::Format::BGRX;
@@ -588,9 +590,8 @@ TEST(VideoThumbnail, CustomChainsAndFiles) {
     seenWidth = width;
     return fakeJpeg;
   });
-  auto failing = utils::makeVideoThumbnailer([](const utils::VideoSource&, int) -> std::optional<Bytes> {
-    throw std::runtime_error("decoder crashed");
-  });
+  auto failing = utils::makeVideoThumbnailer(
+      [](const utils::VideoSource&, int) -> std::optional<Bytes> { throw std::runtime_error("decoder crashed"); });
   auto none = utils::makeVideoThumbnailer([](const utils::VideoSource&, int) { return std::optional<Bytes>(); });
 
   utils::MediaMessageInput in;
@@ -614,7 +615,7 @@ TEST(VideoThumbnail, CustomChainsAndFiles) {
   EXPECT_EQ(seenWidth, 0);
   std::filesystem::remove(file);
 
-  EXPECT_TRUE(auth::Config{}.videoThumbnailer);  // on by default
+  EXPECT_TRUE(auth::Config{}.videoThumbnailer);                // on by default
   EXPECT_FALSE(utils::makeMediaFoundationVideoThumbnailer());  // Windows only
 }
 
@@ -636,8 +637,8 @@ TEST(Audio, DurationFromContainers) {
   EXPECT_NEAR(*utils::getAudioDuration(ogg), 3.0, 1e-9);
 
   // WAV: 2 s at 16000 bytes/s
-  Bytes wav{'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0,
-            1, 0, 1, 0, 0x40, 0x1f, 0, 0, 0x80, 0x3e, 0, 0, 2, 0, 16, 0, 'd', 'a', 't', 'a', 0x00, 0x7d, 0, 0};
+  Bytes wav{'R', 'I', 'F',  'F',  0, 0, 0,    0,    'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16,  0,   0,    0,    1, 0,
+            1,   0,   0x40, 0x1f, 0, 0, 0x80, 0x3e, 0,   0,   2,   0,   16,  0,   'd', 'a', 't', 'a', 0x00, 0x7d, 0, 0};
   wav.resize(wav.size() + 32000);
   EXPECT_NEAR(*utils::getAudioDuration(wav), 2.0, 1e-9);
 
@@ -683,16 +684,24 @@ TEST(LinkPreview, ParsesLikeLinkPreviewJs) {
   const std::vector<Case> cases = {
       {"https://a.example/x/page.html",
        R"(<html><head><title>Plain &amp; simple</title><meta name="description" content="Desc &quot;q&quot;"></head><body><img src="img/1.png"><img src="/abs.png"><img src="img/1.png"></body></html>)",
-       "Plain & simple", "Desc \"q\"", {"https://a.example/x/img/1.png", "https://a.example/abs.png"}},
+       "Plain & simple",
+       "Desc \"q\"",
+       {"https://a.example/x/img/1.png", "https://a.example/abs.png"}},
       {"https://b.example/",
        R"(<html><head><meta property="og:title" content="OG Title"><meta property="og:description" content="OG desc"><meta property="og:image" content="//cdn.example/i.jpg"><meta property="og:image" content="https://cdn.example/2.jpg"><title>ignored</title></head></html>)",
-       "OG Title", "OG desc", {"https://cdn.example/i.jpg", "https://cdn.example/2.jpg"}},
+       "OG Title",
+       "OG desc",
+       {"https://cdn.example/i.jpg", "https://cdn.example/2.jpg"}},
       {"https://c.example/dir/",
        R"(<head><TITLE>Upper</TITLE><META NAME="Description" CONTENT='single &#8212; quoted'><link rel="image_src" href="thumb.jpg"></head><img src="x.png">)",
-       "Upper", "single — quoted", {"https://c.example/dir/thumb.jpg"}},
+       "Upper",
+       "single — quoted",
+       {"https://c.example/dir/thumb.jpg"}},
       {"https://d.example/",
        R"(<head><meta name="og:title" content="Name title"><meta name="og:image" content="/n.jpg"><!-- <meta property="og:image" content="/hidden.jpg"> --><script>var s = "<meta property='og:image' content='/js.jpg'>"</script></head>)",
-       "Name title", std::nullopt, {"https://d.example/n.jpg"}},
+       "Name title",
+       std::nullopt,
+       {"https://d.example/n.jpg"}},
   };
   for (const auto& c : cases) {
     const utils::LinkPreviewInfo info = utils::parseLinkPreviewHtml(c.html, c.url);
@@ -761,15 +770,16 @@ namespace {
 // A 1 s tone whose loudness ramps up 0 -> 1 (48 kHz mono).
 std::vector<float> rampTone() {
   std::vector<float> s(48000);
-  for (size_t i = 0; i < s.size(); ++i) s[i] = float(double(i) / s.size() * std::sin(2 * M_PI * 440 * double(i) / 48000));
+  for (size_t i = 0; i < s.size(); ++i)
+    s[i] = float(double(i) / s.size() * std::sin(2 * M_PI * 440 * double(i) / 48000));
   return s;
 }
 }  // namespace
 
 TEST(Audio, WaveformFromWav) {
   const auto tone = rampTone();
-  Bytes wav{'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0,
-            1, 0, 1, 0, 0x80, 0xbb, 0, 0, 0, 0x77, 1, 0, 2, 0, 16, 0, 'd', 'a', 't', 'a', 0, 0, 0, 0};
+  Bytes wav{'R', 'I', 'F',  'F',  0, 0, 0, 0,    'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16,  0,   0, 0, 1, 0,
+            1,   0,   0x80, 0xbb, 0, 0, 0, 0x77, 1,   0,   2,   0,   16,  0,   'd', 'a', 't', 'a', 0, 0, 0, 0};
   const uint32_t dataSize = uint32_t(tone.size() * 2);
   for (int i = 0; i < 4; ++i) wav[40 + i] = uint8_t(dataSize >> (8 * i));
   for (float v : tone) {
@@ -780,9 +790,9 @@ TEST(Audio, WaveformFromWav) {
   const auto w = utils::getAudioWaveform(wav);
   ASSERT_TRUE(w);
   ASSERT_EQ(w->size(), 64u);
-  EXPECT_EQ(w->back(), 100);       // the loudest block scales to 100
-  EXPECT_LE((*w)[0], 2);           // silence at the start
-  EXPECT_NEAR((*w)[31], 49, 3);    // halfway: about half as loud
+  EXPECT_EQ(w->back(), 100);                                                   // the loudest block scales to 100
+  EXPECT_LE((*w)[0], 2);                                                       // silence at the start
+  EXPECT_NEAR((*w)[31], 49, 3);                                                // halfway: about half as loud
   for (size_t i = 1; i < w->size(); ++i) EXPECT_GE((*w)[i] + 1, (*w)[i - 1]);  // rising
   EXPECT_NEAR(*utils::getAudioDuration(wav), 1.0, 1e-9);
   EXPECT_FALSE(utils::getAudioWaveform(Bytes(64, 1)));
@@ -836,7 +846,7 @@ TEST(Audio, WaveformFromOggOpusVoiceNote) {
   ASSERT_TRUE(w);
   ASSERT_EQ(w->size(), 64u);
   EXPECT_GE(*std::max_element(w->begin() + 48, w->end()), 95);  // loud at the end
-  EXPECT_LE((*w)[1], 10);                                        // quiet at the start
+  EXPECT_LE((*w)[1], 10);                                       // quiet at the start
   EXPECT_LT((*w)[16], (*w)[48]);
 
   // a voice note gets its waveform (and duration) when sent

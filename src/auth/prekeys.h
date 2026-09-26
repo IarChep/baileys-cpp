@@ -19,7 +19,7 @@ struct PreKeyUpdate {
 // `count` unuploaded pre-keys, stores them, and returns them with the creds
 // counters to apply.
 [[nodiscard]] std::map<uint32_t, crypto::KeyPair> getNextPreKeys(AuthState& state, uint32_t count,
-                                                   PreKeyUpdate& update);
+                                                                 PreKeyUpdate& update);
 
 // getNextPreKeysNode: the <iq xmlns="encrypt" type="set"> upload stanza.
 [[nodiscard]] binary::BinaryNode getNextPreKeysNode(AuthState& state, uint32_t count, PreKeyUpdate& update);

@@ -5,7 +5,8 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-// (windows.h first)
+
+// (windows.h first: the Media Foundation headers need it)
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
@@ -84,9 +85,9 @@ class MediaFoundationThumbnailer final : public VideoThumbnailer {
     // converter for this decoder), the decoder's own NV12 or I420.
     RawFrame::Format format = RawFrame::Format::BGRX;
     bool typed = false;
-    for (const auto& [subtype, f] : {std::pair{MFVideoFormat_RGB32, RawFrame::Format::BGRX},
-                                     std::pair{MFVideoFormat_NV12, RawFrame::Format::NV12},
-                                     std::pair{MFVideoFormat_I420, RawFrame::Format::I420}}) {
+    for (const auto& [subtype, f] :
+         {std::pair{MFVideoFormat_RGB32, RawFrame::Format::BGRX}, std::pair{MFVideoFormat_NV12, RawFrame::Format::NV12},
+          std::pair{MFVideoFormat_I420, RawFrame::Format::I420}}) {
       Com<IMFMediaType> want;
       if (FAILED(MFCreateMediaType(want.out()))) return std::nullopt;
       want->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video);

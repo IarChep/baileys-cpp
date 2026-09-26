@@ -9,15 +9,15 @@
 #include "json.h"
 #include "logger.h"
 #include "utils/generics.h"
-#include "utils/link_preview.h"
 #include "utils/http.h"
+#include "utils/link_preview.h"
 #include "utils/tc_token.h"
 
 namespace wa::socket {
 
 using binary::BinaryNode;
-using binary::node;
 using binary::kSWhatsAppNet;
+using binary::node;
 using namespace binary;  // jid helpers
 
 namespace {
@@ -133,7 +133,8 @@ void MessagesSendSocket::sendReceipt(const std::string& jid, const std::string& 
 }
 
 void MessagesSendSocket::sendReceipts(const std::vector<WAMessageKey>& keys, const std::string& type) {
-  for (const auto& r : utils::aggregateMessageKeysNotFromMe(keys)) sendReceipt(r.jid, r.participant, r.messageIds, type);
+  for (const auto& r : utils::aggregateMessageKeysNotFromMe(keys))
+    sendReceipt(r.jid, r.participant, r.messageIds, type);
 }
 
 void MessagesSendSocket::readMessages(const std::vector<WAMessageKey>& keys) {
@@ -387,15 +388,16 @@ std::string MessagesSendSocket::relayMessage(const std::string& jid, const proto
 
           const auto additional = getUSyncDevices(participantsList, opts.useUserDevicesCache, false);
           devices.insert(devices.end(), additional.begin(), additional.end());
-          if (isGroup) attrs["addressing_mode"] = groupData && groupData->addressingMode ? *groupData->addressingMode : "lid";
+          if (isGroup)
+            attrs["addressing_mode"] = groupData && groupData->addressingMode ? *groupData->addressingMode : "lid";
 
           const proto::Message patched = patchMessage(message, {});
           const Bytes bytes = utils::encodeWAMessage(patched);
           reportingMessage = patched;
           const std::string groupAddressingMode =
-              attrs.count("addressing_mode") ? attrs["addressing_mode"]
-                                             : (groupData && groupData->addressingMode ? *groupData->addressingMode
-                                                                                       : "lid");
+              attrs.count("addressing_mode")
+                  ? attrs["addressing_mode"]
+                  : (groupData && groupData->addressingMode ? *groupData->addressingMode : "lid");
           const std::string groupSenderIdentity = groupAddressingMode == "lid" && !meLid.empty() ? meLid : meId;
           const auto genc = signalRepository().encryptGroupMessage(destinationJid, groupSenderIdentity, bytes);
 
@@ -430,14 +432,16 @@ std::string MessagesSendSocket::relayMessage(const std::string& jid, const proto
             const std::string targetServer = isLid ? "lid" : "s.whatsapp.net";
             devices.push_back(DeviceWithJid{{targetUser, 0, targetServer}, jidEncode(targetUser, targetServer, 0)});
             if (targetUser != ownUser) {
-              const std::string ownForAddressing = isLid && !meLid.empty() ? jidDecode(meLid).user : jidDecode(meId).user;
+              const std::string ownForAddressing =
+                  isLid && !meLid.empty() ? jidDecode(meLid).user : jidDecode(meId).user;
               devices.push_back(
                   DeviceWithJid{{ownForAddressing, 0, targetServer}, jidEncode(ownForAddressing, targetServer, 0)});
             }
             if (!isPeerCategory) {
               devices.clear();
-              const std::string senderIdentity = isLid && !meLid.empty() ? jidEncode(jidDecode(meLid).user, "lid")
-                                                                         : jidEncode(jidDecode(meId).user, "s.whatsapp.net");
+              const std::string senderIdentity = isLid && !meLid.empty()
+                                                     ? jidEncode(jidDecode(meLid).user, "lid")
+                                                     : jidEncode(jidDecode(meId).user, "s.whatsapp.net");
               const auto sessionDevices = getUSyncDevices({senderIdentity, jid}, true, false);
               devices.insert(devices.end(), sessionDevices.begin(), sessionDevices.end());
             }
@@ -457,11 +461,11 @@ std::string MessagesSendSocket::relayMessage(const std::string& jid, const proto
           }
           assertSessions(allRecipients);
 
-          ParticipantNodes meNodes = meRecipients.empty() ? ParticipantNodes{}
-                                                          : createParticipantNodes(meRecipients, meMsg, extraAttrs);
-          ParticipantNodes otherNodes =
-              otherRecipients.empty() ? ParticipantNodes{}
-                                      : createParticipantNodes(otherRecipients, message, extraAttrs, &meMsg);
+          ParticipantNodes meNodes =
+              meRecipients.empty() ? ParticipantNodes{} : createParticipantNodes(meRecipients, meMsg, extraAttrs);
+          ParticipantNodes otherNodes = otherRecipients.empty()
+                                            ? ParticipantNodes{}
+                                            : createParticipantNodes(otherRecipients, message, extraAttrs, &meMsg);
           participants.insert(participants.end(), meNodes.nodes.begin(), meNodes.nodes.end());
           participants.insert(participants.end(), otherNodes.nodes.begin(), otherNodes.nodes.end());
           if (!meRecipients.empty() || !otherRecipients.empty()) {
@@ -469,8 +473,8 @@ std::string MessagesSendSocket::relayMessage(const std::string& jid, const proto
             all.insert(all.end(), otherRecipients.begin(), otherRecipients.end());
             extraAttrs["phash"] = utils::generateParticipantHashV2(all);
           }
-          shouldIncludeDeviceIdentity =
-              shouldIncludeDeviceIdentity || meNodes.shouldIncludeDeviceIdentity || otherNodes.shouldIncludeDeviceIdentity;
+          shouldIncludeDeviceIdentity = shouldIncludeDeviceIdentity || meNodes.shouldIncludeDeviceIdentity ||
+                                        otherNodes.shouldIncludeDeviceIdentity;
         }
 
         if (isRetryResend) {
@@ -485,7 +489,8 @@ std::string MessagesSendSocket::relayMessage(const std::string& jid, const proto
             else if (signalRepository().hasSenderKey(destinationJid, meId)) groupSenderIdentity = meId;
             if (!groupSenderIdentity.empty()) {
               try {
-                const Bytes skdm = signalRepository().getSenderKeyDistributionMessage(destinationJid, groupSenderIdentity);
+                const Bytes skdm =
+                    signalRepository().getSenderKeyDistributionMessage(destinationJid, groupSenderIdentity);
                 toSend.mutable_senderkeydistributionmessage()->set_groupid(destinationJid);
                 toSend.mutable_senderkeydistributionmessage()->set_axolotlsenderkeydistributionmessage(toStr(skdm));
               } catch (const std::exception& e) {
@@ -503,8 +508,10 @@ std::string MessagesSendSocket::relayMessage(const std::string& jid, const proto
             encoded = utils::encodeWAMessage(toSend);
           }
           const auto enc = signalRepository().encryptMessage(pjid, encoded);
-          content.push_back(BinaryNode{
-              "enc", {{"v", "2"}, {"type", enc.type}, {"count", std::to_string(opts.participant->second)}}, enc.ciphertext});
+          content.push_back(
+              BinaryNode{"enc",
+                         {{"v", "2"}, {"type", enc.type}, {"count", std::to_string(opts.participant->second)}},
+                         enc.ciphertext});
         }
 
         if (!participants.empty()) {
@@ -516,7 +523,8 @@ std::string MessagesSendSocket::relayMessage(const std::string& jid, const proto
           }
         }
 
-        BinaryNode stanza{"message", {{"id", msgId}, {"to", destinationJid}, {"type", utils::getMessageType(message)}}, {}};
+        BinaryNode stanza{
+            "message", {{"id", msgId}, {"to", destinationJid}, {"type", utils::getMessageType(message)}}, {}};
         for (const auto& [k, v] : attrs) stanza.attrs[k] = v;
 
         // an explicit participant (retry receipt): only that device gets it
@@ -539,7 +547,7 @@ std::string MessagesSendSocket::relayMessage(const std::string& jid, const proto
           proto::ADVSignedDeviceIdentity account;
           const auto c = creds();
           if (c.account && !account.ParseFromArray(c.account->data(), static_cast<int>(c.account->size())))
-      log::warn("creds.account is not a valid ADVSignedDeviceIdentity");
+            log::warn("creds.account is not a valid ADVSignedDeviceIdentity");
           content.push_back(node("device-identity", {}, auth::encodeSignedDeviceIdentity(account, true)));
         }
 
@@ -578,8 +586,7 @@ std::string MessagesSendSocket::relayMessage(const std::string& jid, const proto
         if (!tcToken.empty() && utils::isTcTokenExpired(existing->timestamp)) {
           tcToken.clear();
           std::optional<std::string> cleared;
-          if (existing->senderTimestamp)
-            cleared = utils::encodeTcToken({{}, std::nullopt, existing->senderTimestamp});
+          if (existing->senderTimestamp) cleared = utils::encodeTcToken({{}, std::nullopt, existing->senderTimestamp});
           try {
             keys().setOne(auth::KeyType::TcToken, tcTokenJid, cleared);
           } catch (const std::exception& e) {
@@ -595,7 +602,8 @@ std::string MessagesSendSocket::relayMessage(const std::string& jid, const proto
 
         // issue our token to the contact after the send (fire and forget)
         const bool isProtocolMsg = normalized && normalized->has_protocolmessage();
-        const bool isBotOrPSA = destinationJid == binary::kPsaWid || isJidBot(destinationJid) || isJidMetaAI(destinationJid);
+        const bool isBotOrPSA =
+            destinationJid == binary::kPsaWid || isJidBot(destinationJid) || isJidMetaAI(destinationJid);
         if (is1on1Send && !isProtocolMsg && !isBotOrPSA &&
             utils::shouldSendNewTcToken(existing ? existing->senderTimestamp : std::nullopt)) {
           std::lock_guard<std::mutex> lk(tcMtx_);
@@ -640,7 +648,8 @@ BinaryNode MessagesSendSocket::issuePrivacyTokens(const std::vector<std::string>
                     std::vector<BinaryNode>{node("tokens", {}, std::move(tokens))}));
 }
 
-std::string MessagesSendSocket::sendPeerDataOperationMessage(const proto::Message_PeerDataOperationRequestMessage& pdo) {
+std::string MessagesSendSocket::sendPeerDataOperationMessage(
+    const proto::Message_PeerDataOperationRequestMessage& pdo) {
   const std::optional<auth::Me> me = user();
   if (!me) throw WaError("Not authenticated", 401);
   proto::Message msg;
@@ -712,7 +721,8 @@ WAMessage MessagesSendSocket::sendMessage(const std::string& jid, const utils::A
   relay.statusJidList = options.statusJidList;
   if (content.deleteKey) {
     // deleting someone else's message in a group = admin revoke
-    relay.additionalAttributes["edit"] = isJidGroup(content.deleteKey->remoteJid) && !content.deleteKey->fromMe ? "8" : "7";
+    relay.additionalAttributes["edit"] =
+        isJidGroup(content.deleteKey->remoteJid) && !content.deleteKey->fromMe ? "8" : "7";
   } else if (content.edit) {
     relay.additionalAttributes["edit"] = "1";
   } else if (content.pin) {
@@ -750,8 +760,8 @@ MessagesSendSocket::MediaConnInfo MessagesSendSocket::refreshMediaConn(bool forc
   const auto now = std::chrono::steady_clock::now();
   if (mediaConn_ && !forceGet && now - mediaConn_->fetchDate <= std::chrono::seconds(mediaConn_->ttl))
     return *mediaConn_;
-  const BinaryNode result =
-      query(node("iq", {{"type", "set"}, {"xmlns", "w:m"}, {"to", kSWhatsAppNet}}, std::vector<BinaryNode>{node("media_conn")}));
+  const BinaryNode result = query(node("iq", {{"type", "set"}, {"xmlns", "w:m"}, {"to", kSWhatsAppNet}},
+                                       std::vector<BinaryNode>{node("media_conn")}));
   const BinaryNode* mc = binary::getChild(result, "media_conn");
   if (!mc) throw WaError("media_conn missing in reply", 500);
   MediaConnInfo info;
@@ -839,12 +849,13 @@ WAMessage MessagesSendSocket::updateMediaMessage(const WAMessage& message) {
 
   const utils::MediaRetryUpdate update = utils::decodeMediaRetryNode(reply);
   if (update.error) throw WaError(*update.error, update.errorCode ? update.errorCode : 500);
-  const proto::MediaRetryNotification media = utils::decryptMediaRetryData(*update.ciphertext, *update.iv, mediaKey, id);
+  const proto::MediaRetryNotification media =
+      utils::decryptMediaRetryData(*update.ciphertext, *update.iv, mediaKey, id);
   if (media.result() != proto::MediaRetryNotification_ResultType_SUCCESS) {
     const int status = utils::getStatusCodeForMediaRetry(media.result());
-    throw WaError("Media re-upload failed by device (" +
-                      proto::MediaRetryNotification_ResultType_Name(media.result()) + ")",
-                  status ? status : 404);
+    throw WaError(
+        "Media re-upload failed by device (" + proto::MediaRetryNotification_ResultType_Name(media.result()) + ")",
+        status ? status : 404);
   }
 
   WAMessage updated = message;

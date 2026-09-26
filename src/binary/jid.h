@@ -32,12 +32,12 @@ constexpr const char* kSWhatsAppNet = "@s.whatsapp.net";
 [[nodiscard]] std::string serverFromDomainType(int domainType);
 
 // jid-utils.ts predicates and helpers.
-[[nodiscard]] bool isPnUser(std::string_view jid);         // @s.whatsapp.net
-[[nodiscard]] bool isLidUser(std::string_view jid);        // @lid
-[[nodiscard]] bool isHostedPnUser(std::string_view jid);   // @hosted
-[[nodiscard]] bool isHostedLidUser(std::string_view jid);  // @hosted.lid
-[[nodiscard]] bool isJidGroup(std::string_view jid) noexcept;       // @g.us
-[[nodiscard]] bool isJidBroadcast(std::string_view jid) noexcept;   // @broadcast
+[[nodiscard]] bool isPnUser(std::string_view jid);                 // @s.whatsapp.net
+[[nodiscard]] bool isLidUser(std::string_view jid);                // @lid
+[[nodiscard]] bool isHostedPnUser(std::string_view jid);           // @hosted
+[[nodiscard]] bool isHostedLidUser(std::string_view jid);          // @hosted.lid
+[[nodiscard]] bool isJidGroup(std::string_view jid) noexcept;      // @g.us
+[[nodiscard]] bool isJidBroadcast(std::string_view jid) noexcept;  // @broadcast
 [[nodiscard]] bool isJidStatusBroadcast(std::string_view jid) noexcept;
 [[nodiscard]] bool isJidNewsletter(std::string_view jid) noexcept;  // @newsletter
 [[nodiscard]] bool isJidMetaAI(std::string_view jid) noexcept;      // @bot

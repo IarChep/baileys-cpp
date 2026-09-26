@@ -36,8 +36,8 @@ HistoryData processHistoryMessage(const proto::HistorySync& item) {
         Contact contact;
         contact.id = conv.id();
         const std::string name = !conv.displayname().empty() ? conv.displayname()
-                                 : !conv.name().empty()       ? conv.name()
-                                                              : conv.username();
+                                 : !conv.name().empty()      ? conv.name()
+                                                             : conv.username();
         if (!name.empty()) contact.name = name;
         if (!conv.username().empty()) contact.username = conv.username();
         const std::string lid = !conv.lidjid().empty() ? conv.lidjid() : conv.accountlid();
@@ -87,8 +87,7 @@ HistoryData processHistoryMessage(const proto::HistorySync& item) {
         out.contacts.push_back(c);
       }
       break;
-    default:
-      break;
+    default: break;
   }
   out.pastParticipants.assign(item.pastparticipants().begin(), item.pastparticipants().end());
   if (item.has_synctype()) out.syncType = item.synctype();
@@ -128,7 +127,8 @@ proto::HistorySync decodeHistory(const Bytes& compressed) {
 }
 }  // namespace
 
-proto::HistorySync downloadHistory(const proto::Message_HistorySyncNotification& msg, const MediaDownloadOptions& opts) {
+proto::HistorySync downloadHistory(const proto::Message_HistorySyncNotification& msg,
+                                   const MediaDownloadOptions& opts) {
   DownloadableMessage d;
   d.mediaKey = Bytes(msg.mediakey().begin(), msg.mediakey().end());
   d.directPath = msg.directpath();

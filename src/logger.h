@@ -32,10 +32,20 @@ class ThreadSinkScope {
   const Sink* prev_;
 };
 
-inline void trace(const std::string& m) { if (enabled(Level::Trace)) write(Level::Trace, m); }
-inline void debug(const std::string& m) { if (enabled(Level::Debug)) write(Level::Debug, m); }
-inline void info(const std::string& m) { if (enabled(Level::Info)) write(Level::Info, m); }
-inline void warn(const std::string& m) { if (enabled(Level::Warn)) write(Level::Warn, m); }
-inline void error(const std::string& m) { if (enabled(Level::Error)) write(Level::Error, m); }
+inline void trace(const std::string& m) {
+  if (enabled(Level::Trace)) write(Level::Trace, m);
+}
+inline void debug(const std::string& m) {
+  if (enabled(Level::Debug)) write(Level::Debug, m);
+}
+inline void info(const std::string& m) {
+  if (enabled(Level::Info)) write(Level::Info, m);
+}
+inline void warn(const std::string& m) {
+  if (enabled(Level::Warn)) write(Level::Warn, m);
+}
+inline void error(const std::string& m) {
+  if (enabled(Level::Error)) write(Level::Error, m);
+}
 
 }  // namespace wa::log

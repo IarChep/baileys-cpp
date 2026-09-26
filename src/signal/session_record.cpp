@@ -91,8 +91,7 @@ SessionEntry SessionEntry::deserialize(yyjson_val* data) {
   using json::get;
   using json::require;
   SessionEntry obj;
-  if (yyjson_val* v = get(data, "registrationId"); isNumber(v))
-    obj.registrationId = static_cast<uint32_t>(num(v));
+  if (yyjson_val* v = get(data, "registrationId"); isNumber(v)) obj.registrationId = static_cast<uint32_t>(num(v));
 
   yyjson_val* r = require(data, "currentRatchet");
   yyjson_val* eph = require(r, "ephemeralKeyPair");
@@ -155,8 +154,7 @@ SessionRecord SessionRecord::deserialize(yyjson_val* data) {
   SessionRecord obj;
   json::forEachMember(json::get(data, "_sessions"), [&](std::string_view key, yyjson_val* entry) {
     SessionEntry s = SessionEntry::deserialize(entry);
-    if (legacyRegistrationId && (!s.registrationId || *s.registrationId == 0))
-      s.registrationId = legacyRegistrationId;
+    if (legacyRegistrationId && (!s.registrationId || *s.registrationId == 0)) s.registrationId = legacyRegistrationId;
     obj.sessions_.set(std::string(key), std::move(s));
   });
   return obj;
@@ -205,9 +203,8 @@ std::vector<SessionEntry*> SessionRecord::getSessions() {
   std::vector<SessionEntry*> out;
   for (const std::string& key : sessions_.keys()) out.push_back(sessions_.find(key));
   // Array.prototype.sort is stable: equal `used` keeps insertion order.
-  std::stable_sort(out.begin(), out.end(), [](const SessionEntry* a, const SessionEntry* b) {
-    return a->indexInfo.used > b->indexInfo.used;
-  });
+  std::stable_sort(out.begin(), out.end(),
+                   [](const SessionEntry* a, const SessionEntry* b) { return a->indexInfo.used > b->indexInfo.used; });
   return out;
 }
 

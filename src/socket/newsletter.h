@@ -34,7 +34,8 @@ class NewsletterSocket : public GroupsSocket {
   void newsletterReactMessage(const std::string& jid, const std::string& serverId,
                               const std::optional<std::string>& reaction = std::nullopt);
   // The raw <iq> result (<message_updates><messages><message ...>).
-  binary::BinaryNode newsletterFetchMessages(const std::string& jid, int count, std::optional<int64_t> since = std::nullopt,
+  binary::BinaryNode newsletterFetchMessages(const std::string& jid, int count,
+                                             std::optional<int64_t> since = std::nullopt,
                                              std::optional<int64_t> after = std::nullopt);
   // Live updates (reactions/views) for a while; returns the duration.
   std::optional<std::string> subscribeNewsletterUpdates(const std::string& jid);

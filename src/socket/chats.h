@@ -36,13 +36,13 @@ class ChatsSocket : public WASocket {
   // ---- privacy ----
   // category -> value, e.g. readreceipts -> all
   std::map<std::string, std::string> fetchPrivacySettings(bool force = false);
-  void updateMessagesPrivacy(const std::string& value);       // all | contacts
-  void updateCallPrivacy(const std::string& value);           // all | known
-  void updateLastSeenPrivacy(const std::string& value);       // all | contacts | contact_blacklist | none
-  void updateOnlinePrivacy(const std::string& value);         // all | match_last_seen
+  void updateMessagesPrivacy(const std::string& value);  // all | contacts
+  void updateCallPrivacy(const std::string& value);      // all | known
+  void updateLastSeenPrivacy(const std::string& value);  // all | contacts | contact_blacklist | none
+  void updateOnlinePrivacy(const std::string& value);    // all | match_last_seen
   void updateProfilePicturePrivacy(const std::string& value);
   void updateStatusPrivacy(const std::string& value);
-  void updateReadReceiptsPrivacy(const std::string& value);   // all | none
+  void updateReadReceiptsPrivacy(const std::string& value);  // all | none
   void updateGroupsAddPrivacy(const std::string& value);
   void updateDefaultDisappearingMode(uint32_t duration);
   void updateDisableLinkPreviewsPrivacy(bool disabled);
@@ -91,8 +91,8 @@ class ChatsSocket : public WASocket {
 
   // AB props from fetchProps; Baileys' defaults until fetched.
   struct ServerProps {
-    bool privacyTokenOn1to1 = true;         // 10518: attach tctoken to 1:1 messages
-    bool profilePicPrivacyToken = true;     // 9666
+    bool privacyTokenOn1to1 = true;          // 10518: attach tctoken to 1:1 messages
+    bool profilePicPrivacyToken = true;      // 9666
     bool lidTrustedTokenIssueToLid = false;  // 14303: issue tctokens to the LID
   };
   ServerProps serverProps() const {
