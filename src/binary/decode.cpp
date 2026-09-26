@@ -73,7 +73,7 @@ class Decoder {
     uint32_t val = 0;
     for (int i = 0; i < n; i++) {
       int shift = n - 1 - i;
-      val |= (uint32_t)next() << (shift * 8);
+      val |= static_cast<uint32_t>(next()) << (shift * 8);
     }
     return val;
   }
@@ -124,10 +124,10 @@ class Decoder {
   }
 
   std::string getTokenDouble(int index1, int index2) {
-    if (index1 < 0 || index1 >= (int)kDoubleByteTokens.size())
+    if (index1 < 0 || index1 >= static_cast<int>(kDoubleByteTokens.size()))
       throw std::runtime_error("Invalid double token dict (" + std::to_string(index1) + ")");
     const auto& dict = kDoubleByteTokens[index1];
-    if (index2 < 0 || index2 >= (int)dict.size())
+    if (index2 < 0 || index2 >= static_cast<int>(dict.size()))
       throw std::runtime_error("Invalid double token (" + std::to_string(index2) + ")");
     return dict[index2];
   }
@@ -168,7 +168,7 @@ class Decoder {
   }
 
   std::string readString(int tag) {
-    if (tag >= 1 && tag < (int)kSingleByteTokens.size()) return kSingleByteTokens[tag];
+    if (tag >= 1 && tag < static_cast<int>(kSingleByteTokens.size())) return kSingleByteTokens[tag];
 
     switch (tag) {
       case Tags::Dictionary0:

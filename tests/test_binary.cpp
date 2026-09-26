@@ -94,7 +94,7 @@ TEST(Binary, CompressedFrameInflates) {
 
 TEST(Binary, CorruptCompressedFrameThrows) {
   Bytes compressed{0x02, 0x00};
-  EXPECT_THROW(decodeBinaryNode(compressed), std::runtime_error);
+  EXPECT_THROW((void)decodeBinaryNode(compressed), std::runtime_error);
 }
 
 // Device JIDs go over the wire as AD_JID with a domain byte; LID/hosted
@@ -107,8 +107,9 @@ TEST(Binary, AdJidDomainsRoundTrip) {
     EXPECT_NE(std::find(enc.begin(), enc.end(), Tags::AdJid), enc.end()) << jid;
     std::string back = decodeBinaryNode(enc).attrs.at("jid");
     // jidEncode drops a zero device, as in TS.
-    if (std::string(jid) == "1234:0@s.whatsapp.net") EXPECT_EQ(back, "1234@s.whatsapp.net");
-    else EXPECT_EQ(back, jid);
+    if (std::string(jid) == "1234:0@s.whatsapp.net") {
+      EXPECT_EQ(back, "1234@s.whatsapp.net");
+    } else EXPECT_EQ(back, jid);
   }
 }
 

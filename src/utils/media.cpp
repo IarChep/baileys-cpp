@@ -22,7 +22,6 @@ constexpr size_t kMacLength = 10;
 
 uint64_t toSmallestChunkSize(uint64_t n) { return n / kAesChunkSize * kAesChunkSize; }
 Bytes toBytes(const std::string& s) { return Bytes(s.begin(), s.end()); }
-std::string toStr(const Bytes& b) { return std::string(b.begin(), b.end()); }
 
 const std::map<std::string, std::string>& hkdfMapping() {
   static const std::map<std::string, std::string> m = {

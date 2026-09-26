@@ -21,3 +21,9 @@ foreach(example
   add_executable(${example} ${example}.cpp)
   target_link_libraries(${example} PRIVATE example_common)
 endforeach()
+
+# Warnings on every target of this directory
+get_property(_baileys_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(_t IN LISTS _baileys_targets)
+  baileys_set_warnings(${_t})
+endforeach()

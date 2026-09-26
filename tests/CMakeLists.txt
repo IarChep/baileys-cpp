@@ -95,3 +95,9 @@ add_executable(test_net test_net.cpp)
 target_link_libraries(test_net PRIVATE baileys-cpp ixwebsocket mbedtls mbedx509 mbedcrypto ZLIB::ZLIB GTest::gtest_main)
 add_test(NAME net COMMAND test_net)
 set_tests_properties(net PROPERTIES TIMEOUT 120)
+
+# Warnings on every target of this directory
+get_property(_baileys_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(_t IN LISTS _baileys_targets)
+  baileys_set_warnings(${_t})
+endforeach()

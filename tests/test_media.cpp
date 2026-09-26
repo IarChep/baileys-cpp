@@ -89,8 +89,8 @@ TEST(Media, KeysMatchBaileys) {
     EXPECT_EQ(base64Encode(keys.cipherKey), str(c, "cipherKey"));
     EXPECT_EQ(base64Encode(keys.macKey), str(c, "macKey"));
   });
-  EXPECT_THROW(utils::getMediaKeys(Bytes(32, 1), "nonsense"), WaError);
-  EXPECT_THROW(utils::getMediaKeys({}, "image"), WaError);
+  EXPECT_THROW((void)utils::getMediaKeys(Bytes(32, 1), "nonsense"), WaError);
+  EXPECT_THROW((void)utils::getMediaKeys({}, "image"), WaError);
 }
 
 TEST(Media, EncryptionIsByteIdenticalAndDecrypts) {
@@ -231,7 +231,7 @@ TEST(Media, MediaContentOfMessages) {
   proto::Message text;
   text.set_conversation("hi");
   EXPECT_FALSE(utils::getMediaContent(text));
-  EXPECT_THROW(utils::assertMediaContent(text), WaError);
+  EXPECT_THROW((void)utils::assertMediaContent(text), WaError);
 }
 
 TEST(Media, PrepareMediaMessageUploadsEncryptedData) {
@@ -355,7 +355,7 @@ TEST(Image, ThumbnailsAndProfilePictures) {
   const utils::ImageThumb picInfo = utils::extractImageThumb(pic);
   EXPECT_EQ(picInfo.width, 640);
   EXPECT_EQ(picInfo.height, 640);
-  EXPECT_THROW(utils::extractImageThumb(Bytes{1, 2, 3}), WaError);
+  EXPECT_THROW((void)utils::extractImageThumb(Bytes{1, 2, 3}), WaError);
 }
 
 // Baileys runs ffmpeg for video thumbnails; so does the port. Skipped when
@@ -556,7 +556,7 @@ TEST(VideoThumbnail, PixelFormatsToJpeg) {
     check(f, nv12 ? "NV12" : "I420");
   }
   utils::RawFrame empty;
-  EXPECT_THROW(utils::jpegThumbnailFromPixels(empty, 32), WaError);
+  EXPECT_THROW((void)utils::jpegThumbnailFromPixels(empty, 32), WaError);
 }
 
 TEST(VideoThumbnail, CustomChainsAndFiles) {

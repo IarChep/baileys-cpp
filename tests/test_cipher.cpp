@@ -30,7 +30,7 @@ TEST(Cipher, AesGcmTamperFails) {
   Bytes key(32, 0x42), iv(12, 0x24), aad{};
   Bytes ct = aesGcmEncrypt({'x'}, key, iv, aad);
   ct[0] ^= 0xff;
-  EXPECT_THROW(aesGcmDecrypt(ct, key, iv, aad), std::exception);
+  EXPECT_THROW((void)aesGcmDecrypt(ct, key, iv, aad), std::exception);
 }
 
 TEST(Cipher, Sha512Abc) {
@@ -58,7 +58,7 @@ TEST(Cipher, AesCbcNistSp80038aWithPkcs7) {
   EXPECT_EQ(toHex(Bytes(ct.begin(), ct.begin() + 16)), "f58c4c04d6e5f1ba779eabfb5f7bfbd6");
   EXPECT_EQ(aesCbcDecrypt(ct, key, iv), pt);
   ct[31] ^= 1;  // corrupts the padding block
-  EXPECT_THROW(aesCbcDecrypt(ct, key, iv), std::exception);
+  EXPECT_THROW((void)aesCbcDecrypt(ct, key, iv), std::exception);
 }
 
 TEST(Cipher, AesGcmNistVector) {

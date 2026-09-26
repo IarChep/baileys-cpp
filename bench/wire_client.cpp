@@ -40,11 +40,12 @@ int main(int argc, char** argv) {
     utils::HttpOptions dl;  // downloadContentFromMessage
     dl.headers["Origin"] = utils::kDefaultOrigin;
     dl.headers["Range"] = "bytes=0-";
-    utils::httpRequest("GET", "http://" + base + "/v/t62.7118-24/abc?ccb=1", "", dl);
+    (void)utils::httpRequest("GET", "http://" + base + "/v/t62.7118-24/abc?ccb=1", "", dl);
     utils::HttpOptions up;  // waUploadToServer
     up.headers["Content-Type"] = "application/octet-stream";
     up.headers["Origin"] = utils::kDefaultOrigin;
-    utils::httpRequest("POST", "http://" + base + "/mms/image/TOKEN?auth=A&token=TOKEN", std::string(1000, '\1'), up);
+    (void)utils::httpRequest("POST", "http://" + base + "/mms/image/TOKEN?auth=A&token=TOKEN", std::string(1000, '\1'),
+                             up);
   } else {
     ix::WebSocket ws;  // configured like the former IX-based WsClient
     ws.setUrl("ws://" + base + "/ws/chat");

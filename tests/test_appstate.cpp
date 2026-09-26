@@ -191,7 +191,7 @@ TEST(AppState, DecodesBaileysPatchesToTheSameState) {
   // no key -> MissingAppStateKeyError (the collection waits for the key)
   yyjson_val* any = json::get(json::get(V("collections"), "regular"), "patches");
   std::vector<proto::SyncdPatch> one{parse<proto::SyncdPatch>(str(yyjson_arr_get(any, 0), "bytes"))};
-  EXPECT_THROW(utils::decodePatches(
+  EXPECT_THROW((void)utils::decodePatches(
                    "regular", one, {}, [](const std::string&) { return std::nullopt; }, {}, std::nullopt, true),
                utils::MissingAppStateKeyError);
 }
@@ -222,8 +222,9 @@ TEST(AppState, EncodeThenDecodeRoundTrips) {
   EXPECT_EQ(back.hash, state.hash);
   EXPECT_EQ(back.version, state.version);
   EXPECT_EQ(back.indexValueMap, state.indexValueMap);
-  EXPECT_THROW(utils::encodeSyncdPatch(utils::chatModificationToAppPatch(pin, "x@s.whatsapp.net"), "", state, getKey),
-               utils::MissingAppStateKeyError);
+  EXPECT_THROW(
+      (void)utils::encodeSyncdPatch(utils::chatModificationToAppPatch(pin, "x@s.whatsapp.net"), "", state, getKey),
+      utils::MissingAppStateKeyError);
 }
 
 TEST(AppState, SnapshotMatchesBaileys) {
@@ -311,11 +312,11 @@ TEST(AppState, SyncActionsEmitTheSameEvents) {
     ctx.meName = "Old Name";
     ctx.isInitialSync = initial;
     ctx.updateCreds = [&](const std::function<void(auth::AuthCreds&)>& f) {
-      auth::AuthCreds c;
-      c.me = auth::Me{"15550001111:7@s.whatsapp.net", {}, "Old Name", {}, {}};
-      f(c);
+      auth::AuthCreds creds;
+      creds.me = auth::Me{"15550001111:7@s.whatsapp.net", {}, "Old Name", {}, {}};
+      f(creds);
       names.push_back("creds.update");
-      newName = c.me->name;
+      newName = creds.me->name;
     };
     utils::processSyncAction(mutations[key], ctx);
 
@@ -333,14 +334,19 @@ TEST(AppState, SyncActionsEmitTheSameEvents) {
         const Chat& chat = chats[ci++];
         yyjson_val* e = yyjson_arr_get(d, 0);
         EXPECT_EQ(chat.id(), str(e, "id"));
-        if (yyjson_val* v = json::get(e, "muteEndTime"))
+        if (yyjson_val* v = json::get(e, "muteEndTime")) {
           EXPECT_EQ(chat.muteendtime(), yyjson_is_null(v) ? 0u : static_cast<uint64_t>(json::getInt(v)));
-        if (yyjson_val* v = json::get(e, "archived")) EXPECT_EQ(chat.archived(), json::getBool(v));
-        if (yyjson_val* v = json::get(e, "pinned"))
+        }
+        if (yyjson_val* v = json::get(e, "archived")) {
+          EXPECT_EQ(chat.archived(), json::getBool(v));
+        }
+        if (yyjson_val* v = json::get(e, "pinned")) {
           EXPECT_EQ(chat.pinned(), yyjson_is_null(v) ? 0u : static_cast<uint32_t>(json::getInt(v)));
+        }
         if (yyjson_val* v = json::get(e, "unreadCount")) {
-          if (yyjson_is_null(v)) EXPECT_FALSE(chat.has_unreadcount());
-          else EXPECT_EQ(static_cast<int32_t>(chat.unreadcount()), json::getInt(v));  // -1 = marked unread
+          if (yyjson_is_null(v)) {
+            EXPECT_FALSE(chat.has_unreadcount());
+          } else EXPECT_EQ(static_cast<int32_t>(chat.unreadcount()), json::getInt(v));  // -1 = marked unread
         }
       } else if (names[i] == "messages.delete") {
         yyjson_val* k = yyjson_arr_get(json::get(d, "keys"), 0);
@@ -399,9 +405,10 @@ TEST(History, ProcessHistoryMessageMatchesBaileys) {
     const Chat& chat = got.chats.at(i++);
     yyjson_val* msgs = json::get(c, "messages");
     ASSERT_EQ(chat.messages_size(), msgs ? static_cast<int>(yyjson_arr_size(msgs)) : 0);
-    if (chat.messages_size())
+    if (chat.messages_size()) {
       EXPECT_EQ(chat.messages(0).message().key().id(),
                 str(json::get(json::get(yyjson_arr_get(msgs, 0), "message"), "key"), "id"));
+    }
   });
 
   std::vector<std::string> contacts, expectedContacts;

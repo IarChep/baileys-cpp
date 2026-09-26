@@ -1,0 +1,4 @@
+# Formatting-only commits (git blame --ignore-revs-file, or
+# git config blame.ignoreRevsFile .git-blame-ignore-revs)
+# style: adopt clang-format (Google, 120 columns) and format the code
+b4053232a047a9568299ef7ed219698cb6ba4ab9

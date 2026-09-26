@@ -15,6 +15,8 @@ option(BAILEYS_BUILD_EXAMPLES "Build the example programs (examples/)" ${_bailey
 option(BAILEYS_WITH_OPUS "Decode Ogg/Opus voice notes for their waveform (third_party/opus)" ON)
 option(BAILEYS_WITH_GSTREAMER "Video thumbnails through GStreamer (utils::makeGStreamerVideoThumbnailer)" OFF)
 option(BAILEYS_SHARED "Build libbaileys-cpp as a shared library" OFF)
+option(BAILEYS_WARNINGS "Compiler warnings for the library, tests and examples" ${_baileys_top})
+option(BAILEYS_WERROR "Treat those warnings as errors (CI)" OFF)
 option(BAILEYS_BUILD_BENCH "Build the networking benchmarks against IXWebSocket (bench/)" OFF)
 option(BAILEYS_INSTALL "Generate install rules for the library and its headers" ${_baileys_top})
 if(BAILEYS_SHARED)
@@ -30,6 +32,26 @@ find_package(absl QUIET)
 
 # mbedtls, yyjson, monocypher, stb, opus, qrcodegen (examples), IXWebSocket +
 # googletest (tests): submodules
+# Warnings for our own targets (not third_party): baileys_set_warnings(target)
+function(baileys_set_warnings target)
+  if(NOT BAILEYS_WARNINGS)
+    return()
+  endif()
+  if(MSVC)
+    target_compile_options(${target} PRIVATE /W4 /permissive-)
+    if(BAILEYS_WERROR)
+      target_compile_options(${target} PRIVATE /WX)
+    endif()
+  else()
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor
+      -Wold-style-cast -Woverloaded-virtual -Wimplicit-fallthrough
+      -Wno-missing-field-initializers)  # designated initializers leave the rest defaulted on purpose
+    if(BAILEYS_WERROR)
+      target_compile_options(${target} PRIVATE -Werror)
+    endif()
+  endif()
+endfunction()
+
 # mbedTLS configuration additions (threading): must be the same in every
 # translation unit that sees mbedTLS structs, so it is set for all targets.
 add_compile_definitions(MBEDTLS_USER_CONFIG_FILE="${CMAKE_CURRENT_SOURCE_DIR}/third_party/mbedtls_user_config.h")
@@ -88,6 +110,7 @@ else()
   add_library(baileys-cpp STATIC ${BAILEYS_SOURCES} $<TARGET_OBJECTS:wa_proto>)
 endif()
 add_library(baileys::baileys-cpp ALIAS baileys-cpp)
+baileys_set_warnings(baileys-cpp)
 set_target_properties(baileys-cpp PROPERTIES OUTPUT_NAME baileys-cpp)
 target_include_directories(baileys-cpp PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>

@@ -89,3 +89,15 @@ if(BAILEYS_BUILD_TESTS)
   set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
   add_subdirectory(googletest EXCLUDE_FROM_ALL)
 endif()
+
+# Our targets build with strict warnings (BAILEYS_WARNINGS); third-party
+# headers are system headers to them, so their macros and inline code do
+# not trigger those warnings.
+foreach(_dep mbedtls mbedx509 mbedcrypto yyjson monocypher qrcodegen opus ixwebsocket)
+  if(TARGET ${_dep})
+    get_target_property(_dirs ${_dep} INTERFACE_INCLUDE_DIRECTORIES)
+    if(_dirs)
+      set_target_properties(${_dep} PROPERTIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${_dirs}")
+    endif()
+  endif()
+endforeach()

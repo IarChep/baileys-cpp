@@ -9,8 +9,8 @@
 namespace wa {
 
 struct WaError : std::runtime_error {
-  WaError(const std::string& message, int statusCode = 500, std::string data = {})
-      : std::runtime_error(message), statusCode(statusCode), data(std::move(data)) {}
+  WaError(const std::string& message, int code = 500, std::string extra = {})
+      : std::runtime_error(message), statusCode(code), data(std::move(extra)) {}
   int statusCode;
   std::string data;  // optional context (e.g. the error node as text)
 };

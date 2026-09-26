@@ -20,11 +20,11 @@ struct TokenRef {
 const std::map<std::string, TokenRef>& tokenMap() {
   static const std::map<std::string, TokenRef> m = [] {
     std::map<std::string, TokenRef> out;
-    for (int i = 0; i < (int)kSingleByteTokens.size(); i++) {
+    for (int i = 0; i < static_cast<int>(kSingleByteTokens.size()); i++) {
       out[kSingleByteTokens[i]] = TokenRef{-1, i};
     }
-    for (int d = 0; d < (int)kDoubleByteTokens.size(); d++) {
-      for (int j = 0; j < (int)kDoubleByteTokens[d].size(); j++) {
+    for (int d = 0; d < static_cast<int>(kDoubleByteTokens.size()); d++) {
+      for (int j = 0; j < static_cast<int>(kDoubleByteTokens[d].size()); j++) {
         out[kDoubleByteTokens[d][j]] = TokenRef{d, j};
       }
     }
@@ -66,18 +66,18 @@ class Encoder {
  private:
   Bytes& buf_;
 
-  void pushByte(int v) { buf_.push_back((uint8_t)(v & 0xff)); }
+  void pushByte(int v) { buf_.push_back(static_cast<uint8_t>(v & 0xff)); }
   void pushBytes(const Bytes& bytes) {
     for (uint8_t b : bytes) buf_.push_back(b);
   }
   void pushStrBytes(const std::string& s) {
-    for (char c : s) buf_.push_back((uint8_t)c);
+    for (char c : s) buf_.push_back(static_cast<uint8_t>(c));
   }
 
   void pushInt(uint64_t value, int n) {  // big-endian
     for (int i = 0; i < n; i++) {
       int shift = n - 1 - i;
-      pushByte((int)((value >> (shift * 8)) & 0xff));
+      pushByte(static_cast<int>((value >> (shift * 8)) & 0xff));
     }
   }
   void pushInt16(int value) {
@@ -96,10 +96,10 @@ class Encoder {
       pushInt(length, 4);
     } else if (length >= 256) {
       pushByte(Tags::Binary20);
-      pushInt20((int)length);
+      pushInt20(static_cast<int>(length));
     } else {
       pushByte(Tags::Binary8);
-      pushByte((int)length);
+      pushByte(static_cast<int>(length));
     }
   }
 
@@ -113,10 +113,10 @@ class Encoder {
       pushByte(Tags::ListEmpty);
     } else if (listSize < 256) {
       pushByte(Tags::List8);
-      pushByte((int)listSize);
+      pushByte(static_cast<int>(listSize));
     } else {
       pushByte(Tags::List16);
-      pushInt16((int)listSize);
+      pushInt16(static_cast<int>(listSize));
     }
   }
 
@@ -139,10 +139,10 @@ class Encoder {
   }
 
   void writePackedBytes(const std::string& str, bool nibble) {
-    if ((int)str.size() > Tags::PackedMax) throw std::runtime_error("Too many bytes to pack");
+    if (static_cast<int>(str.size()) > Tags::PackedMax) throw std::runtime_error("Too many bytes to pack");
     pushByte(nibble ? Tags::Nibble8 : Tags::Hex8);
 
-    int roundedLength = (int)std::ceil(str.size() / 2.0);
+    int roundedLength = static_cast<int>(std::ceil(static_cast<double>(str.size()) / 2.0));
     if (str.size() % 2 != 0) roundedLength |= 128;
     pushByte(roundedLength);
 
@@ -155,14 +155,14 @@ class Encoder {
   }
 
   static bool isNibble(const std::string& s) {
-    if (s.empty() || (int)s.size() > Tags::PackedMax) return false;
+    if (s.empty() || static_cast<int>(s.size()) > Tags::PackedMax) return false;
     for (char c : s) {
       if (!(c >= '0' && c <= '9') && c != '-' && c != '.') return false;
     }
     return true;
   }
   static bool isHex(const std::string& s) {
-    if (s.empty() || (int)s.size() > Tags::PackedMax) return false;
+    if (s.empty() || static_cast<int>(s.size()) > Tags::PackedMax) return false;
     for (char c : s) {
       if (!(c >= '0' && c <= '9') && !(c >= 'A' && c <= 'F')) return false;
     }

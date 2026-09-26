@@ -287,10 +287,10 @@ TEST(Net, ParsesUrls) {
   EXPECT_EQ(net::hostHeader(u), "h:8080");
   EXPECT_EQ(net::parseUrl("socks4://proxy").port, 1080);
 
-  EXPECT_THROW(net::parseUrl("no-scheme"), net::NetError);
-  EXPECT_THROW(net::parseUrl("http://:80/"), net::NetError);
-  EXPECT_THROW(net::parseUrl("http://h:99999/"), net::NetError);
-  EXPECT_THROW(net::parseUrl("ftp://h/"), net::NetError);  // no default port
+  EXPECT_THROW((void)net::parseUrl("no-scheme"), net::NetError);
+  EXPECT_THROW((void)net::parseUrl("http://:80/"), net::NetError);
+  EXPECT_THROW((void)net::parseUrl("http://h:99999/"), net::NetError);
+  EXPECT_THROW((void)net::parseUrl("ftp://h/"), net::NetError);  // no default port
 }
 
 // ================================================================= HTTP

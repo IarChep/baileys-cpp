@@ -1,6 +1,6 @@
 #pragma once
 // Self-signed test certificates (P-256, valid until 2126), made with:
-//   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -days 36500 -nodes \
+//   openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -days 36500 -nodes
 //     -subj /CN=localhost -addext "subjectAltName=DNS:localhost,IP:127.0.0.1"
 // kOtherCert: the same with -subj /CN=other and no SAN (a certificate for
 // another name / an unrelated CA).
