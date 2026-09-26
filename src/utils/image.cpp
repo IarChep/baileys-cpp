@@ -5,25 +5,12 @@
 #include <stb_image_write.h>
 
 #include <algorithm>
-#include <cerrno>
-#include <cstdio>
-#include <filesystem>
-#include <fstream>
-#include <iterator>
 #include <cmath>
 #include <memory>
+#include <vector>
 
-#include "crypto/cipher.h"
-#include "logger.h"
+#include "utils/video_thumbnail.h"
 #include "wa_error.h"
-
-#ifndef _WIN32
-#include <fcntl.h>
-#include <spawn.h>
-#include <sys/wait.h>
-#include <unistd.h>
-extern char** environ;
-#endif
 
 namespace wa::utils {
 
@@ -82,68 +69,49 @@ Bytes generateProfilePicture(const Bytes& image, int width, int height) {
   return resizeToJpeg(origin, cw, ch, d.w * 3, width, height);
 }
 
-std::optional<Bytes> extractVideoThumb(const Bytes& video, int width, const std::string& ffmpegPath) {
-#ifdef _WIN32
-  (void)video, (void)width, (void)ffmpegPath;
-  return std::nullopt;
-#else
-  namespace fs = std::filesystem;
-  std::error_code ec;
-  const fs::path dir = fs::temp_directory_path(ec);
-  if (ec) return std::nullopt;
-  const std::string tag = toHex(crypto::randomBytes(8));
-  const fs::path in = dir / ("baileys-vid-" + tag);
-  const fs::path out = dir / ("baileys-thumb-" + tag + ".jpg");
-  struct Cleanup {
-    fs::path a, b;
-    ~Cleanup() {
-      std::error_code e;
-      fs::remove(a, e);
-      fs::remove(b, e);
+Bytes jpegThumbnailFromPixels(const RawFrame& frame, int width) {
+  if (!frame.pixels || frame.width <= 0 || frame.height <= 0) throw WaError("empty video frame", 400);
+  const int w = frame.width, h = frame.height;
+  std::vector<unsigned char> rgb(static_cast<size_t>(w) * h * 3);  // packed RGB, top row first
+  if (frame.format == RawFrame::Format::NV12 || frame.format == RawFrame::Format::I420) {
+    const bool nv12 = frame.format == RawFrame::Format::NV12;
+    const long ys = frame.stride ? frame.stride : w;
+    const long cs = frame.uvStride ? frame.uvStride : (nv12 ? ys : (ys + 1) / 2);
+    const uint8_t* up = frame.u ? frame.u : frame.pixels + ys * h;
+    const uint8_t* vp = frame.v ? frame.v : up + cs * ((h + 1) / 2);
+    auto clamp = [](int x) { return static_cast<unsigned char>(x < 0 ? 0 : x > 255 ? 255 : x); };
+    for (int y = 0; y < h; ++y) {
+      const uint8_t* yrow = frame.pixels + ys * y;
+      const uint8_t* urow = up + cs * (y / 2);
+      const uint8_t* vrow = vp + cs * (y / 2);
+      unsigned char* out = rgb.data() + static_cast<size_t>(y) * w * 3;
+      for (int x = 0; x < w; ++x) {
+        const int c = 298 * (yrow[x] - 16);
+        const int d = (nv12 ? urow[(x / 2) * 2] : urow[x / 2]) - 128;
+        const int e = (nv12 ? urow[(x / 2) * 2 + 1] : vrow[x / 2]) - 128;
+        out[x * 3] = clamp((c + 409 * e + 128) >> 8);
+        out[x * 3 + 1] = clamp((c - 100 * d - 208 * e + 128) >> 8);
+        out[x * 3 + 2] = clamp((c + 516 * d + 128) >> 8);
+      }
     }
-  } cleanup{in, out};
-  {
-    std::ofstream f(in, std::ios::binary);
-    f.write(reinterpret_cast<const char*>(video.data()), static_cast<std::streamsize>(video.size()));
-    if (!f) return std::nullopt;
+  } else {
+    const int bpp = frame.format == RawFrame::Format::RGB ? 3 : 4;
+    const bool bgr = frame.format == RawFrame::Format::BGRA || frame.format == RawFrame::Format::BGRX;
+    const long stride = frame.stride ? frame.stride : static_cast<long>(w) * bpp;
+    for (int y = 0; y < h; ++y) {
+      const uint8_t* row = frame.pixels + stride * y;  // a negative stride walks up
+      unsigned char* out = rgb.data() + static_cast<size_t>(y) * w * 3;
+      for (int x = 0; x < w; ++x) {
+        const uint8_t* px = row + static_cast<size_t>(x) * bpp;
+        out[x * 3] = px[bgr ? 2 : 0];
+        out[x * 3 + 1] = px[1];
+        out[x * 3 + 2] = px[bgr ? 0 : 2];
+      }
+    }
   }
-  // ffmpeg -ss 00:00:00 -i IN -y -vf scale=W:-1 -vframes 1 -f image2 OUT
-  // (argv, not a shell: paths never get interpreted)
-  const std::string exe = ffmpegPath.empty() ? "ffmpeg" : ffmpegPath;
-  const std::string scale = "scale=" + std::to_string(width) + ":-1";
-  const std::string inS = in.string(), outS = out.string();
-  std::vector<std::string> args = {exe,  "-ss",  "00:00:00", "-i",     inS,  "-y",   "-vf",
-                                   scale, "-vframes", "1",   "-f", "image2", outS};
-  std::vector<char*> argv;
-  for (auto& a : args) argv.push_back(a.data());
-  argv.push_back(nullptr);
-
-  posix_spawn_file_actions_t actions;
-  posix_spawn_file_actions_init(&actions);
-  // ffmpeg's banner/progress would land on our stdout/stderr
-  posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0);
-  posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/dev/null", O_WRONLY, 0);
-  posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0);
-  pid_t pid = 0;
-  const int rc = posix_spawnp(&pid, exe.c_str(), &actions, nullptr, argv.data(), environ);
-  posix_spawn_file_actions_destroy(&actions);
-  if (rc != 0) {
-    log::debug("could not generate video thumb: cannot run " + exe);
-    return std::nullopt;
-  }
-  int status = 0;
-  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
-  }
-  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-    log::debug("could not generate video thumb: ffmpeg failed");
-    return std::nullopt;
-  }
-  std::ifstream f(out, std::ios::binary);
-  if (!f) return std::nullopt;
-  Bytes jpeg((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-  if (jpeg.empty()) return std::nullopt;
-  return jpeg;
-#endif
+  const int outW = std::max(1, width);
+  const int outH = std::max(1, static_cast<int>(std::lround(static_cast<double>(h) * outW / w)));
+  return resizeToJpeg(rgb.data(), w, h, w * 3, outW, outH);
 }
 
 }  // namespace wa::utils

@@ -16,11 +16,9 @@ struct ImageThumb {
 // image cannot be decoded.
 ImageThumb extractImageThumb(const Bytes& image, int width = 32);
 
-// extractVideoThumb (+ generateThumbnail's video branch): the first frame,
-// `width` wide, as JPEG, made by running the `ffmpeg` executable like Baileys
-// does. `ffmpegPath` defaults to "ffmpeg" looked up in PATH. nullopt when
-// ffmpeg is missing or fails (Baileys then sends the video without a
-// thumbnail too); not available on Windows.
+// extractVideoThumb: Baileys' name for the ffmpeg route
+// (makeFfmpegVideoThumbnailer, utils/video_thumbnail.h): the first frame,
+// `width` wide, as JPEG; nullopt without a working ffmpeg.
 std::optional<Bytes> extractVideoThumb(const Bytes& video, int width = 32, const std::string& ffmpegPath = "");
 
 // generateProfilePicture: centre-cropped to the target aspect, resized to

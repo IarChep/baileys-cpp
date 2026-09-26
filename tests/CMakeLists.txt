@@ -74,7 +74,7 @@ add_test(NAME messages COMMAND test_messages)
 
 # M3: media keys, encryption, ranged decryption, media retry vs Baileys vectors.
 add_executable(test_media test_media.cpp)
-target_link_libraries(test_media PRIVATE baileys-cpp GTest::gtest_main)
+target_link_libraries(test_media PRIVATE baileys-cpp stb GTest::gtest_main)  # stb: decodes thumbnails
 target_compile_definitions(test_media PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
 if(BAILEYS_WITH_OPUS)  # encodes a test voice note
   target_link_libraries(test_media PRIVATE opus)

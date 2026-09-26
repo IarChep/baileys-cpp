@@ -680,7 +680,7 @@ WAMessage MessagesSendSocket::sendMessage(const std::string& jid, const utils::A
   if (gen.proxy.empty()) gen.proxy = config().fetchAgent;
   if (gen.httpHeaders.empty()) gen.httpHeaders = config().options.headers;
   if (!gen.mediaCache) gen.mediaCache = config().mediaCache;
-  if (gen.ffmpegPath.empty()) gen.ffmpegPath = config().ffmpegPath;
+  if (!gen.videoThumbnailer) gen.videoThumbnailer = config().videoThumbnailer;
   if (!gen.upload)
     gen.upload = [this](const Bytes& data, const utils::MediaType& type, const std::string& sha) {
       return waUploadToServer(data, type, sha);

@@ -13,6 +13,7 @@ endif()
 option(BAILEYS_BUILD_TESTS "Build the unit/integration tests" ${_baileys_top})
 option(BAILEYS_BUILD_EXAMPLES "Build the example programs (examples/)" ${_baileys_top})
 option(BAILEYS_WITH_OPUS "Decode Ogg/Opus voice notes for their waveform (third_party/opus)" ON)
+option(BAILEYS_WITH_GSTREAMER "Video thumbnails through GStreamer (utils::makeGStreamerVideoThumbnailer)" OFF)
 option(BAILEYS_SHARED "Build libbaileys-cpp as a shared library" OFF)
 option(BAILEYS_BUILD_BENCH "Build the networking benchmarks against IXWebSocket (bench/)" OFF)
 option(BAILEYS_INSTALL "Generate install rules for the library and its headers" ${_baileys_top})
@@ -72,7 +73,7 @@ set(BAILEYS_SOURCES
   src/utils/decode_wa_message.cpp src/utils/process_message.cpp src/utils/message_retry_manager.cpp
   src/utils/group_metadata.cpp src/utils/tc_token.cpp src/utils/messages.cpp src/utils/reporting.cpp
   src/utils/media.cpp src/utils/http.cpp src/utils/chat_utils.cpp src/utils/history.cpp
-  src/utils/business.cpp src/utils/image.cpp src/utils/audio.cpp src/utils/link_preview.cpp
+  src/utils/business.cpp src/utils/image.cpp src/utils/video_thumbnail.cpp src/utils/audio.cpp src/utils/link_preview.cpp
   src/utils/event_buffer.cpp
   src/wam/encode.cpp src/wam/constants.cpp
   # the socket layers (makeWASocket)
@@ -96,6 +97,18 @@ target_include_directories(baileys-cpp PUBLIC
 target_link_libraries(baileys-cpp
   PUBLIC protobuf::libprotobuf yyjson
   PRIVATE mbedtls mbedx509 mbedcrypto monocypher ZLIB::ZLIB stb)
+# Video thumbnails: Media Foundation on Windows, GStreamer when asked for.
+if(WIN32)
+  target_sources(baileys-cpp PRIVATE src/utils/video_thumbnail_mf.cpp)
+  target_link_libraries(baileys-cpp PRIVATE mfplat mfreadwrite mfuuid shlwapi ole32)
+endif()
+if(BAILEYS_WITH_GSTREAMER)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0)
+  target_sources(baileys-cpp PRIVATE src/utils/video_thumbnail_gstreamer.cpp)
+  target_link_libraries(baileys-cpp PRIVATE PkgConfig::GST)
+  target_compile_definitions(baileys-cpp PRIVATE BAILEYS_HAS_GSTREAMER=1)
+endif()
 if(absl_FOUND)
   # A shared libprotobuf does not re-export its abseil dependencies, so link
   # the ones our code (generated code, util/json_util's absl::Status) uses.

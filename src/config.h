@@ -13,6 +13,7 @@
 #include "logger.h"
 #include "signal/repository.h"
 #include "utils/cache_store.h"
+#include "utils/video_thumbnail.h"
 
 namespace wa::utils {
 class MediaCache;
@@ -127,10 +128,11 @@ struct Config {
   // SocketConfig.mediaCache: set (e.g. utils::makeMemoryMediaCache()) to
   // upload media sent from the same URL only once. Unset by default.
   std::shared_ptr<utils::MediaCache> mediaCache;
-  // ffmpeg executable used for video thumbnails, as Baileys does ("" =
-  // "ffmpeg" from PATH). Without ffmpeg, videos go out without a thumbnail
-  // unless MediaMessageInput::jpegThumbnail is set.
-  std::string ffmpegPath;
+  // Makes thumbnails for videos sent without MediaMessageInput::jpegThumbnail
+  // (Baileys runs ffmpeg). The default tries Media Foundation (Windows),
+  // GStreamer (if built in) and the ffmpeg executable; plug in your own
+  // utils::VideoThumbnailer for the platform's API, or nullptr for none.
+  std::shared_ptr<utils::VideoThumbnailer> videoThumbnailer = utils::defaultVideoThumbnailer();
   // Link previews for outgoing texts with a URL (getUrlInfo). Off by default:
   // Baileys only builds them when the optional link-preview-js is installed.
   bool linkPreviews = false;

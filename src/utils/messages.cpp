@@ -214,7 +214,8 @@ proto::Message prepareWAMessageMedia(const MediaMessageInput& in, const MediaTyp
           height = static_cast<uint32_t>(thumb.height);
         }
       }
-      if (mediaType == "video" && !jpegThumbnail) jpegThumbnail = extractVideoThumb(plain, 32, opts.ffmpegPath);
+      if (mediaType == "video" && !jpegThumbnail && opts.videoThumbnailer)
+        jpegThumbnail = opts.videoThumbnailer->thumbnail(VideoSource{plain, in.media.filePath}, 32);
       if (mediaType == "audio" && !seconds)
         if (auto d = getAudioDuration(plain)) seconds = static_cast<uint32_t>(*d);  // uint32 field: truncated
       if (mediaType == "audio" && in.ptt && !waveform) waveform = getAudioWaveform(plain);

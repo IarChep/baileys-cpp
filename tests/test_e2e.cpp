@@ -2982,6 +2982,7 @@ struct CountingRepository : signal::SignalRepository {
 
 TEST(E2E, UsesConfiguredCachesRepositoryAndLogger) {
   FakeWaServer server(Scenario::Normal);
+  FakeMediaServer media;
   const auto folder = tempDir("wa_e2e_pluggable");
   {
     auth::MultiFileAuthState pairingAuth(folder);
@@ -2995,6 +2996,7 @@ TEST(E2E, UsesConfiguredCachesRepositoryAndLogger) {
     server.usyncDevices[peerJid] = {0};
     server.usyncLids[peerJid] = "88880009999@lid";
     server.keyBundles["88880009999@lid"] = peer.bundle();
+    server.mediaHost = media.host();
   }
   auto devices = std::make_shared<CountingCache<std::vector<JidWithDevice>>>();
   auto calls = std::make_shared<CountingCache<WACallEvent>>();
@@ -3016,6 +3018,15 @@ TEST(E2E, UsesConfiguredCachesRepositoryAndLogger) {
     repo = r.get();
     return r;
   };
+  cfg.mediaUrlScheme = "http";
+  const Bytes thumbJpeg{0xFF, 0xD8, 0xFF, 0xD9};
+  std::atomic<int> thumbCalls{0};
+  cfg.videoThumbnailer = utils::makeVideoThumbnailer([&](const utils::VideoSource& v, int width) -> std::optional<Bytes> {
+    ++thumbCalls;
+    EXPECT_EQ(width, 32);
+    EXPECT_FALSE(v.data.empty());
+    return thumbJpeg;
+  });
   cfg.logger = [&](log::Level, const std::string& msg) {
     std::lock_guard<std::mutex> lk(logMtx);
     logged.push_back(msg);
@@ -3037,6 +3048,18 @@ TEST(E2E, UsesConfiguredCachesRepositoryAndLogger) {
   auto stanza = server.waitForNode([&](const BinaryNode& n) { return n.tag == "message" && binary::attrOr(n, "id") == sent.key.id; });
   ASSERT_TRUE(stanza);
   EXPECT_EQ(peer.open(*stanza, peerJid, FakeWaServer::kJid).extendedtextmessage().text(), "through my repository");
+  // a video: the thumbnail comes from Config::videoThumbnailer
+  utils::AnyMessageContent clip;
+  utils::MediaMessageInput videoIn;
+  videoIn.media = utils::MediaInput::fromBytes(patterned(5000, 5));
+  clip.video = videoIn;
+  const WAMessage sentVideo = sock->sendMessage(peerJid, clip);
+  auto videoStanza = server.waitForNode(
+      [&](const BinaryNode& n) { return n.tag == "message" && binary::attrOr(n, "id") == sentVideo.key.id; });
+  ASSERT_TRUE(videoStanza);
+  const proto::Message gotVideo = peer.open(*videoStanza, peerJid, FakeWaServer::kJid);
+  EXPECT_EQ(gotVideo.videomessage().jpegthumbnail(), std::string(thumbJpeg.begin(), thumbJpeg.end()));
+  EXPECT_EQ(thumbCalls.load(), 1);
   EXPECT_GE(repo->encrypts.load(), 1);
   EXPECT_EQ(repo->injects.load(), 1);  // the peer's pre-key bundle
   {

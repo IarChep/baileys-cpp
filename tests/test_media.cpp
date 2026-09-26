@@ -298,6 +298,14 @@ TEST(Media, PrepareMediaMessageUploadsEncryptedData) {
 
 #include "utils/audio.h"
 #include "utils/image.h"
+#include "utils/video_thumbnail.h"
+#include "config.h"
+
+#include <stb_image.h>
+
+#include <array>
+#include <cmath>
+#include <tuple>
 
 namespace {
 // A 24-bit BMP of w x h pixels.
@@ -349,19 +357,73 @@ TEST(Image, ThumbnailsAndProfilePictures) {
 
 // Baileys runs ffmpeg for video thumbnails; so does the port. Skipped when
 // ffmpeg is not installed.
-TEST(Image, VideoThumbnailViaFfmpeg) {
-  EXPECT_FALSE(utils::extractVideoThumb(Bytes{1, 2, 3}, 32, "/nonexistent/ffmpeg").has_value());
-  if (std::system("ffmpeg -version >/dev/null 2>&1") != 0) GTEST_SKIP() << "ffmpeg not installed";
-  const auto dir = std::filesystem::temp_directory_path();
-  const auto mp4 = dir / "baileys-test-clip.mp4";
-  const std::string cmd = "ffmpeg -loglevel error -y -f lavfi -i testsrc=size=160x120:rate=5 -t 1 -pix_fmt yuv420p '" +
-                          mp4.string() + "'";
-  ASSERT_EQ(std::system(cmd.c_str()), 0);
-  std::ifstream f(mp4, std::ios::binary);
-  const Bytes video((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-  std::filesystem::remove(mp4);
-  ASSERT_FALSE(video.empty());
+namespace {
+bool haveFfmpeg() { return std::system("ffmpeg -version >/dev/null 2>&1") == 0; }
 
+// A short clip made by ffmpeg: `codec` for the video (libx264 = H.264),
+// optionally with an AAC audio track (which thumbnailers must ignore).
+Bytes makeClip(const std::string& name, const std::string& codec, bool audio, const std::string& ext = ".mp4") {
+  const auto path = std::filesystem::temp_directory_path() / ("baileys-test-" + name + ext);
+  std::string cmd = "ffmpeg -loglevel error -y -f lavfi -i testsrc=size=160x120:rate=5";
+  if (audio) cmd += " -f lavfi -i sine=frequency=440 -shortest -c:a aac";
+  cmd += " -t 1 -c:v " + codec + " -pix_fmt yuv420p '" + path.string() + "'";
+  if (std::system(cmd.c_str()) != 0) return {};
+  std::ifstream f(path, std::ios::binary);
+  Bytes out((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  std::filesystem::remove(path);
+  return out;
+}
+
+// The first frame as ffmpeg decodes it, RGB24 at 160x120.
+std::string referenceFrame(const Bytes& clip) {
+  const auto in = std::filesystem::temp_directory_path() / "baileys-test-ref.mp4";
+  const auto out = std::filesystem::temp_directory_path() / "baileys-test-ref.rgb";
+  std::ofstream(in, std::ios::binary).write(reinterpret_cast<const char*>(clip.data()), clip.size());
+  const std::string cmd = "ffmpeg -loglevel error -y -i '" + in.string() + "' -vframes 1 -f rawvideo -pix_fmt rgb24 '" +
+                          out.string() + "'";
+  std::string rgb;
+  if (std::system(cmd.c_str()) == 0) {
+    std::ifstream f(out, std::ios::binary);
+    rgb.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  }
+  std::filesystem::remove(in);
+  std::filesystem::remove(out);
+  return rgb;
+}
+
+std::vector<uint8_t> decodeRgb(const Bytes& jpeg, int& w, int& h) {
+  int n = 0;
+  unsigned char* px = stbi_load_from_memory(jpeg.data(), static_cast<int>(jpeg.size()), &w, &h, &n, 3);
+  std::vector<uint8_t> out(px, px + (px ? static_cast<size_t>(w) * h * 3 : 0));
+  stbi_image_free(px);
+  return out;
+}
+
+// Median absolute difference: small for the same picture (JPEG noise only),
+// large for swapped channels or a wrong frame.
+int medianDiff(const std::vector<uint8_t>& a, const std::string& b) {
+  std::vector<int> d;
+  for (size_t i = 0; i < a.size() && i < b.size(); ++i) d.push_back(std::abs(int(a[i]) - int(uint8_t(b[i]))));
+  if (d.empty()) return 255;
+  std::nth_element(d.begin(), d.begin() + d.size() / 2, d.end());
+  return d[d.size() / 2];
+}
+
+utils::MessageGenerationOptions uploadOnly() {
+  utils::MessageGenerationOptions opts;
+  opts.upload = [](const Bytes&, const utils::MediaType&, const std::string&) {
+    return utils::MediaUploadResult{"https://mmg.whatsapp.net/x", "/x"};
+  };
+  return opts;
+}
+}  // namespace
+
+// Baileys runs ffmpeg for video thumbnails; so does the ffmpeg thumbnailer.
+TEST(VideoThumbnail, Ffmpeg) {
+  EXPECT_FALSE(utils::extractVideoThumb(Bytes{1, 2, 3}, 32, "/nonexistent/ffmpeg").has_value());
+  if (!haveFfmpeg()) GTEST_SKIP() << "ffmpeg not installed";
+  const Bytes video = makeClip("h264", "libx264", true);
+  ASSERT_FALSE(video.empty());
   const auto thumb = utils::extractVideoThumb(video);
   ASSERT_TRUE(thumb.has_value());
   const utils::ImageThumb info = utils::extractImageThumb(*thumb);
@@ -369,15 +431,191 @@ TEST(Image, VideoThumbnailViaFfmpeg) {
   EXPECT_EQ(info.height, 24);  // scale=32:-1 keeps the aspect
   EXPECT_FALSE(utils::extractVideoThumb(Bytes{1, 2, 3}).has_value());  // not a video
 
-  // prepareWAMessageMedia fills videoMessage.jpegThumbnail
+  auto ffmpeg = utils::makeFfmpegVideoThumbnailer();
+  const auto big = ffmpeg->thumbnail(utils::VideoSource{video, ""}, 160);
+  ASSERT_TRUE(big.has_value());
+  int w = 0, h = 0;
+  EXPECT_LE(medianDiff(decodeRgb(*big, w, h), referenceFrame(video)), 3);
+
+  // prepareWAMessageMedia fills videoMessage.jpegThumbnail through the thumbnailer
   utils::MediaMessageInput in;
   in.media = utils::MediaInput::fromBytes(video);
-  utils::MessageGenerationOptions opts;
-  opts.upload = [](const Bytes&, const utils::MediaType&, const std::string&) {
-    return utils::MediaUploadResult{"https://mmg.whatsapp.net/x", "/x"};
+  utils::MessageGenerationOptions opts = uploadOnly();
+  opts.videoThumbnailer = ffmpeg;
+  EXPECT_EQ(utils::prepareWAMessageMedia(in, "video", opts).videomessage().jpegthumbnail(),
+            std::string(thumb->begin(), thumb->end()));
+  opts.videoThumbnailer = nullptr;  // none: no thumbnail, still sent
+  EXPECT_FALSE(utils::prepareWAMessageMedia(in, "video", opts).videomessage().has_jpegthumbnail());
+}
+
+TEST(VideoThumbnail, GStreamer) {
+  auto gst = utils::makeGStreamerVideoThumbnailer();
+  if (!gst) GTEST_SKIP() << "built without BAILEYS_WITH_GSTREAMER";
+  EXPECT_FALSE(gst->thumbnail(utils::VideoSource{Bytes{1, 2, 3, 4}, ""}, 32).has_value());  // not a video
+  if (!haveFfmpeg()) GTEST_SKIP() << "ffmpeg not installed (makes the test clips)";
+  for (auto [name, codec, ext] : {std::tuple{"h264+aac", "libx264", ".mp4"}, std::tuple{"mpeg4", "mpeg4", ".mp4"},
+                                  std::tuple{"vp9", "libvpx-vp9", ".webm"}}) {
+    SCOPED_TRACE(name);
+    const Bytes clip = makeClip(name, codec, std::string(ext) == ".mp4" && std::string(codec) == "libx264", ext);
+    if (clip.empty()) continue;  // this ffmpeg lacks the encoder
+    const auto small = gst->thumbnail(utils::VideoSource{clip, ""}, 32);
+    ASSERT_TRUE(small.has_value());
+    const utils::ImageThumb info = utils::extractImageThumb(*small);
+    EXPECT_EQ(info.width, 32);
+    EXPECT_EQ(info.height, 24);
+    const auto full = gst->thumbnail(utils::VideoSource{clip, ""}, 160);
+    ASSERT_TRUE(full.has_value());
+    int w = 0, h = 0;
+    EXPECT_LE(medianDiff(decodeRgb(*full, w, h), referenceFrame(clip)), 3);  // right frame, right colours
+  }
+}
+
+TEST(VideoThumbnail, PixelFormatsToJpeg) {
+  // 64x32: left half red, right half blue, every format of RawFrame
+  const int W = 64, H = 32;
+  auto color = [&](int x) { return x < W / 2 ? std::array<int, 3>{230, 20, 20} : std::array<int, 3>{20, 20, 230}; };
+  auto yuv = [](std::array<int, 3> c) {  // BT.601 limited range
+    const int y = ((66 * c[0] + 129 * c[1] + 25 * c[2] + 128) >> 8) + 16;
+    const int u = ((-38 * c[0] - 74 * c[1] + 112 * c[2] + 128) >> 8) + 128;
+    const int v = ((112 * c[0] - 94 * c[1] - 18 * c[2] + 128) >> 8) + 128;
+    return std::array<int, 3>{y, u, v};
   };
+  auto check = [&](const utils::RawFrame& f, const char* what) {
+    SCOPED_TRACE(what);
+    const Bytes jpeg = utils::jpegThumbnailFromPixels(f, 32);
+    int w = 0, h = 0;
+    const auto rgb = decodeRgb(jpeg, w, h);
+    ASSERT_EQ(w, 32);
+    ASSERT_EQ(h, 16);
+    for (int x : {4, 27}) {  // well inside each half
+      const auto want = color(x * 2);
+      const uint8_t* px = &rgb[(8 * w + x) * 3];
+      for (int c = 0; c < 3; ++c) EXPECT_NEAR(px[c], want[c], 24) << "x=" << x << " c=" << c;
+    }
+  };
+  for (auto [fmt, bpp, name] : {std::tuple{utils::RawFrame::Format::RGB, 3, "RGB"},
+                                std::tuple{utils::RawFrame::Format::RGBA, 4, "RGBA"},
+                                std::tuple{utils::RawFrame::Format::BGRA, 4, "BGRA"},
+                                std::tuple{utils::RawFrame::Format::BGRX, 4, "BGRX"}}) {
+    const int stride = W * bpp + 16;  // padded rows
+    std::vector<uint8_t> px(static_cast<size_t>(stride) * H, 0xEE);
+    const bool bgr = fmt == utils::RawFrame::Format::BGRA || fmt == utils::RawFrame::Format::BGRX;
+    for (int y = 0; y < H; ++y)
+      for (int x = 0; x < W; ++x) {
+        auto c = color(x);
+        uint8_t* p = &px[static_cast<size_t>(y) * stride + x * bpp];
+        p[0] = uint8_t(bgr ? c[2] : c[0]);
+        p[1] = uint8_t(c[1]);
+        p[2] = uint8_t(bgr ? c[0] : c[2]);
+        if (bpp == 4) p[3] = 255;
+      }
+    utils::RawFrame f;
+    f.pixels = px.data();
+    f.width = W;
+    f.height = H;
+    f.stride = stride;
+    f.format = fmt;
+    check(f, name);
+    // bottom-up: the first row in memory is the bottom one
+    f.pixels = px.data() + static_cast<size_t>(stride) * (H - 1);
+    f.stride = -stride;
+    check(f, name);
+  }
+  // NV12 and I420 with padded rows/height (like 1080 -> 1088), chroma located
+  // implicitly and explicitly
+  for (bool nv12 : {true, false}) {
+    const int stride = W + 32, allocRows = H + 8;
+    std::vector<uint8_t> buf(static_cast<size_t>(stride) * allocRows * 2, 0);
+    uint8_t* yPlane = buf.data();
+    uint8_t* uPlane = yPlane + static_cast<size_t>(stride) * allocRows;
+    uint8_t* vPlane = uPlane + static_cast<size_t>(stride / 2) * (allocRows / 2);
+    for (int y = 0; y < H; ++y)
+      for (int x = 0; x < W; ++x) {
+        const auto c = yuv(color(x));
+        yPlane[y * stride + x] = uint8_t(c[0]);
+        if (y % 2 == 0 && x % 2 == 0) {
+          if (nv12) {
+            uPlane[(y / 2) * stride + x] = uint8_t(c[1]);
+            uPlane[(y / 2) * stride + x + 1] = uint8_t(c[2]);
+          } else {
+            uPlane[(y / 2) * (stride / 2) + x / 2] = uint8_t(c[1]);
+            vPlane[(y / 2) * (stride / 2) + x / 2] = uint8_t(c[2]);
+          }
+        }
+      }
+    utils::RawFrame f;
+    f.pixels = yPlane;
+    f.width = W;
+    f.height = H;
+    f.stride = stride;
+    f.format = nv12 ? utils::RawFrame::Format::NV12 : utils::RawFrame::Format::I420;
+    f.u = uPlane;
+    if (!nv12) f.v = vPlane;
+    check(f, nv12 ? "NV12" : "I420");
+  }
+  utils::RawFrame empty;
+  EXPECT_THROW(utils::jpegThumbnailFromPixels(empty, 32), WaError);
+}
+
+TEST(VideoThumbnail, CustomChainsAndFiles) {
+  const Bytes video{1, 2, 3, 4, 5};
+  // VideoFile: a temporary copy, or the caller's file as is
+  std::string tempPath;
+  {
+    utils::VideoFile f(utils::VideoSource{video, ""});
+    EXPECT_TRUE(f.temporary());
+    tempPath = f.path();
+    std::ifstream in(tempPath, std::ios::binary);
+    EXPECT_EQ(Bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()), video);
+  }
+  EXPECT_FALSE(std::filesystem::exists(tempPath));
+  {
+    utils::VideoFile f(utils::VideoSource{video, "/some/where/clip.mp4"});
+    EXPECT_FALSE(f.temporary());
+    EXPECT_EQ(f.path(), "/some/where/clip.mp4");
+  }
+
+  // a user thumbnailer sees the bytes, the source file and the width
+  const auto file = std::filesystem::temp_directory_path() / "baileys-test-custom.mp4";
+  std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(video.data()), video.size());
+  std::string seenPath;
+  Bytes seenData;
+  int seenWidth = 0;
+  const Bytes fakeJpeg{0xFF, 0xD8, 0xFF, 0xD9};
+  auto custom = utils::makeVideoThumbnailer([&](const utils::VideoSource& v, int width) -> std::optional<Bytes> {
+    seenPath = v.filePath;
+    seenData = v.data;
+    seenWidth = width;
+    return fakeJpeg;
+  });
+  auto failing = utils::makeVideoThumbnailer([](const utils::VideoSource&, int) -> std::optional<Bytes> {
+    throw std::runtime_error("decoder crashed");
+  });
+  auto none = utils::makeVideoThumbnailer([](const utils::VideoSource&, int) { return std::optional<Bytes>(); });
+
+  utils::MediaMessageInput in;
+  in.media = utils::MediaInput::fromFile(file.string());
+  utils::MessageGenerationOptions opts = uploadOnly();
+  opts.videoThumbnailer = utils::makeFallbackVideoThumbnailer({nullptr, failing, none, custom});
   const proto::Message m = utils::prepareWAMessageMedia(in, "video", opts);
-  EXPECT_EQ(m.videomessage().jpegthumbnail(), std::string(thumb->begin(), thumb->end()));
+  EXPECT_EQ(m.videomessage().jpegthumbnail(), std::string(fakeJpeg.begin(), fakeJpeg.end()));
+  EXPECT_EQ(seenPath, file.string());
+  EXPECT_EQ(seenData, video);
+  EXPECT_EQ(seenWidth, 32);
+
+  // a throwing thumbnailer alone: the video still goes out, without one
+  opts.videoThumbnailer = failing;
+  EXPECT_FALSE(utils::prepareWAMessageMedia(in, "video", opts).videomessage().has_jpegthumbnail());
+  // a caller's jpegThumbnail wins
+  seenWidth = 0;
+  in.jpegThumbnail = Bytes{9, 9};
+  opts.videoThumbnailer = custom;
+  EXPECT_EQ(utils::prepareWAMessageMedia(in, "video", opts).videomessage().jpegthumbnail(), "\x09\x09");
+  EXPECT_EQ(seenWidth, 0);
+  std::filesystem::remove(file);
+
+  EXPECT_TRUE(auth::Config{}.videoThumbnailer);  // on by default
+  EXPECT_FALSE(utils::makeMediaFoundationVideoThumbnailer());  // Windows only
 }
 
 TEST(Audio, DurationFromContainers) {

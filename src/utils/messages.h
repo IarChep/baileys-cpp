@@ -12,6 +12,7 @@
 #include "common.h"
 #include "types/message.h"
 #include "utils/media.h"
+#include "utils/video_thumbnail.h"
 
 // Port of the content half of Baileys/src/Utils/messages.ts: building the
 // proto.Message for sendMessage() (AnyMessageContent) and the outgoing
@@ -188,9 +189,9 @@ struct MessageGenerationOptions {
   // Media encrypted with another type's keys (e.g. "thumbnail-link").
   std::string mediaTypeOverride;
   std::shared_ptr<MediaCache> mediaCache;  // the socket passes Config::mediaCache
-  // ffmpeg executable for video thumbnails ("" = "ffmpeg" in PATH); the
-  // socket passes Config::ffmpegPath.
-  std::string ffmpegPath;
+  // Video thumbnails (the socket passes Config::videoThumbnailer; null =
+  // none, e.g. when calling the utils directly).
+  std::shared_ptr<VideoThumbnailer> videoThumbnailer;
   // Builds link previews for texts with a URL and no linkPreview (the
   // socket sets it to getUrlInfo unless Config::linkPreviews is off).
   std::function<std::optional<UrlInfo>(const std::string& url)> getUrlInfo;

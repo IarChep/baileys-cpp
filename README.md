@@ -31,8 +31,8 @@ to Baileys), uploaded to the `media_conn` hosts and sent; incoming media is
 downloaded and decrypted (MAC checked, byte ranges supported), and expired
 media is re-requested from the phone automatically. Like Baileys, image
 thumbnails and sizes, audio durations and voice-note waveforms are computed
-when you do not pass them; video thumbnails are made by running `ffmpeg` like
-Baileys does (`Config::ffmpegPath`; without ffmpeg, pass `jpegThumbnail`).
+when you do not pass them. Video thumbnails come from a pluggable
+`utils::VideoThumbnailer` (see [Video thumbnails](#video-thumbnails)).
 
 **Chats work (M4).** History sync (`MessagingHistorySet`, inline bootstrap
 payloads and downloaded blobs, LID mappings, tc-tokens), app-state sync
@@ -99,8 +99,9 @@ Third-party code lives in `third_party/` as **git submodules**, pinned in
 Protobuf (WAProto) and zlib (compressed stanzas, gzip responses) come from
 the system. mbedTLS is built with `MBEDTLS_THREADING_C`
 ([`third_party/mbedtls_user_config.h`](third_party/mbedtls_user_config.h)):
-TLS sessions run on several threads at once. Video thumbnails use an `ffmpeg`
-executable at run time when there is one.
+TLS sessions run on several threads at once. Video thumbnails use the
+platform's decoders (Media Foundation, GStreamer) or an `ffmpeg` executable at
+run time when there is one; none of them is required.
 
 ## Building
 
@@ -125,6 +126,7 @@ The build produces one library, `libbaileys-cpp` (CMake target
 |---|---|---|
 | `BAILEYS_BUILD_TESTS` | ON when top-level | unit + E2E tests (needs googletest and IXWebSocket) |
 | `BAILEYS_BUILD_EXAMPLES` | ON when top-level | the programs in `examples/` |
+| `BAILEYS_WITH_GSTREAMER` | OFF | video thumbnails through GStreamer (`pkg-config`: gstreamer-1.0, -app, -video) |
 | `BAILEYS_SHARED` | OFF | build `libbaileys-cpp.so` instead of a static archive |
 | `BAILEYS_WITH_OPUS` | ON | Opus decoding for exact voice-note duration/waveform |
 | `BAILEYS_INSTALL` | ON when top-level | `cmake --install` rules (library + headers) |
@@ -270,6 +272,44 @@ cfg.makeSignalRepository = [](auto creds, auto& keys, auto pnToLid) {
 };
 cfg.logger = [](wa::log::Level level, const std::string& msg) { /* this socket's logs */ };
 ```
+
+### Video thumbnails
+
+WhatsApp shows a small blurred JPEG of a video until it loads. Baileys makes
+it with the `ffmpeg` executable. Here that is one implementation of
+`utils::VideoThumbnailer` (`src/utils/video_thumbnail.h`), and
+`Config::videoThumbnailer` takes any of them:
+
+| Thumbnailer | Where | Decodes with |
+|---|---|---|
+| `makeMediaFoundationVideoThumbnailer()` | Windows | the system's Media Foundation decoders (H.264 always; HEVC/VP9/AV1 with the Store extensions); RGB32, or NV12/I420 when there is no converter |
+| `makeGStreamerVideoThumbnailer()` | Linux, embedded boards | installed GStreamer plugins: gst-libav, openh264, VA-API, v4l2 hardware decoders; build with `-DBAILEYS_WITH_GSTREAMER=ON` |
+| `makeFfmpegVideoThumbnailer(path)` | anywhere | the `ffmpeg` executable, like Baileys |
+| `defaultVideoThumbnailer()` | default | the above in that order, the first that works |
+
+`nullptr` turns thumbnails off. Without a thumbnail a video is still sent, as
+in Baileys, and `MediaMessageInput::jpegThumbnail` always wins. For another
+platform API, implement the interface: it receives the bytes (and the file
+path when the video was given as a file). `VideoFile` gives a path for
+file-based APIs, and `jpegThumbnailFromPixels` turns a decoded frame (RGB,
+RGBA, BGRA, BGRX, NV12, I420, any stride, bottom-up) into the JPEG:
+
+```cpp
+struct AndroidThumbnailer : wa::utils::VideoThumbnailer {  // e.g. MediaMetadataRetriever over JNI
+  std::optional<wa::Bytes> thumbnail(const wa::utils::VideoSource& video, int width) override {
+    wa::utils::VideoFile file(video);
+    Bitmap bmp = retrieverFrameAtTime(file.path(), 0);  // your platform call
+    return wa::utils::jpegThumbnailFromPixels(
+        {.pixels = bmp.data, .width = bmp.w, .height = bmp.h, .stride = bmp.stride,
+         .format = wa::utils::RawFrame::Format::RGBA}, width);
+  }
+};
+cfg.videoThumbnailer = wa::utils::makeFallbackVideoThumbnailer(
+    {std::make_shared<AndroidThumbnailer>(), wa::utils::defaultVideoThumbnailer()});
+```
+
+Known issue: the system's gst-libav 1.24 (Ubuntu 24.04) leaks about 500 bytes
+per H.264/MPEG-4 decode inside `avdec_*`, with plain `gst-launch-1.0` too.
 
 ## Tests
 
