@@ -63,17 +63,26 @@ class MemoryKeyStore : public SignalKeyStore {
   std::map<std::string, std::map<std::string, std::string>> data_;
 };
 
+struct FileKeyStoreOptions {
+  // fsync each file before it replaces the old one, so a key written (and
+  // the message it belongs to acked) survives a power cut. Off, the OS writes
+  // it back within seconds, as with Baileys; the rename stays atomic. A sync
+  // is ~0.5 ms on an SSD and several ms on SD cards/eMMC, once per message.
+  bool fsync = true;
+};
+
 // useMultiFileAuthState's key half: one file per key, "<type>-<id>.json" with
 // '/' -> "__" and ':' -> "-". Files are written atomically with mode 0600.
 class FileKeyStore : public SignalKeyStore {
  public:
-  explicit FileKeyStore(std::filesystem::path folder);
+  explicit FileKeyStore(std::filesystem::path folder, FileKeyStoreOptions opts = {});
   KeyValues get(const std::string& type, const std::vector<std::string>& ids) override;
   void set(const KeyDataSet& data) override;
   static std::string fixFileName(const std::string& file);
 
  private:
   std::filesystem::path folder_;
+  FileKeyStoreOptions opts_;
   std::mutex mtx_;
 };
 
@@ -170,7 +179,7 @@ std::string encodeStringArray(const std::vector<std::string>& v);
 std::vector<std::string> decodeStringArray(std::string_view text);
 
 // Atomic write-and-rename with the given mode (default owner-only).
-void writeFileAtomic(const std::filesystem::path& path, std::string_view data, unsigned mode = 0600);
+void writeFileAtomic(const std::filesystem::path& path, std::string_view data, unsigned mode = 0600, bool sync = true);
 std::optional<std::string> readFile(const std::filesystem::path& path);
 
 }  // namespace wa::auth

@@ -18,7 +18,8 @@ struct AuthState {
 // key, in Baileys' exact format (folders are interchangeable with Baileys).
 class MultiFileAuthState {
  public:
-  explicit MultiFileAuthState(std::filesystem::path folder);
+  // `keyStore`: see FileKeyStoreOptions (creds.json is always synced).
+  explicit MultiFileAuthState(std::filesystem::path folder, FileKeyStoreOptions keyStore = {});
 
   AuthState& state() { return state_; }
   // Persists creds.json (call on every creds.update, as with Baileys' saveCreds).
