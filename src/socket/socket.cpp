@@ -1,5 +1,6 @@
 #include "socket/socket.h"
 
+#include <math.h>  // ::llround: older libstdc++ builds lack std::llround
 #include <cctype>
 #include <cstdio>
 
@@ -627,9 +628,9 @@ void WASocket::registerSocketEndHandler(SocketEndHandler handler) {
 
 BinaryNode WASocket::sendWAMBuffer(const Bytes& wamBuffer) {
   const auto now = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
-  return query(node("iq", {{"to", kSWhatsAppNet}, {"id", generateMessageTag()}, {"xmlns", "w:stats"}},
-                    std::vector<BinaryNode>{
-                        node("add", {{"t", std::to_string(static_cast<int64_t>(std::llround(now)))}}, wamBuffer)}));
+  return query(node(
+      "iq", {{"to", kSWhatsAppNet}, {"id", generateMessageTag()}, {"xmlns", "w:stats"}},
+      std::vector<BinaryNode>{node("add", {{"t", std::to_string(static_cast<int64_t>(::llround(now)))}}, wamBuffer)}));
 }
 
 // ============================================================== handlers

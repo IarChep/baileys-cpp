@@ -4,6 +4,7 @@
 #include <stb_image_resize2.h>
 #include <stb_image_write.h>
 
+#include <math.h>  // ::lround: older libstdc++ builds lack std::lround
 #include <algorithm>
 #include <cmath>
 #include <memory>
@@ -49,7 +50,7 @@ Bytes resizeToJpeg(const unsigned char* px, int w, int h, int stride, int outW, 
 ImageThumb extractImageThumb(const Bytes& image, int width) {
   const Decoded d = decode(image);
   const int outW = std::max(1, width);
-  const int outH = std::max(1, static_cast<int>(std::lround(static_cast<double>(d.h) * outW / d.w)));
+  const int outH = std::max(1, static_cast<int>(::lround(static_cast<double>(d.h) * outW / d.w)));
   ImageThumb t;
   t.jpeg = resizeToJpeg(d.px.get(), d.w, d.h, d.w * 3, outW, outH);
   t.width = d.w;
@@ -62,8 +63,8 @@ Bytes generateProfilePicture(const Bytes& image, int width, int height) {
   // sharp's default fit is "cover": crop the centre to the target aspect
   const double target = static_cast<double>(width) / height;
   int cw = d.w, ch = d.h;
-  if (static_cast<double>(d.w) / d.h > target) cw = std::max(1, static_cast<int>(std::lround(d.h * target)));
-  else ch = std::max(1, static_cast<int>(std::lround(d.w / target)));
+  if (static_cast<double>(d.w) / d.h > target) cw = std::max(1, static_cast<int>(::lround(d.h * target)));
+  else ch = std::max(1, static_cast<int>(::lround(d.w / target)));
   const int x = (d.w - cw) / 2, y = (d.h - ch) / 2;
   const unsigned char* origin = d.px.get() + (static_cast<size_t>(y) * d.w + x) * 3;
   return resizeToJpeg(origin, cw, ch, d.w * 3, width, height);
@@ -110,7 +111,7 @@ Bytes jpegThumbnailFromPixels(const RawFrame& frame, int width) {
     }
   }
   const int outW = std::max(1, width);
-  const int outH = std::max(1, static_cast<int>(std::lround(static_cast<double>(h) * outW / w)));
+  const int outH = std::max(1, static_cast<int>(::lround(static_cast<double>(h) * outW / w)));
   return resizeToJpeg(rgb.data(), w, h, w * 3, outW, outH);
 }
 

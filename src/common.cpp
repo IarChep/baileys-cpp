@@ -6,7 +6,9 @@
 #include <limits>
 #include <string>
 
-#if defined(__linux__) || defined(__APPLE__)
+#if defined(__linux__)
+#include <sys/prctl.h>
+#elif defined(__APPLE__)
 #include <pthread.h>
 #endif
 
@@ -157,9 +159,12 @@ std::optional<uint64_t> parseUint(std::string_view text, int base) noexcept {
 
 void setThreadName(const char* name) noexcept {
 #if defined(__linux__)
+  // prctl instead of pthread_setname_np: the latter is missing from older
+  // glibc and some embedded/Android C libraries; PR_SET_NAME names the
+  // calling thread everywhere.
   char buf[16] = {};  // the kernel's limit, NUL included
   std::string_view(name).copy(buf, sizeof buf - 1);
-  pthread_setname_np(pthread_self(), buf);
+  ::prctl(PR_SET_NAME, buf, 0, 0, 0);
 #elif defined(__APPLE__)
   pthread_setname_np(name);
 #else
