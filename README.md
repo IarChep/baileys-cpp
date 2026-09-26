@@ -101,7 +101,8 @@ the system. mbedTLS is built with `MBEDTLS_THREADING_C`
 ([`third_party/mbedtls_user_config.h`](third_party/mbedtls_user_config.h)):
 TLS sessions run on several threads at once. Video thumbnails use the
 platform's decoders (Media Foundation, GStreamer) or an `ffmpeg` executable at
-run time when there is one; none of them is required.
+run time when there is one; none of them is required. libsodium is an
+optional, faster backend for the curve math (`BAILEYS_WITH_SODIUM`).
 
 ## Building
 
@@ -129,6 +130,7 @@ The build produces one library, `libbaileys-cpp` (CMake target
 | `BAILEYS_WITH_GSTREAMER` | OFF | video thumbnails through GStreamer (`pkg-config`: gstreamer-1.0, -app, -video) |
 | `BAILEYS_SHARED` | OFF | build `libbaileys-cpp.so` instead of a static archive |
 | `BAILEYS_WITH_OPUS` | ON | Opus decoding for exact voice-note duration/waveform |
+| `BAILEYS_WITH_SODIUM` | OFF | Curve25519 math (X25519, XEdDSA) through the system libsodium ≥ 1.0.18 instead of Monocypher: 2.5–4× faster curve operations, ~45% more group messages/s and 1.7× faster new sessions on 64-bit CPUs ([bench](bench/README.md#library-under-load)) |
 | `BAILEYS_INSTALL` | ON when top-level | `cmake --install` rules (library + headers) |
 | `BAILEYS_BUILD_BENCH` | OFF | networking benchmarks against IXWebSocket ([bench/README.md](bench/README.md)) |
 | `BAILEYS_WARNINGS` | ON when top-level | `-Wall -Wextra -Wpedantic -Wshadow -Wold-style-cast ...` (`/W4` on MSVC) for our targets |
@@ -196,7 +198,11 @@ Each command-style example prints its usage with `--help`. Set
 `creds.json` plus one file per key (`pre-key-1.json`, `session-….json`, …),
 and every file is written atomically with mode 0600. A folder created by
 Baileys works here, and one created here works in Baileys. Both directions are
-covered by the tests.
+covered by the tests. Each key file is also `fsync`ed before it replaces the
+old one, so an acked message's session update survives a power cut. That is
+one sync per incoming message, which costs milliseconds on SD cards and eMMC;
+`MultiFileAuthState(folder, {.fsync = false})` skips it as Baileys does
+(`creds.json` is always synced).
 
 Exit conditions:
 
