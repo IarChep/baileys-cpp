@@ -28,10 +28,12 @@ proto::WebMessageInfo WAMessage::toProto() const {
   return out;
 }
 
-WAMessage WAMessage::fromProto(const proto::WebMessageInfo& info) {
+WAMessage WAMessage::fromProto(const proto::WebMessageInfo& info) { return fromProto(proto::WebMessageInfo(info)); }
+
+WAMessage WAMessage::fromProto(proto::WebMessageInfo&& info) {
   WAMessage m;
-  m.info = info;
   m.key = WAMessageKey::fromProto(info.key());
+  m.info = std::move(info);
   m.info.clear_key();
   return m;
 }

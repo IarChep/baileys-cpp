@@ -195,8 +195,8 @@ void ChatsSocket::upsertMessage(const WAMessage& msg, const MessageUpsertType& t
   EventBuffer::Scope buffered(&eventBuffer());  // ev.createBufferedFunction
   ev.emit(MessagesUpsert{{msg}, type, std::nullopt});
 
-  const auth::AuthCreds c = creds();
-  const std::string meId = c.me ? c.me->id : "";
+  const auto c = credsView();
+  const std::string meId = c->me ? c->me->id : "";
   if (msg.info.has_pushname() && !msg.info.pushname().empty()) {
     std::string jid = msg.key.fromMe ? meId : (!msg.key.participant.empty() ? msg.key.participant : msg.key.remoteJid);
     jid = jidNormalizedUser(jid);
@@ -207,7 +207,7 @@ void ChatsSocket::upsertMessage(const WAMessage& msg, const MessageUpsertType& t
       if (msg.info.has_verifiedbizname()) contact.verifiedName = msg.info.verifiedbizname();
       ev.emit(ContactsUpdate{{contact}});
     }
-    if (msg.key.fromMe && c.me && c.me->name != msg.info.pushname()) {
+    if (msg.key.fromMe && c->me && c->me->name != msg.info.pushname()) {
       const std::string name = msg.info.pushname();
       updateCreds([&](auth::AuthCreds& cr) {
         if (cr.me) cr.me->name = name;
@@ -374,7 +374,7 @@ void ChatsSocket::processHistorySync(const proto::Message_HistorySyncNotificatio
   if (hist.synctype() != proto::Message_HistorySyncType_ON_DEMAND) set.isLatest = isLatest;
   if (hist.has_chunkorder()) set.chunkOrder = hist.chunkorder();
   if (hist.has_peerdatarequestsessionid()) set.peerDataRequestSessionId = hist.peerdatarequestsessionid();
-  ev.emit(set);
+  ev.emit(std::move(set));
 }
 
 utils::MediaDownloadOptions ChatsSocket::mediaDownloadOptions() const {

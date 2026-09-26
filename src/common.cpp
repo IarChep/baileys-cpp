@@ -4,6 +4,11 @@
 #include <cctype>
 #include <charconv>
 #include <limits>
+#include <string>
+
+#if defined(__linux__) || defined(__APPLE__)
+#include <pthread.h>
+#endif
 
 namespace wa {
 namespace {
@@ -148,6 +153,18 @@ std::optional<uint64_t> parseUint(std::string_view text, int base) noexcept {
   const auto [end, ec] = std::from_chars(t.data(), t.data() + t.size(), value, base);
   if (ec != std::errc() || end == t.data()) return std::nullopt;
   return value;
+}
+
+void setThreadName(const char* name) noexcept {
+#if defined(__linux__)
+  char buf[16] = {};  // the kernel's limit, NUL included
+  std::string_view(name).copy(buf, sizeof buf - 1);
+  pthread_setname_np(pthread_self(), buf);
+#elif defined(__APPLE__)
+  pthread_setname_np(name);
+#else
+  (void)name;
+#endif
 }
 
 }  // namespace wa

@@ -27,9 +27,13 @@ SenderKeyName jidToSignalSenderKeyName(const std::string& group, const std::stri
 // that wraps or replaces them (Baileys' makeSignalRepository).
 class SignalRepository {
  public:
-  using CredsProvider = std::function<auth::AuthCreds()>;
+  // The current creds; a shared snapshot, since it is read on every message.
+  using CredsProvider = std::function<std::shared_ptr<const auth::AuthCreds>()>;
 
   SignalRepository(CredsProvider creds, auth::TransactionalKeyStore& keys, LIDMappingStore::PnToLidFn pnToLid = {});
+  // With a provider that returns the creds by value (copied on every use).
+  SignalRepository(std::function<auth::AuthCreds()> creds, auth::TransactionalKeyStore& keys,
+                   LIDMappingStore::PnToLidFn pnToLid = {});
   virtual ~SignalRepository();
 
   // type: "pkmsg" | "msg"

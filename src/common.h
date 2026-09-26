@@ -22,6 +22,10 @@ using Bytes = std::vector<uint8_t>;
 [[nodiscard]] std::optional<int64_t> parseInt(std::string_view text, int base = 10) noexcept;
 [[nodiscard]] std::optional<uint64_t> parseUint(std::string_view text, int base = 10) noexcept;
 
+// Names the calling thread for debuggers, top -H and profilers (at most 15
+// characters are kept on Linux). No-op where unsupported.
+void setThreadName(const char* name) noexcept;
+
 // Runs `f` when the scope ends (cleanup that must also happen on exceptions).
 template <class F>
 class ScopeExit {

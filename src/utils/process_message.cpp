@@ -128,7 +128,8 @@ proto::Message_EventResponseMessage decryptEventResponse(const proto::Message_En
 
 void processMessage(const WAMessage& message, ProcessMessageContext& ctx) {
   EventEmitter& ev = *ctx.ev;
-  const std::string meId = ctx.creds.me ? ctx.creds.me->id : "";
+  const auth::AuthCreds& creds = *ctx.creds;
+  const std::string meId = creds.me ? creds.me->id : "";
 
   Chat chat;
   chat.set_id(jidNormalizedUser(getChatId(message.key)));
@@ -145,7 +146,7 @@ void processMessage(const WAMessage& message, ProcessMessageContext& ctx) {
   const proto::Message* content = message.hasMessage() ? normalizeMessageContent(&message.message()) : nullptr;
 
   if ((isRealMsg || (content && content->has_reactionmessage() && content->reactionmessage().key().fromme())) &&
-      ctx.creds.accountSettings.unarchiveChats) {
+      creds.accountSettings.unarchiveChats) {
     chat.set_archived(false);
     chat.set_readonly(false);
     chatChanged = true;
@@ -178,7 +179,7 @@ void processMessage(const WAMessage& message, ProcessMessageContext& ctx) {
               else arr = arr.substr(0, arr.rfind(']')) + "," + entry + "]";
             });
           }
-          const std::string& processed = ctx.creds.processedHistoryMessagesJson;
+          const std::string& processed = creds.processedHistoryMessagesJson;
           const bool isLatest = processed.empty() || processed == "[]";
           if (ctx.processHistorySync) ctx.processHistorySync(hist, message, isLatest);
         }
@@ -462,7 +463,11 @@ void processMessage(const WAMessage& message, ProcessMessageContext& ctx) {
     }
   }
 
-  if (chatChanged) ev.emit(ChatsUpdate{{chat}});
+  if (chatChanged) {
+    ChatsUpdate update;
+    update.updates.push_back(std::move(chat));
+    ev.emit(std::move(update));
+  }
 }
 
 }  // namespace wa::utils

@@ -6,6 +6,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <type_traits>
 #include <typeindex>
 #include <vector>
 
@@ -63,6 +64,8 @@ class EventEmitter {
     virtual ~Interceptor() = default;
     // true = taken (buffered); false = emit now
     virtual bool intercept(std::type_index type, const void* event) = 0;
+    // The same for a temporary: `event` may be moved from when it is taken.
+    virtual bool interceptOwned(std::type_index type, void* event) { return intercept(type, event); }
     virtual void buffer() = 0;
     virtual bool flush() = 0;
     virtual bool isBuffering() const = 0;
@@ -87,6 +90,13 @@ class EventEmitter {
   template <class E>
   void emit(const E& e) const {
     if (Interceptor* i = interceptor(); i && i->intercept(std::type_index(typeid(E)), &e)) return;
+    emitDirect(e);
+  }
+  // A temporary (or std::move'd) event: the buffer keeps it without a copy.
+  template <class E>
+    requires(!std::is_lvalue_reference_v<E>)
+  void emit(E&& e) const {
+    if (Interceptor* i = interceptor(); i && i->interceptOwned(std::type_index(typeid(E)), &e)) return;
     emitDirect(e);
   }
 

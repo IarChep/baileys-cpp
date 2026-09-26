@@ -247,7 +247,7 @@ TEST(Messages, ProcessMessageEventsMatchBaileys) {
     });
 
     utils::ProcessMessageContext ctx;
-    ctx.creds = creds;
+    ctx.creds = std::make_shared<const auth::AuthCreds>(creds);
     ctx.keyStore = &keys;
     ctx.signalRepository = &repo;
     ctx.ev = &ev;

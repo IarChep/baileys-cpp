@@ -197,7 +197,10 @@ WsClient::~WsClient() {
 
 void WsClient::connect() {
   if (thread_.joinable()) return;
-  thread_ = std::thread([this]() { run(); });
+  thread_ = std::thread([this]() {
+    setThreadName("wa-ws");
+    run();
+  });
 }
 
 void WsClient::send(const Bytes& data) {

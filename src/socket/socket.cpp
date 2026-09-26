@@ -64,7 +64,8 @@ int statusCodeFromStreamError(const BinaryNode& n) {
 
 // ============================================================== lifecycle
 
-WASocket::WASocket(auth::Config cfg, auth::AuthState& authState) : cfg_(std::move(cfg)), auth_(authState) {
+WASocket::WASocket(auth::Config cfg, auth::AuthState& authState)
+    : cfg_(std::move(cfg)), auth_(authState), credsView_(std::make_shared<const auth::AuthCreds>(auth_.creds)) {
   if (cfg_.logger) {  // Config::logger, called from several threads: one at a time
     logSink_ = [sink = cfg_.logger, mtx = std::make_shared<std::mutex>()](log::Level l, const std::string& m) {
       std::lock_guard<std::mutex> lk(*mtx);
@@ -75,7 +76,7 @@ WASocket::WASocket(auth::Config cfg, auth::AuthState& authState) : cfg_(std::mov
       ev, [this](std::chrono::milliseconds delay, std::function<void()> task) { schedule(delay, std::move(task)); });
   keys_ = std::make_shared<auth::TransactionalKeyStore>(auth_.keys, cfg_.transactionOpts.maxCommitRetries,
                                                         cfg_.transactionOpts.delayBetweenTriesMs);
-  signal::SignalRepository::CredsProvider credsFn = [this]() { return creds(); };
+  signal::SignalRepository::CredsProvider credsFn = [this]() { return credsView(); };
   signal::LIDMappingStore::PnToLidFn pnToLid = [this](const std::vector<std::string>& jids) {
     return pnFromLIDUSync(jids);
   };
@@ -153,10 +154,12 @@ utils::HttpOptions WASocket::httpOptions() const {
 
 void WASocket::connect() {
   worker_ = std::thread([this]() {
+    setThreadName("wa-worker");
     log::ThreadSinkScope logScope(&logSink_);
     workerLoop();
   });
   schedThread_ = std::thread([this]() {
+    setThreadName("wa-sched");
     log::ThreadSinkScope logScope(&logSink_);
     schedulerLoop();
   });
@@ -168,6 +171,7 @@ void WASocket::connect() {
     ev.emit(ConnectionUpdate{.connection = "connecting"});
   });
   timer_ = std::thread([this]() {
+    setThreadName("wa-timer");
     log::ThreadSinkScope logScope(&logSink_);
     timerLoop();
   });
@@ -523,9 +527,11 @@ void WASocket::dispatch(const BinaryNode& n) {
 
 // ============================================================== creds
 
-auth::AuthCreds WASocket::creds() const {
+auth::AuthCreds WASocket::creds() const { return *credsView(); }
+
+std::shared_ptr<const auth::AuthCreds> WASocket::credsView() const {
   std::lock_guard<std::mutex> lk(stateMtx_);
-  return auth_.creds;
+  return credsView_;
 }
 
 std::optional<auth::Me> WASocket::user() const {
@@ -534,15 +540,17 @@ std::optional<auth::Me> WASocket::user() const {
 }
 
 void WASocket::updateCreds(const std::function<void(auth::AuthCreds&)>& mutate) {
+  std::shared_ptr<const auth::AuthCreds> updated;
   {
     std::lock_guard<std::mutex> lk(stateMtx_);
     mutate(auth_.creds);
+    updated = credsView_ = std::make_shared<const auth::AuthCreds>(auth_.creds);
   }
   stateCv_.notify_all();  // e.g. QR rotation watches `registered`
   // Listeners always run on the worker; from the worker itself emit inline so
   // creds are persisted before the handler continues (e.g. pair-success reply).
-  if (onWorkerThread()) ev.emit(CredsUpdate{auth_.creds});
-  else post([this]() { ev.emit(CredsUpdate{auth_.creds}); });
+  if (onWorkerThread()) ev.emit(CredsUpdate{*updated});
+  else post([this, updated]() { ev.emit(CredsUpdate{*updated}); });
 }
 
 std::string WASocket::requestPairingCode(const std::string& phoneNumber,
@@ -677,6 +685,7 @@ void WASocket::handlePairDevice(const BinaryNode& n) {
     // genPairQR: first QR lives 60s, later ones 20s. Created under the lock so
     // shutdown (which joins it) never races with its creation.
     qrTimer_ = std::thread([this]() {
+      setThreadName("wa-qr");
       log::ThreadSinkScope logScope(&logSink_);
       qrLoop();
     });

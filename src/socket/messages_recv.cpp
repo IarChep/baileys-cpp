@@ -442,9 +442,9 @@ void MessagesRecvSocket::handleMessage(const BinaryNode& n) {
 
   bool acked = false;
   try {
-    const auth::AuthCreds c = creds();
-    const std::string meId = c.me ? c.me->id : "";
-    const std::string meLid = c.me ? c.me->lid.value_or("") : "";
+    const auto c = credsView();
+    const std::string meId = c->me ? c->me->id : "";
+    const std::string meLid = c->me ? c->me->lid.value_or("") : "";
     utils::DecodedMessage decoded = utils::decodeMessageNode(n, meId, meLid);
     WAMessage& msg = decoded.fullMessage;
     const std::string& category = decoded.fullMessage.category;

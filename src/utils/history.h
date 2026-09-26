@@ -21,6 +21,7 @@ struct HistoryData {
   std::map<std::string, int64_t> lastMessageRecvTimestamps;
 };
 [[nodiscard]] HistoryData processHistoryMessage(const proto::HistorySync& item);
+[[nodiscard]] HistoryData processHistoryMessage(proto::HistorySync&& item);  // moves the messages out
 
 // zlib inflate (zlib container, as WhatsApp compresses history payloads)
 [[nodiscard]] Bytes inflateZlib(const Bytes& data);

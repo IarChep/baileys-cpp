@@ -121,6 +121,9 @@ class WASocket {
   // Snapshot of the credentials / our account.
   auth::AuthCreds creds() const;
   std::optional<auth::Me> user() const;
+  // The current creds without copying them (replaced, never mutated, by
+  // updateCreds): for the per-message paths.
+  std::shared_ptr<const auth::AuthCreds> credsView() const;
   auth::TransactionalKeyStore& keys() { return *keys_; }
   signal::SignalRepository& signalRepository() { return *signalRepository_; }
 
@@ -238,6 +241,7 @@ class WASocket {
 
   auth::Config cfg_;
   auth::AuthState& auth_;
+  std::shared_ptr<const auth::AuthCreds> credsView_;  // snapshot of auth_.creds (under stateMtx_)
   std::shared_ptr<auth::TransactionalKeyStore> keys_;
   std::unique_ptr<signal::SignalRepository> signalRepository_;
   log::Sink logSink_;  // Config::logger, serialized; installed on the socket's threads

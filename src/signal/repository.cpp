@@ -75,10 +75,10 @@ class SignalRepository::Storage : public SignalStorage, public SenderKeyStore {
 
   // ---- SignalStorage ----
   KeyPair getOurIdentity() override {
-    const auth::AuthCreds c = repo_.creds_();
-    return KeyPair{crypto::signalPubKey(c.signedIdentityKey.pub), c.signedIdentityKey.priv};
+    const auto c = repo_.creds_();
+    return KeyPair{crypto::signalPubKey(c->signedIdentityKey.pub), c->signedIdentityKey.priv};
   }
-  uint32_t getOurRegistrationId() override { return repo_.creds_().registrationId; }
+  uint32_t getOurRegistrationId() override { return repo_.creds_()->registrationId; }
   bool isTrustedIdentity(const std::string&, const Bytes&) override {
     return true;  // TOFU (same as WhatsApp Web); changes are handled by saveIdentity
   }
@@ -104,8 +104,8 @@ class SignalRepository::Storage : public SignalStorage, public SenderKeyStore {
     repo_.keys_.setOne(auth::KeyType::PreKey, std::to_string(keyId), std::nullopt);
   }
   std::optional<KeyPair> loadSignedPreKey(uint32_t) override {
-    const auth::AuthCreds c = repo_.creds_();  // Baileys ignores the id: current key only
-    return KeyPair{c.signedPreKey.keyPair.pub, c.signedPreKey.keyPair.priv};
+    const auto c = repo_.creds_();  // Baileys ignores the id: current key only
+    return KeyPair{c->signedPreKey.keyPair.pub, c->signedPreKey.keyPair.priv};
   }
 
   // ---- identity keys (TOFU) ----
@@ -158,6 +158,11 @@ SignalRepository::SignalRepository(CredsProvider creds, auth::TransactionalKeySt
       keys_(keys),
       lidMapping_(keys, std::move(pnToLid)),
       storage_(std::make_unique<Storage>(*this)) {}
+
+SignalRepository::SignalRepository(std::function<auth::AuthCreds()> creds, auth::TransactionalKeyStore& keys,
+                                   LIDMappingStore::PnToLidFn pnToLid)
+    : SignalRepository([creds = std::move(creds)]() { return std::make_shared<const auth::AuthCreds>(creds()); }, keys,
+                       std::move(pnToLid)) {}
 
 SignalRepository::~SignalRepository() = default;
 

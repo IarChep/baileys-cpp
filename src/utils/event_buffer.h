@@ -47,8 +47,25 @@ class InsertionMap {
   }
   std::vector<V> values() const {
     std::vector<V> out;
+    out.reserve(order_.size());
     for (const auto& k : order_) out.push_back(map_.at(k));
     return out;
+  }
+  // Moves the values out (in order) and empties the map.
+  std::vector<V> takeValues() {
+    std::vector<V> out;
+    out.reserve(order_.size());
+    for (const auto& k : order_) out.push_back(std::move(map_.at(k)));
+    clear();
+    return out;
+  }
+  template <class F>
+  void forEachMutable(F&& f) {
+    for (const auto& k : order_) f(k, map_.at(k));
+  }
+  void clear() {
+    order_.clear();
+    map_.clear();
   }
 
  private:
@@ -130,6 +147,7 @@ class EventBuffer : public EventEmitter::Interceptor {
   EventBuffer& operator=(const EventBuffer&) = delete;
 
   bool intercept(std::type_index type, const void* event) override;
+  bool interceptOwned(std::type_index type, void* event) override;
   void buffer() override;
   bool flush() override;
   bool isBuffering() const override;
@@ -163,7 +181,9 @@ class EventBuffer : public EventEmitter::Interceptor {
   friend class Scope;
   void endScope();
   void deliver(const EventBatch& batch);
-  bool appendLocked(std::type_index type, const void* event);  // false: not bufferable
+  // false: not bufferable. `owned` is `event` when it may be moved from, else null.
+  bool appendLocked(std::type_index type, const void* event, void* owned);
+  bool interceptImpl(std::type_index type, const void* event, void* owned);
   EventBatch consolidateLocked();
 
   EventEmitter& ev_;

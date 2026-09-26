@@ -1,5 +1,6 @@
 #pragma once
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -43,7 +44,7 @@ proto::Message_EventResponseMessage decryptEventResponse(const proto::Message_En
 
 struct ProcessMessageContext {
   bool shouldProcessHistoryMsg = false;
-  auth::AuthCreds creds;  // snapshot
+  std::shared_ptr<const auth::AuthCreds> creds;  // snapshot (required)
   auth::TransactionalKeyStore* keyStore = nullptr;
   signal::SignalRepository* signalRepository = nullptr;
   EventEmitter* ev = nullptr;
