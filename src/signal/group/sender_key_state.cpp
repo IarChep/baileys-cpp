@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <stdexcept>
 
+#include "crypto/cipher.h"
+
 namespace wa::signal {
 
 // ---------------------------------------------------------- chain/message keys
@@ -20,6 +22,13 @@ SenderMessageKey SenderChainKey::getSenderMessageKey() const {
 
 SenderChainKey SenderChainKey::getNext() const {
   return SenderChainKey(iteration_ + 1, calculateMAC(chainKey_, Bytes{0x02}));
+}
+
+std::pair<SenderMessageKey, SenderChainKey> SenderChainKey::advance() const {
+  const crypto::HmacSha256 key(chainKey_);
+  static constexpr uint8_t kMessageKeySeed[] = {0x01}, kChainKeySeed[] = {0x02};
+  return {SenderMessageKey(iteration_, key.mac(kMessageKeySeed)),
+          SenderChainKey(iteration_ + 1, key.mac(kChainKeySeed))};
 }
 
 // ---------------------------------------------------------------- state

@@ -10,3 +10,8 @@
 /* Self-tests are never run here; their operation counters in ecp.c are
  * unsynchronized globals. */
 #undef MBEDTLS_SELF_TEST
+
+/* SHA-256 on the ARMv8 Crypto Extensions where the CPU has them (Raspberry
+ * Pi 5, most phones/SBCs, Apple silicon), detected at run time; ignored on
+ * other architectures. Media hashing and every Signal HMAC use it. */
+#define MBEDTLS_SHA256_USE_ARMV8_A_CRYPTO_IF_PRESENT

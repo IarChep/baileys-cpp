@@ -116,3 +116,31 @@ TEST(CipherStream, AesCbcAndShaMatchOneShot) {
   (void)dec.update(ct);
   EXPECT_THROW(dec.finish(), std::runtime_error);
 }
+
+// The precomputed-key HMAC must match the one-shot one for any key length
+// (RFC 2104: keys over one block are hashed first) and any split of the data.
+TEST(Cipher, HmacSha256PrecomputedKey) {
+  // RFC 4231 case 6: 131-byte key
+  const Bytes longKey(131, 0xaa);
+  const std::string msg = "Test Using Larger Than Block-Size Key - Hash Key First";
+  const Bytes data(msg.begin(), msg.end());
+  EXPECT_EQ(toHex(hmacSha256(longKey, data)), "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54");
+  for (size_t keyLen : {0u, 1u, 32u, 64u, 65u, 200u}) {
+    const Bytes key = randomBytes(keyLen);
+    const HmacSha256 h(key);
+    EXPECT_EQ(h.mac(data), hmacSha256(key, data));
+    EXPECT_EQ(h.mac(data), hmacSha256(key, data));  // reusable
+    const std::span<const uint8_t> all(data);
+    EXPECT_EQ(h.mac({all.first(5), all.subspan(5, 20), all.subspan(25)}), hmacSha256(key, data));
+  }
+}
+
+TEST(Cipher, HkdfLengths) {
+  // RFC 5869 case 3: empty salt and info
+  EXPECT_EQ(toHex(hkdf(Bytes(22, 0x0b), 42, {}, {})),
+            "8da4e775a563c18f715f802a063c5a31b8a11f5c5ee1879ec3454e5f3c738d2d9d201395faa4b61a96c8");
+  const Bytes ikm = randomBytes(32), salt = randomBytes(32), info = {1, 2, 3};
+  const Bytes full = hkdf(ikm, 200, salt, info);
+  for (size_t n : {1u, 31u, 32u, 33u, 64u, 100u})
+    EXPECT_EQ(hkdf(ikm, n, salt, info), Bytes(full.begin(), full.begin() + static_cast<std::ptrdiff_t>(n)));
+}

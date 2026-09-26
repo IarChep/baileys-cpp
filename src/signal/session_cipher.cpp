@@ -1,6 +1,7 @@
 #include "signal/session_cipher.h"
 
 #include "WAProto.pb.h"
+#include "crypto/cipher.h"
 #include "signal/errors.h"
 #include "signal/session_builder.h"
 
@@ -172,9 +173,10 @@ void SessionCipher::fillMessageKeys(Chain& chain, int64_t counter) {
   if (counter - chain.chainKey.counter > 2000) throw SessionError("Over 2000 messages into the future!");
   while (chain.chainKey.counter < counter) {
     if (!chain.chainKey.key) throw SessionError("Chain closed");
-    const Bytes& key = *chain.chainKey.key;
-    chain.messageKeys[chain.chainKey.counter + 1] = calculateMAC(key, Bytes{1});
-    chain.chainKey.key = calculateMAC(key, Bytes{2});
+    const crypto::HmacSha256 key(*chain.chainKey.key);
+    static constexpr uint8_t kMessageKeySeed[] = {1}, kChainKeySeed[] = {2};
+    chain.messageKeys[chain.chainKey.counter + 1] = key.mac(kMessageKeySeed);
+    chain.chainKey.key = key.mac(kChainKeySeed);
     chain.chainKey.counter += 1;
   }
 }

@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "json.h"
@@ -30,6 +31,8 @@ class SenderChainKey {
   uint32_t getIteration() const { return iteration_; }
   SenderMessageKey getSenderMessageKey() const;  // HMAC(chainKey, 0x01)
   SenderChainKey getNext() const;                // HMAC(chainKey, 0x02)
+  // Both of the above, with the HMAC key set up once.
+  std::pair<SenderMessageKey, SenderChainKey> advance() const;
   const Bytes& getSeed() const { return chainKey_; }
 
  private:

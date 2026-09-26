@@ -1,4 +1,5 @@
 #pragma once
+#include <initializer_list>
 #include <span>
 
 #include "common.h"
@@ -25,6 +26,24 @@ namespace wa::crypto {
 [[nodiscard]] Bytes pbkdf2Sha256(const Bytes& password, const Bytes& salt, uint32_t iterations, size_t length);
 // Constant-time equality (MAC checks).
 [[nodiscard]] bool constantTimeEqual(const Bytes& a, const Bytes& b);
+
+// HMAC-SHA256 with the key absorbed once: every further MAC under the same
+// key (HKDF expand blocks, Signal chain keys) costs two compressions less.
+class HmacSha256 {
+ public:
+  explicit HmacSha256(std::span<const uint8_t> key);
+  ~HmacSha256();  // wipes the key state
+  HmacSha256(const HmacSha256&) = delete;
+  HmacSha256& operator=(const HmacSha256&) = delete;
+  [[nodiscard]] Bytes mac(std::span<const uint8_t> data) const { return mac({data}); }
+  // over the concatenation of `parts`
+  [[nodiscard]] Bytes mac(std::initializer_list<std::span<const uint8_t>> parts) const;
+
+ private:
+  // mbedtls_sha256_context after the ipad / opad block (not exposed here)
+  alignas(16) unsigned char inner_[128];
+  alignas(16) unsigned char outer_[128];
+};
 
 // ---- streaming (media files) ----
 

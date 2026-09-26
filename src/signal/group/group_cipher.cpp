@@ -129,11 +129,13 @@ SenderMessageKey GroupCipher::getSenderKey(SenderKeyState& state, uint32_t itera
   }
   if (iteration - chainKey.getIteration() > 2000) throw SignalError("Over 2000 messages into the future!");
   while (chainKey.getIteration() < iteration) {
-    state.addSenderMessageKey(chainKey.getSenderMessageKey());
-    chainKey = chainKey.getNext();
+    auto [skipped, next] = chainKey.advance();
+    state.addSenderMessageKey(std::move(skipped));
+    chainKey = std::move(next);
   }
-  state.setSenderChainKey(chainKey.getNext());
-  return chainKey.getSenderMessageKey();
+  auto [messageKey, next] = chainKey.advance();
+  state.setSenderChainKey(next);
+  return std::move(messageKey);
 }
 
 // --------------------------------------------------------- GroupSessionBuilder

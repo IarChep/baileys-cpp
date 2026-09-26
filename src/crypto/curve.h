@@ -20,5 +20,7 @@ struct KeyPair {
 [[nodiscard]] Bytes sign(const Bytes& priv, const Bytes& msg);
 [[nodiscard]] bool verify(const Bytes& pub, const Bytes& msg, const Bytes& sig);
 [[nodiscard]] Bytes signalPubKey(const Bytes& pub32);  // prepend 0x05 -> 33 bytes
-[[nodiscard]] Bytes rawPubKey(const Bytes& pub);       // strip 0x05 -> 32 bytes
+// "libsodium" (BAILEYS_WITH_SODIUM) or "monocypher": who does the curve math.
+[[nodiscard]] const char* curveBackend() noexcept;
+[[nodiscard]] Bytes rawPubKey(const Bytes& pub);  // strip 0x05 -> 32 bytes
 }  // namespace wa::crypto

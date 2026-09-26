@@ -4,12 +4,16 @@
 #include <mbedtls/ctr_drbg.h>
 #include <mbedtls/entropy.h>
 #include <mbedtls/gcm.h>
-#include <mbedtls/hkdf.h>
 #include <mbedtls/md.h>
 #include <mbedtls/pkcs5.h>
+#include <mbedtls/platform_util.h>
+#include <mbedtls/sha256.h>
+#include <mbedtls/sha512.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <mutex>
+#include <new>
 #include <stdexcept>
 #include <string>
 
@@ -109,16 +113,79 @@ Bytes randomBytes(size_t n) {
   return out;
 }
 
-Bytes sha256(const Bytes& data) { return digest(MBEDTLS_MD_SHA256, data); }
-Bytes sha512(const Bytes& data) { return digest(MBEDTLS_MD_SHA512, data); }
+Bytes sha256(const Bytes& data) {
+  Bytes out(32);
+  if (int rc = mbedtls_sha256(data.data(), data.size(), out.data(), 0); rc != 0) fail("SHA-256 failed", rc);
+  return out;
+}
+Bytes sha512(const Bytes& data) {
+  Bytes out(64);
+  if (int rc = mbedtls_sha512(data.data(), data.size(), out.data(), 0); rc != 0) fail("SHA-512 failed", rc);
+  return out;
+}
 Bytes md5(const Bytes& data) { return digest(MBEDTLS_MD_MD5, data); }
 
-Bytes hmacSha256(const Bytes& key, const Bytes& data) {
+// ------------------------------------------------------------- HMAC-SHA256
+
+static_assert(sizeof(mbedtls_sha256_context) <= 128 && alignof(mbedtls_sha256_context) <= 16);
+
+namespace {
+mbedtls_sha256_context* sha(unsigned char* storage) {
+  return std::launder(reinterpret_cast<mbedtls_sha256_context*>(storage));
+}
+const mbedtls_sha256_context* sha(const unsigned char* storage) {
+  return std::launder(reinterpret_cast<const mbedtls_sha256_context*>(storage));
+}
+void startWithPad(mbedtls_sha256_context* c, const uint8_t k[64], uint8_t x) {
+  uint8_t pad[64];
+  for (int i = 0; i < 64; ++i) pad[i] = k[i] ^ x;
+  mbedtls_sha256_init(c);
+  int rc = mbedtls_sha256_starts(c, 0);
+  if (rc == 0) rc = mbedtls_sha256_update(c, pad, sizeof pad);
+  mbedtls_platform_zeroize(pad, sizeof pad);
+  if (rc != 0) fail("HMAC-SHA256 setup failed", rc);
+}
+}  // namespace
+
+HmacSha256::HmacSha256(std::span<const uint8_t> key) {
+  uint8_t k[64] = {};  // RFC 2104: longer keys are hashed, shorter ones zero-padded
+  if (key.size() > sizeof k) {
+    if (int rc = mbedtls_sha256(key.data(), key.size(), k, 0); rc != 0) fail("HMAC-SHA256 key hash failed", rc);
+  } else {
+    std::copy(key.begin(), key.end(), k);
+  }
+  startWithPad(new (inner_) mbedtls_sha256_context, k, 0x36);
+  startWithPad(new (outer_) mbedtls_sha256_context, k, 0x5c);
+  mbedtls_platform_zeroize(k, sizeof k);
+}
+
+HmacSha256::~HmacSha256() {
+  mbedtls_sha256_free(sha(inner_));  // zeroizes
+  mbedtls_sha256_free(sha(outer_));
+}
+
+Bytes HmacSha256::mac(std::initializer_list<std::span<const uint8_t>> parts) const {
+  mbedtls_sha256_context c;
+  mbedtls_sha256_init(&c);
+  mbedtls_sha256_clone(&c, sha(inner_));
+  int rc = 0;
+  for (const auto& p : parts)
+    if (rc == 0 && !p.empty()) rc = mbedtls_sha256_update(&c, p.data(), p.size());
+  uint8_t innerHash[32];
+  if (rc == 0) rc = mbedtls_sha256_finish(&c, innerHash);
   Bytes out(32);
-  int rc = mbedtls_md_hmac(md(MBEDTLS_MD_SHA256), key.data(), key.size(), data.data(), data.size(), out.data());
+  if (rc == 0) {
+    mbedtls_sha256_clone(&c, sha(outer_));
+    rc = mbedtls_sha256_update(&c, innerHash, sizeof innerHash);
+  }
+  if (rc == 0) rc = mbedtls_sha256_finish(&c, out.data());
+  mbedtls_sha256_free(&c);
+  mbedtls_platform_zeroize(innerHash, sizeof innerHash);
   if (rc != 0) fail("HMAC-SHA256 failed", rc);
   return out;
 }
+
+Bytes hmacSha256(const Bytes& key, const Bytes& data) { return HmacSha256(key).mac(data); }
 
 Bytes hmacSha512(const Bytes& key, const Bytes& data) {
   Bytes out(64);
@@ -127,12 +194,19 @@ Bytes hmacSha512(const Bytes& key, const Bytes& data) {
   return out;
 }
 
+// RFC 5869 (an empty IKM is allowed: Baileys' finishInit uses one). An empty
+// salt is HashLen zeros, which HMAC pads to the same key block anyway.
 Bytes hkdf(const Bytes& ikm, size_t length, const Bytes& salt, const Bytes& info) {
-  // RFC 5869 allows an empty IKM (Baileys' finishInit uses one); mbedTLS accepts it.
-  Bytes out(length);
-  int rc = mbedtls_hkdf(md(MBEDTLS_MD_SHA256), salt.data(), salt.size(), ikm.data(), ikm.size(), info.data(),
-                        info.size(), out.data(), out.size());
-  if (rc != 0) fail("HKDF failed", rc);
+  if (length > 255 * 32) fail("HKDF output too long");
+  const HmacSha256 prk(HmacSha256(salt).mac(ikm));
+  Bytes out;
+  out.reserve(length);
+  Bytes t;
+  for (uint8_t i = 1; out.size() < length; ++i) {
+    const uint8_t counter[1] = {i};
+    t = prk.mac({t, info, counter});
+    out.insert(out.end(), t.begin(), t.begin() + static_cast<std::ptrdiff_t>(std::min(t.size(), length - out.size())));
+  }
   return out;
 }
 

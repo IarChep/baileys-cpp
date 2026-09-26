@@ -116,15 +116,30 @@ EncryptedMedia encryptMedia(const Bytes& plain, const MediaType& type, std::opti
   EncryptedMedia out;
   out.mediaKey = mediaKey ? *mediaKey : crypto::randomBytes(32);
   const MediaKeys keys = getMediaKeys(out.mediaKey, type);
-  out.encrypted = crypto::aesCbcEncrypt(plain, keys.cipherKey, keys.iv);
-  crypto::Sha256Stream hmac(&keys.macKey);
+  // One pass in cache-sized pieces: AES and the three hashes (plain,
+  // ciphertext MAC, ciphertext + MAC) see each piece while it is hot.
+  crypto::AesCbcStream aes(keys.cipherKey, keys.iv, true);
+  crypto::Sha256Stream plainSha, encSha, hmac(&keys.macKey);
   hmac.update(keys.iv);
-  hmac.update(out.encrypted);
+  out.encrypted.reserve(plain.size() + 16 + kMacLength);
+  auto emit = [&](const Bytes& ct) {
+    hmac.update(ct);
+    encSha.update(ct);
+    out.encrypted.insert(out.encrypted.end(), ct.begin(), ct.end());
+  };
+  constexpr size_t kPiece = 64 * 1024;
+  for (size_t off = 0; off < plain.size(); off += kPiece) {
+    const std::span<const uint8_t> piece(plain.data() + off, std::min(kPiece, plain.size() - off));
+    plainSha.update(piece);
+    emit(aes.update(piece));
+  }
+  emit(aes.finish());
   const Bytes mac = hmac.digest();
   out.mac = Bytes(mac.begin(), mac.begin() + kMacLength);
   out.encrypted.insert(out.encrypted.end(), out.mac.begin(), out.mac.end());
-  out.fileSha256 = crypto::sha256(plain);
-  out.fileEncSha256 = crypto::sha256(out.encrypted);
+  encSha.update(out.mac);
+  out.fileSha256 = plainSha.digest();
+  out.fileEncSha256 = encSha.digest();
   out.fileLength = plain.size();
   return out;
 }
