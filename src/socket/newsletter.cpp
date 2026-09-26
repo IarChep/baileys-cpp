@@ -83,7 +83,7 @@ NewsletterMetadata NewsletterSocket::newsletterCreate(const std::string& name,
                                                       const std::optional<std::string>& description) {
   const std::string vars = "{\"input\":{\"name\":" + jsonStr(name) +
                            ",\"description\":" + (description ? jsonStr(*description) : "null") + "}}";
-  const std::string raw = executeWMexQuery(vars, mex::QueryIds::CREATE, mex::XWAPaths::newsletter_create);
+  const std::string raw = executeWMexQuery(vars, mex::QueryIds::Create, mex::XWAPaths::NewsletterCreate);
   const json::Doc doc(raw);
   if (!yyjson_is_obj(doc.root())) throw WaError("Failed to newsletter create, unexpected response structure.", 400);
   return parseNewsletter(doc.root());
@@ -99,11 +99,11 @@ std::string NewsletterSocket::newsletterUpdate(const std::string& jid, const New
   add("picture", updates.picture);
   u += "\"settings\":null}";
   return executeWMexQuery("{\"newsletter_id\":" + jsonStr(jid) + ",\"updates\":" + u + "}",
-                          mex::QueryIds::UPDATE_METADATA, "xwa2_newsletter_update");
+                          mex::QueryIds::UpdateMetadata, "xwa2_newsletter_update");
 }
 
 std::string NewsletterSocket::newsletterSubscribers(const std::string& jid) {
-  return executeWMexQuery(idVars(jid), mex::QueryIds::SUBSCRIBERS, mex::XWAPaths::newsletter_subscribers);
+  return executeWMexQuery(idVars(jid), mex::QueryIds::Subscribers, mex::XWAPaths::NewsletterSubscribers);
 }
 
 std::optional<NewsletterMetadata> NewsletterSocket::newsletterMetadata(const std::string& type, const std::string& key) {
@@ -112,7 +112,7 @@ std::optional<NewsletterMetadata> NewsletterSocket::newsletterMetadata(const std
   const std::string vars =
       "{\"fetch_creation_time\":true,\"fetch_full_image\":true,\"fetch_viewer_metadata\":true,\"input\":{\"key\":" +
       jsonStr(key) + ",\"type\":" + jsonStr(upper) + "}}";
-  const std::string raw = executeWMexQuery(vars, mex::QueryIds::METADATA, mex::XWAPaths::newsletter_metadata);
+  const std::string raw = executeWMexQuery(vars, mex::QueryIds::Metadata, mex::XWAPaths::NewsletterMetadata);
   const json::Doc doc(raw);
   yyjson_val* r = doc.root();
   if (!yyjson_is_obj(r)) return std::nullopt;
@@ -123,19 +123,19 @@ std::optional<NewsletterMetadata> NewsletterSocket::newsletterMetadata(const std
 }
 
 std::string NewsletterSocket::newsletterFollow(const std::string& jid) {
-  return executeWMexQuery(idVars(jid), mex::QueryIds::FOLLOW, mex::XWAPaths::newsletter_join_v2);
+  return executeWMexQuery(idVars(jid), mex::QueryIds::Follow, mex::XWAPaths::NewsletterJoinV2);
 }
 
 std::string NewsletterSocket::newsletterUnfollow(const std::string& jid) {
-  return executeWMexQuery(idVars(jid), mex::QueryIds::UNFOLLOW, mex::XWAPaths::newsletter_leave_v2);
+  return executeWMexQuery(idVars(jid), mex::QueryIds::Unfollow, mex::XWAPaths::NewsletterLeaveV2);
 }
 
 std::string NewsletterSocket::newsletterMute(const std::string& jid) {
-  return executeWMexQuery(idVars(jid), mex::QueryIds::MUTE, mex::XWAPaths::newsletter_mute_v2);
+  return executeWMexQuery(idVars(jid), mex::QueryIds::Mute, mex::XWAPaths::NewsletterMuteV2);
 }
 
 std::string NewsletterSocket::newsletterUnmute(const std::string& jid) {
-  return executeWMexQuery(idVars(jid), mex::QueryIds::UNMUTE, mex::XWAPaths::newsletter_unmute_v2);
+  return executeWMexQuery(idVars(jid), mex::QueryIds::Unmute, mex::XWAPaths::NewsletterUnmuteV2);
 }
 
 std::string NewsletterSocket::newsletterUpdateName(const std::string& jid, const std::string& name) {
@@ -192,23 +192,23 @@ std::optional<std::string> NewsletterSocket::subscribeNewsletterUpdates(const st
 }
 
 int64_t NewsletterSocket::newsletterAdminCount(const std::string& jid) {
-  const std::string raw = executeWMexQuery(idVars(jid), mex::QueryIds::ADMIN_COUNT, mex::XWAPaths::newsletter_admin_count);
+  const std::string raw = executeWMexQuery(idVars(jid), mex::QueryIds::AdminCount, mex::XWAPaths::NewsletterAdminCount);
   const json::Doc doc(raw);
   return integer(json::get(doc.root(), "admin_count")).value_or(0);
 }
 
 void NewsletterSocket::newsletterChangeOwner(const std::string& jid, const std::string& newOwnerJid) {
   executeWMexQuery("{\"newsletter_id\":" + jsonStr(jid) + ",\"user_id\":" + jsonStr(newOwnerJid) + "}",
-                   mex::QueryIds::CHANGE_OWNER, mex::XWAPaths::newsletter_change_owner);
+                   mex::QueryIds::ChangeOwner, mex::XWAPaths::NewsletterChangeOwner);
 }
 
 void NewsletterSocket::newsletterDemote(const std::string& jid, const std::string& userJid) {
   executeWMexQuery("{\"newsletter_id\":" + jsonStr(jid) + ",\"user_id\":" + jsonStr(userJid) + "}",
-                   mex::QueryIds::DEMOTE, mex::XWAPaths::newsletter_demote);
+                   mex::QueryIds::Demote, mex::XWAPaths::NewsletterDemote);
 }
 
 void NewsletterSocket::newsletterDelete(const std::string& jid) {
-  executeWMexQuery(idVars(jid), mex::QueryIds::DELETE, mex::XWAPaths::newsletter_delete_v2);
+  executeWMexQuery(idVars(jid), mex::QueryIds::Delete, mex::XWAPaths::NewsletterDeleteV2);
 }
 
 }  // namespace wa::socket

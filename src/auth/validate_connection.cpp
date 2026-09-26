@@ -337,7 +337,7 @@ PairingResult configureSuccessfulPairing(const BinaryNode& stanza, const AuthCre
 
   BinaryNode reply;
   reply.tag = "iq";
-  reply.attrs = {{"to", binary::S_WHATSAPP_NET}, {"type", "result"}, {"id", msgId}};
+  reply.attrs = {{"to", binary::kSWhatsAppNet}, {"type", "result"}, {"id", msgId}};
   BinaryNode deviceIdentityReply;
   deviceIdentityReply.tag = "device-identity";
   deviceIdentityReply.attrs = {{"key-index", std::to_string(deviceIdentity.keyindex())}};

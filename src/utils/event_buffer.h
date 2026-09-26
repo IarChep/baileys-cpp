@@ -154,8 +154,8 @@ class EventBuffer : public EventEmitter::Interceptor {
   uint64_t process(std::function<void(const EventBatch&)> handler);
   void removeProcessHandler(uint64_t id);
 
-  static constexpr auto BUFFER_TIMEOUT = std::chrono::milliseconds(30'000);
-  static constexpr size_t MAX_HISTORY_CACHE_SIZE = 10'000;
+  static constexpr auto kBufferTimeout = std::chrono::milliseconds(30'000);
+  static constexpr size_t kMaxHistoryCacheSize = 10'000;
 
  private:
   friend class Scope;

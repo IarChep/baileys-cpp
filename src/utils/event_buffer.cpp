@@ -143,7 +143,7 @@ void EventBuffer::buffer() {
     bufferCount_ = 0;
     const uint64_t gen = ++bufferGen_;
     if (schedule_)
-      schedule_(BUFFER_TIMEOUT, [this, gen]() {
+      schedule_(kBufferTimeout, [this, gen]() {
         {
           std::lock_guard<std::mutex> lk2(mtx_);
           if (gen != bufferGen_ || !buffering_) return;
@@ -182,7 +182,7 @@ bool EventBuffer::flush() {
     ++bufferGen_;
     flushPending_ = false;
     ++flushPendingGen_;
-    if (historyCache_.size() > MAX_HISTORY_CACHE_SIZE) historyCache_.clear();
+    if (historyCache_.size() > kMaxHistoryCacheSize) historyCache_.clear();
     // undecided conditional chat updates wait for the next buffer
     BufferedEventData next;
     data_.chatUpdates.forEach([&](const std::string& id, const BufferedEventData::PendingChatUpdate& u) {

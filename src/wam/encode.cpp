@@ -9,7 +9,7 @@ namespace wa::wam {
 
 namespace {
 
-constexpr int FLAG_BYTE = 8, FLAG_GLOBAL = 0, FLAG_EVENT = 1, FLAG_FIELD = 2, FLAG_EXTENDED = 4;
+constexpr int kFlagByte = 8, FLAG_GLOBAL = 0, FLAG_EVENT = 1, FLAG_FIELD = 2, FLAG_EXTENDED = 4;
 
 void putLE(Bytes& b, uint64_t v, int n) {
   for (int i = 0; i < n; ++i) b.push_back(static_cast<uint8_t>(v >> (8 * i)));
@@ -20,7 +20,7 @@ void header(Bytes& b, int key, int flag) {
     b.push_back(static_cast<uint8_t>(flag));
     b.push_back(static_cast<uint8_t>(key));
   } else {
-    b.push_back(static_cast<uint8_t>(flag | FLAG_BYTE));
+    b.push_back(static_cast<uint8_t>(flag | kFlagByte));
     putLE(b, static_cast<uint16_t>(key), 2);
   }
 }

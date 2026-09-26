@@ -43,11 +43,11 @@ FullJid jidDecode(std::string_view jid) {
   r.user = std::string(user);
 
   if (r.server == "lid") {
-    r.domainType = LID;
+    r.domainType = kLid;
   } else if (r.server == "hosted") {
-    r.domainType = HOSTED;
+    r.domainType = kHosted;
   } else if (r.server == "hosted.lid") {
-    r.domainType = HOSTED_LID;
+    r.domainType = kHostedLid;
   } else if (r.agent) {
     r.domainType = r.agent;
   }
@@ -56,9 +56,9 @@ FullJid jidDecode(std::string_view jid) {
 
 std::string serverFromDomainType(int domainType) {
   switch (domainType) {
-    case LID: return "lid";
-    case HOSTED: return "hosted";
-    case HOSTED_LID: return "hosted.lid";
+    case kLid: return "lid";
+    case kHosted: return "hosted";
+    case kHostedLid: return "hosted.lid";
     default: return "s.whatsapp.net";
   }
 }

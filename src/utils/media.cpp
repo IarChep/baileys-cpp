@@ -16,10 +16,10 @@ using binary::node;
 using google::protobuf::FieldDescriptor;
 
 namespace {
-constexpr size_t AES_CHUNK_SIZE = 16;
-constexpr size_t MAC_LENGTH = 10;
+constexpr size_t kAesChunkSize = 16;
+constexpr size_t kMacLength = 10;
 
-uint64_t toSmallestChunkSize(uint64_t n) { return n / AES_CHUNK_SIZE * AES_CHUNK_SIZE; }
+uint64_t toSmallestChunkSize(uint64_t n) { return n / kAesChunkSize * kAesChunkSize; }
 Bytes toBytes(const std::string& s) { return Bytes(s.begin(), s.end()); }
 std::string toStr(const Bytes& b) { return std::string(b.begin(), b.end()); }
 
@@ -121,7 +121,7 @@ EncryptedMedia encryptMedia(const Bytes& plain, const MediaType& type, std::opti
   hmac.update(keys.iv);
   hmac.update(out.encrypted);
   const Bytes mac = hmac.digest();
-  out.mac = Bytes(mac.begin(), mac.begin() + MAC_LENGTH);
+  out.mac = Bytes(mac.begin(), mac.begin() + kMacLength);
   out.encrypted.insert(out.encrypted.end(), out.mac.begin(), out.mac.end());
   out.fileSha256 = crypto::sha256(plain);
   out.fileEncSha256 = crypto::sha256(out.encrypted);
@@ -137,7 +137,7 @@ MediaDecryptor::MediaDecryptor(const MediaKeys& keys, Sink sink, uint64_t startB
   if (startByte_) {
     const uint64_t chunk = toSmallestChunkSize(startByte_);
     if (chunk) {
-      startChunk_ = chunk - AES_CHUNK_SIZE;
+      startChunk_ = chunk - kAesChunkSize;
       bytesFetched_ = chunk;
       firstBlockIsIV_ = true;
     }
@@ -151,7 +151,7 @@ MediaDecryptor::MediaDecryptor(const MediaKeys& keys, Sink sink, uint64_t startB
 MediaDecryptor::~MediaDecryptor() = default;
 
 std::string MediaDecryptor::rangeHeader() const {
-  const uint64_t endChunk = endByte_ ? toSmallestChunkSize(endByte_) + AES_CHUNK_SIZE : 0;
+  const uint64_t endChunk = endByte_ ? toSmallestChunkSize(endByte_) + kAesChunkSize : 0;
   if (!startChunk_ && !endChunk) return "";
   return "bytes=" + std::to_string(startChunk_) + "-" + (endChunk ? std::to_string(endChunk) : "");
 }
@@ -180,8 +180,8 @@ void MediaDecryptor::update(const uint8_t* chunk, size_t len) {
   if (!aes_) {
     Bytes iv = keys_.iv;
     if (firstBlockIsIV_) {
-      iv.assign(data.begin(), data.begin() + AES_CHUNK_SIZE);
-      data.erase(data.begin(), data.begin() + AES_CHUNK_SIZE);
+      iv.assign(data.begin(), data.begin() + kAesChunkSize);
+      data.erase(data.begin(), data.begin() + kAesChunkSize);
     }
     // a ranged download that stops before EOF has no padding to strip
     aes_ = std::make_unique<crypto::AesCbcStream>(keys_.cipherKey, iv, false, endByte_ == 0);
@@ -194,16 +194,16 @@ void MediaDecryptor::finish() {
   if (!aes_) throw WaError("media download returned no data", 404);
   if (hmac_) {
     // the file is ciphertext || mac(10): the MAC is what is left over
-    if (remaining_.size() != MAC_LENGTH) throw WaError("invalid media file: bad length", 500);
+    if (remaining_.size() != kMacLength) throw WaError("invalid media file: bad length", 500);
     const Bytes mac = hmac_->digest();
-    if (!crypto::constantTimeEqual(Bytes(mac.begin(), mac.begin() + MAC_LENGTH), remaining_))
+    if (!crypto::constantTimeEqual(Bytes(mac.begin(), mac.begin() + kMacLength), remaining_))
       throw WaError("media MAC mismatch", 500);
   }
   push(aes_->finish());
 }
 
 std::string getUrlFromDirectPath(const std::string& directPath, const std::string& host, const std::string& scheme) {
-  return scheme + "://" + (host.empty() ? DEF_MEDIA_HOST : host) + directPath;
+  return scheme + "://" + (host.empty() ? kDefaultMediaHost : host) + directPath;
 }
 
 namespace {
@@ -244,7 +244,7 @@ void downloadContentFromMessage(const DownloadableMessage& media, const MediaTyp
   http.proxy = opts.proxy;
   http.timeoutSecs = opts.timeoutSecs;
   http.headers = opts.headers;
-  http.headers["Origin"] = DEFAULT_ORIGIN;
+  http.headers["Origin"] = kDefaultOrigin;
   if (const std::string range = dec.rangeHeader(); !range.empty()) http.headers["Range"] = range;
 
   bool decrypting = true;

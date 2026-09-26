@@ -65,9 +65,9 @@ enum DisconnectReason {
 };
 
 // Defaults/index.ts
-constexpr uint32_t MIN_PREKEY_COUNT = 5;
-constexpr uint32_t INITIAL_PREKEY_COUNT = 812;
-constexpr int UPLOAD_TIMEOUT_MS = 30'000;
+constexpr uint32_t kMinPreKeyCount = 5;
+constexpr uint32_t kInitialPreKeyCount = 812;
+constexpr int kUploadTimeoutMs = 30'000;
 
 // What the MAIN thread should do once a WASocket finishes.
 enum class NextAction { None, Reconnect, Exit };
@@ -114,7 +114,7 @@ class WASocket {
   void logout(const std::string& msg = "");
 
   int getAvailablePreKeysOnServer();
-  void uploadPreKeys(uint32_t count = MIN_PREKEY_COUNT);
+  void uploadPreKeys(uint32_t count = kMinPreKeyCount);
   void uploadPreKeysToServerIfRequired();
   void digestKeyBundle();
   void rotateSignedPreKey();

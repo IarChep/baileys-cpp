@@ -12,7 +12,7 @@
 // Port of Baileys/src/Utils/tc-token-utils.ts (trusted-contact privacy tokens).
 namespace wa::utils {
 
-inline constexpr const char* TC_TOKEN_INDEX_KEY = "__index";
+inline constexpr const char* kTcTokenIndexKey = "__index";
 
 // Key-store value of 'tctoken': {token: Buffer, timestamp?: string, senderTimestamp?: number}
 struct TcTokenEntry {

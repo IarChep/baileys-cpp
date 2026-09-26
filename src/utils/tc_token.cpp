@@ -13,8 +13,8 @@ namespace wa::utils {
 using namespace binary;
 
 namespace {
-constexpr int64_t TC_TOKEN_BUCKET_DURATION = 604800;  // 7 days
-constexpr int64_t TC_TOKEN_NUM_BUCKETS = 4;
+constexpr int64_t kTcTokenBucketDuration = 604800;  // 7 days
+constexpr int64_t kTcTokenNumBuckets = 4;
 
 bool isRegularUser(const std::string& jid) {
   if (jid.empty()) return false;
@@ -51,7 +51,7 @@ TcTokenEntry decodeTcToken(std::string_view text) {
 }
 
 std::vector<std::string> readTcTokenIndex(auth::SignalKeyStore& keys) {
-  auto v = keys.getOne(auth::KeyType::TcToken, TC_TOKEN_INDEX_KEY);
+  auto v = keys.getOne(auth::KeyType::TcToken, kTcTokenIndexKey);
   if (!v) return {};
   try {
     const Bytes token = decodeTcToken(*v).token;
@@ -61,7 +61,7 @@ std::vector<std::string> readTcTokenIndex(auth::SignalKeyStore& keys) {
     json::forEachElement(d.root(), [&](yyjson_val* e) {
       if (yyjson_is_str(e)) {
         std::string s = json::getString(e);
-        if (!s.empty() && s != TC_TOKEN_INDEX_KEY) out.push_back(std::move(s));
+        if (!s.empty() && s != kTcTokenIndexKey) out.push_back(std::move(s));
       }
     });
     return out;
@@ -74,7 +74,7 @@ std::string buildMergedTcTokenIndexWrite(auth::SignalKeyStore& keys, const std::
   std::vector<std::string> merged = readTcTokenIndex(keys);  // Set keeps insertion order
   std::set<std::string> seen(merged.begin(), merged.end());
   for (const auto& j : added)
-    if (!j.empty() && j != TC_TOKEN_INDEX_KEY && seen.insert(j).second) merged.push_back(j);
+    if (!j.empty() && j != kTcTokenIndexKey && seen.insert(j).second) merged.push_back(j);
   json::Writer w;
   auto* arr = w.array();
   for (const auto& j : merged) w.push(arr, w.str(j));
@@ -85,8 +85,8 @@ std::string buildMergedTcTokenIndexWrite(auth::SignalKeyStore& keys, const std::
 bool isTcTokenExpired(std::optional<int64_t> ts) {
   if (!ts) return true;
   const int64_t now = unixTimestampSeconds();
-  const int64_t cutoffBucket = now / TC_TOKEN_BUCKET_DURATION - (TC_TOKEN_NUM_BUCKETS - 1);
-  return *ts < cutoffBucket * TC_TOKEN_BUCKET_DURATION;
+  const int64_t cutoffBucket = now / kTcTokenBucketDuration - (kTcTokenNumBuckets - 1);
+  return *ts < cutoffBucket * kTcTokenBucketDuration;
 }
 
 bool isTcTokenExpired(const std::optional<std::string>& ts) {
@@ -100,7 +100,7 @@ bool isTcTokenExpired(const std::optional<std::string>& ts) {
 
 bool shouldSendNewTcToken(std::optional<int64_t> senderTimestamp) {
   if (!senderTimestamp) return true;
-  return unixTimestampSeconds() / TC_TOKEN_BUCKET_DURATION > *senderTimestamp / TC_TOKEN_BUCKET_DURATION;
+  return unixTimestampSeconds() / kTcTokenBucketDuration > *senderTimestamp / kTcTokenBucketDuration;
 }
 
 std::string resolveTcTokenJid(const std::string& jid, signal::LIDMappingStore& lids) {

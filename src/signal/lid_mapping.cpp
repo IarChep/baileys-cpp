@@ -165,7 +165,7 @@ std::vector<LIDMapping> LIDMappingStore::getPNsForLIDs(const std::vector<std::st
     if (pnUser.empty() || !seen.insert(lid).second) return;
     // Baileys always writes the device here, ":0" included.
     const std::string pn = pnUser + ":" + std::to_string(d.device) + "@" +
-                           (d.domainType == binary::HOSTED_LID ? "hosted" : "s.whatsapp.net");
+                           (d.domainType == binary::kHostedLid ? "hosted" : "s.whatsapp.net");
     out.push_back({pn, lid});
   };
   struct Pending {

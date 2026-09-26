@@ -55,7 +55,7 @@ bool SenderKeyState::hasSenderMessageKey(uint32_t iteration) const {
 
 void SenderKeyState::addSenderMessageKey(const SenderMessageKey& key) {
   s_.senderMessageKeys.emplace_back(key.getIteration(), key.getSeed());
-  if (s_.senderMessageKeys.size() > MAX_MESSAGE_KEYS)
+  if (s_.senderMessageKeys.size() > kMaxMessageKeys)
     s_.senderMessageKeys.erase(s_.senderMessageKeys.begin());
 }
 
@@ -80,7 +80,7 @@ SenderKeyState* SenderKeyRecord::getSenderKeyState(std::optional<uint32_t> keyId
 void SenderKeyRecord::addSenderKeyState(uint32_t id, uint32_t iteration, const Bytes& chainKey,
                                         const Bytes& signatureKey) {
   states_.emplace_back(id, iteration, chainKey, signatureKey, Bytes{});
-  if (states_.size() > MAX_STATES) states_.erase(states_.begin());
+  if (states_.size() > kMaxStates) states_.erase(states_.begin());
 }
 
 void SenderKeyRecord::setSenderKeyState(uint32_t id, uint32_t iteration, const Bytes& chainKey,

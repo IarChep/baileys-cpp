@@ -16,10 +16,22 @@ TEST(Jid, DecodeRoundTrip) {
 }
 
 TEST(Jid, DecodeDomainTypes) {
-  EXPECT_EQ(jidDecode("1:2@lid").domainType, LID);
-  EXPECT_EQ(jidDecode("1@hosted").domainType, HOSTED);
-  EXPECT_EQ(jidDecode("1@hosted.lid").domainType, HOSTED_LID);
-  EXPECT_EQ(jidDecode("1@s.whatsapp.net").domainType, WHATSAPP);
+  EXPECT_EQ(jidDecode("1:2@lid").domainType, kLid);
+  EXPECT_EQ(jidDecode("1@hosted").domainType, kHosted);
+  EXPECT_EQ(jidDecode("1@hosted.lid").domainType, kHostedLid);
+  EXPECT_EQ(jidDecode("1@s.whatsapp.net").domainType, kWhatsApp);
   EXPECT_FALSE(jidDecode("1@s.whatsapp.net").hasDevice);
   EXPECT_TRUE(jidDecode("1:0@s.whatsapp.net").hasDevice);
+}
+
+#include "baileys_compat.h"
+
+// Baileys' names stay available as aliases of the kCamelCase constants.
+TEST(Compat, BaileysConstantNames) {
+  EXPECT_STREQ(wa::binary::S_WHATSAPP_NET, "@s.whatsapp.net");
+  EXPECT_STREQ(wa::binary::PSA_WID, wa::binary::kPsaWid);
+  EXPECT_EQ(wa::binary::LID, wa::binary::kLid);
+  EXPECT_EQ(wa::socket::INITIAL_PREKEY_COUNT, 812u);
+  EXPECT_STREQ(wa::utils::DEFAULT_ORIGIN, "https://web.whatsapp.com");
+  EXPECT_EQ(wa::utils::MAX_SYNC_ATTEMPTS, wa::utils::kMaxSyncAttempts);
 }

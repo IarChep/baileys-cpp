@@ -16,7 +16,7 @@ std::string WASocket::executeWMexQuery(const std::string& variablesJson, const s
                                        const std::string& dataPath) {
   const std::string body = "{\"variables\":" + variablesJson + "}";
   const BinaryNode result = query(node(
-      "iq", {{"id", generateMessageTag()}, {"type", "get"}, {"to", binary::S_WHATSAPP_NET}, {"xmlns", "w:mex"}},
+      "iq", {{"id", generateMessageTag()}, {"type", "get"}, {"to", binary::kSWhatsAppNet}, {"xmlns", "w:mex"}},
       std::vector<BinaryNode>{node("query", {{"query_id", queryId}}, Bytes(body.begin(), body.end()))}));
   const BinaryNode* child = binary::getChild(result, "result");
   const Bytes* content = child ? std::get_if<Bytes>(&child->content) : nullptr;
@@ -48,8 +48,8 @@ std::string WASocket::executeWMexQuery(const std::string& variablesJson, const s
 }
 
 ConnectionUpdate::ReachoutTimelock WASocket::fetchAccountReachoutTimelock() {
-  const std::string raw = executeWMexQuery("{}", mex::QueryIds::REACHOUT_TIMELOCK,
-                                           mex::XWAPaths::fetch_account_reachout_timelock);
+  const std::string raw = executeWMexQuery("{}", mex::QueryIds::ReachoutTimelock,
+                                           mex::XWAPaths::FetchAccountReachoutTimelock);
   const json::Doc doc(raw);
   ConnectionUpdate::ReachoutTimelock t;
   t.enforcementType = "DEFAULT";
@@ -70,8 +70,8 @@ ConnectionUpdate::ReachoutTimelock WASocket::fetchAccountReachoutTimelock() {
 }
 
 std::string WASocket::fetchNewChatMessageCap() {
-  return executeWMexQuery(R"({"input":{"type":"INDIVIDUAL_NEW_CHAT_MSG"}})", mex::QueryIds::MESSAGE_CAPPING_INFO,
-                          mex::XWAPaths::message_capping_info);
+  return executeWMexQuery(R"({"input":{"type":"INDIVIDUAL_NEW_CHAT_MSG"}})", mex::QueryIds::MessageCappingInfo,
+                          mex::XWAPaths::MessageCappingInfo);
 }
 
 }  // namespace wa::socket

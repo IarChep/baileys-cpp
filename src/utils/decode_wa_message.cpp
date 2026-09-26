@@ -214,7 +214,7 @@ void decryptMessageNode(const BinaryNode& stanza, DecodedMessage& decoded, signa
     }
   }
 
-  if (!decryptables && !full.key.isViewOnce) setStub(NO_MESSAGE_FOUND_ERROR_TEXT);
+  if (!decryptables && !full.key.isViewOnce) setStub(kNoMessageFoundErrorText);
 }
 
 BinaryNode buildAckStanza(const BinaryNode& n, int errorCode, const std::string& meId) {

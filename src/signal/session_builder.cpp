@@ -97,7 +97,7 @@ SessionEntry SessionBuilder::initSession(bool isInitiator,
   session.indexInfo.used = now;
   session.indexInfo.remoteIdentityKey = theirIdentityPubKey;
   session.indexInfo.baseKey = isInitiator ? ourEphemeralKey->pubKey : *theirEphemeralPubKey;
-  session.indexInfo.baseKeyType = isInitiator ? BaseKeyType::OURS : BaseKeyType::THEIRS;
+  session.indexInfo.baseKeyType = isInitiator ? BaseKeyType::Ours : BaseKeyType::Theirs;
   session.indexInfo.closed = -1;
   // The initiator sets its first sending chain now; the responder derives it
   // on its first ratchet step with the remote's ephemeral key.
@@ -112,7 +112,7 @@ void SessionBuilder::calculateSendingRatchet(SessionEntry& session, const Bytes&
       deriveSecrets(sharedSecret, ratchet.rootKey, toBytes("WhisperRatchet"));
   Chain chain;
   chain.chainKey = ChainKey{-1, masterKey[1]};
-  chain.chainType = ChainType::SENDING;
+  chain.chainType = ChainType::Sending;
   session.addChain(ratchet.ephemeralKeyPair.pubKey, std::move(chain));
   ratchet.rootKey = masterKey[0];
 }

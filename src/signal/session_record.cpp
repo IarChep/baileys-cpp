@@ -140,7 +140,7 @@ SessionRecord SessionRecord::deserialize(std::string_view text) {
 
 SessionRecord SessionRecord::deserialize(yyjson_val* data) {
   yyjson_val* version = json::get(data, "version");
-  const bool isV1 = version && yyjson_is_str(version) && json::getString(version) == SESSION_RECORD_VERSION;
+  const bool isV1 = version && yyjson_is_str(version) && json::getString(version) == kSessionRecordVersion;
   // The only migration (-> v1) runs for version-less records: sessions without
   // a registrationId inherit the record-level one.
   std::optional<uint32_t> legacyRegistrationId;
@@ -164,7 +164,7 @@ yyjson_mut_val* SessionRecord::serialize(Writer& w) const {
   for (const std::string& key : sessions_.keys()) w.set(sessions, key, sessions_.find(key)->serialize(w));
   yyjson_mut_val* out = w.object();
   w.set(out, "_sessions", sessions);
-  w.set(out, "version", w.str(SESSION_RECORD_VERSION));
+  w.set(out, "version", w.str(kSessionRecordVersion));
   return out;
 }
 
@@ -180,7 +180,7 @@ bool SessionRecord::haveOpenSession() {
 
 SessionEntry* SessionRecord::getSession(const Bytes& key) {
   SessionEntry* session = sessions_.find(base64Encode(key));
-  if (session && session->indexInfo.baseKeyType == BaseKeyType::OURS)
+  if (session && session->indexInfo.baseKeyType == BaseKeyType::Ours)
     throw SignalError("Tried to lookup a session using our basekey");
   return session;
 }
@@ -216,7 +216,7 @@ void SessionRecord::closeSession(SessionEntry& session) {
 void SessionRecord::openSession(SessionEntry& session) { session.indexInfo.closed = -1; }
 
 void SessionRecord::removeOldSessions() {
-  while (sessions_.size() > CLOSED_SESSIONS_MAX) {
+  while (sessions_.size() > kClosedSessionsMax) {
     std::optional<std::string> oldestKey;
     const SessionEntry* oldest = nullptr;
     for (const std::string& key : sessions_.keys()) {

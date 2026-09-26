@@ -458,9 +458,9 @@ TEST(Messages, TcTokenStorage) {
   EXPECT_FALSE(utils::shouldSendNewTcToken(utils::unixTimestampSeconds()));
 
   // index merge keeps order and dedupes
-  keys.setOne(auth::KeyType::TcToken, utils::TC_TOKEN_INDEX_KEY,
+  keys.setOne(auth::KeyType::TcToken, utils::kTcTokenIndexKey,
               utils::buildMergedTcTokenIndexWrite(keys, {"a@lid", "b@lid"}));
-  keys.setOne(auth::KeyType::TcToken, utils::TC_TOKEN_INDEX_KEY,
+  keys.setOne(auth::KeyType::TcToken, utils::kTcTokenIndexKey,
               utils::buildMergedTcTokenIndexWrite(keys, {"b@lid", "c@lid"}));
   EXPECT_EQ(utils::readTcTokenIndex(keys), (std::vector<std::string>{"a@lid", "b@lid", "c@lid"}));
 }

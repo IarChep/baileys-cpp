@@ -20,11 +20,11 @@ using binary::attrOr;
 using binary::BinaryNode;
 using binary::firstChildTag;
 using binary::node;
-using binary::S_WHATSAPP_NET;
+using binary::kSWhatsAppNet;
 using Clock = std::chrono::steady_clock;
 
 namespace {
-constexpr uint8_t NOISE_WA_HEADER[] = {87, 65, 6, 3};
+constexpr uint8_t kNoiseWaHeader[] = {87, 65, 6, 3};
 
 // generics.ts generateMdTagPrefix: `${u16be}.${u16be}-` from 4 random bytes.
 std::string generateMdTagPrefix() {
@@ -92,7 +92,7 @@ WASocket::WASocket(auth::Config cfg, auth::AuthState& authState)
   ephemeral_ = crypto::generateKeyPair();
   tagPrefix_ = generateMdTagPrefix();
 
-  Bytes header(std::begin(NOISE_WA_HEADER), std::end(NOISE_WA_HEADER));
+  Bytes header(std::begin(kNoiseWaHeader), std::end(kNoiseWaHeader));
   noise_ = std::make_unique<noise::NoiseHandler>(ephemeral_, header, auth_.creds.routingInfo,
                                                  cfg_.noiseCertRootKey);
 
@@ -102,7 +102,7 @@ WASocket::WASocket(auth::Config cfg, auth::AuthState& authState)
   WsOptions wsOpts;
   if (cfg_.waWebSocketUrl.rfind("wss://", 0) == 0) wsOpts.tlsCaFile = resolveTlsCaFile(cfg_.tlsCaFile);
   wsOpts.proxy = cfg_.agent;
-  wsOpts.origin = utils::DEFAULT_ORIGIN;
+  wsOpts.origin = utils::kDefaultOrigin;
   wsOpts.headers = cfg_.options.headers;
   wsOpts.connectTimeoutMs = cfg_.connectTimeoutMs;
   wsOpts.logger = logSink_;
@@ -571,7 +571,7 @@ std::string WASocket::requestPairingCode(const std::string& phoneNumber,
   const std::string platformId = auth::getCompanionPlatformId(cfg_.browser);
   auto bytes = [](const std::string& s) { return Bytes(s.begin(), s.end()); };
   sendNode(node(
-      "iq", {{"to", S_WHATSAPP_NET}, {"type", "set"}, {"id", generateMessageTag()}, {"xmlns", "md"}},
+      "iq", {{"to", kSWhatsAppNet}, {"type", "set"}, {"id", generateMessageTag()}, {"xmlns", "md"}},
       std::vector<BinaryNode>{node(
           "link_code_companion_reg",
           {{"jid", meId}, {"stage", "companion_hello"}, {"should_show_push_notification", "true"}},
@@ -630,7 +630,7 @@ void WASocket::registerSocketEndHandler(SocketEndHandler handler) {
 
 BinaryNode WASocket::sendWAMBuffer(const Bytes& wamBuffer) {
   const auto now = std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
-  return query(node("iq", {{"to", S_WHATSAPP_NET}, {"id", generateMessageTag()}, {"xmlns", "w:stats"}},
+  return query(node("iq", {{"to", kSWhatsAppNet}, {"id", generateMessageTag()}, {"xmlns", "w:stats"}},
                     std::vector<BinaryNode>{node("add", {{"t", std::to_string(static_cast<int64_t>(std::llround(now)))}}, wamBuffer)}));
 }
 
@@ -677,7 +677,7 @@ void WASocket::registerCoreHandlers() {
 }
 
 void WASocket::handlePairDevice(const BinaryNode& n) {
-  sendNode(node("iq", {{"to", S_WHATSAPP_NET}, {"type", "result"}, {"id", attrOr(n, "id")}}));
+  sendNode(node("iq", {{"to", kSWhatsAppNet}, {"type", "result"}, {"id", attrOr(n, "id")}}));
 
   const BinaryNode* pairDevice = binary::getChild(n, "pair-device");
   {
@@ -793,7 +793,7 @@ void WASocket::handleEdgeRouting(const BinaryNode& n) {
 }
 
 void WASocket::sendPassiveIq(const std::string& tag) {
-  query(node("iq", {{"to", S_WHATSAPP_NET}, {"xmlns", "passive"}, {"type", "set"}},
+  query(node("iq", {{"to", kSWhatsAppNet}, {"xmlns", "passive"}, {"type", "set"}},
              std::vector<BinaryNode>{node(tag)}));
 }
 
@@ -826,7 +826,7 @@ void WASocket::sendUnifiedSession() {
 
 void WASocket::logout(const std::string& msg) {
   if (auto me = user()) {
-    sendNode(node("iq", {{"to", S_WHATSAPP_NET}, {"type", "set"}, {"id", generateMessageTag()}, {"xmlns", "md"}},
+    sendNode(node("iq", {{"to", kSWhatsAppNet}, {"type", "set"}, {"id", generateMessageTag()}, {"xmlns", "md"}},
                   std::vector<BinaryNode>{
                       node("remove-companion-device", {{"jid", me->id}, {"reason", "user_initiated"}})}));
   }
@@ -879,7 +879,7 @@ std::vector<signal::LIDMapping> WASocket::pnFromLIDUSync(const std::vector<std::
 // ============================================================== pre-keys
 
 int WASocket::getAvailablePreKeysOnServer() {
-  BinaryNode r = query(node("iq", {{"xmlns", "encrypt"}, {"type", "get"}, {"to", S_WHATSAPP_NET}},
+  BinaryNode r = query(node("iq", {{"xmlns", "encrypt"}, {"type", "get"}, {"to", kSWhatsAppNet}},
                             std::vector<BinaryNode>{node("count")}));
   const BinaryNode* count = binary::getChild(r, "count");
   if (!count) throw WaError("missing <count> in pre-key count reply");
@@ -893,7 +893,7 @@ void WASocket::uploadPreKeys(uint32_t count) {
     std::lock_guard<std::mutex> wait(uploadMtx_);
     return;
   }
-  const auto deadline = Clock::now() + std::chrono::milliseconds(UPLOAD_TIMEOUT_MS);
+  const auto deadline = Clock::now() + std::chrono::milliseconds(kUploadTimeoutMs);
   for (int retry = 0;; ++retry) {
     // Generate + store keys and bump the creds counters atomically, so a
     // retry never reuses ids.
@@ -925,7 +925,7 @@ void WASocket::uploadPreKeys(uint32_t count) {
 void WASocket::uploadPreKeysToServerIfRequired() {
   try {
     const int preKeyCount = getAvailablePreKeysOnServer();
-    const uint32_t count = preKeyCount == 0 ? INITIAL_PREKEY_COUNT : MIN_PREKEY_COUNT;
+    const uint32_t count = preKeyCount == 0 ? kInitialPreKeyCount : kMinPreKeyCount;
     const uint32_t currentPreKeyId = creds().nextPreKeyId - 1;
     const bool currentExists =
         currentPreKeyId > 0 && keys_->getOne(auth::KeyType::PreKey, std::to_string(currentPreKeyId));
@@ -939,7 +939,7 @@ void WASocket::uploadPreKeysToServerIfRequired() {
 }
 
 void WASocket::digestKeyBundle() {
-  BinaryNode r = query(node("iq", {{"to", S_WHATSAPP_NET}, {"type", "get"}, {"xmlns", "encrypt"}},
+  BinaryNode r = query(node("iq", {{"to", kSWhatsAppNet}, {"type", "get"}, {"xmlns", "encrypt"}},
                             std::vector<BinaryNode>{node("digest")}));
   if (!binary::getChild(r, "digest")) {
     uploadPreKeys();
@@ -950,7 +950,7 @@ void WASocket::digestKeyBundle() {
 void WASocket::rotateSignedPreKey() {
   const auth::AuthCreds c = creds();
   auth::SignedPreKey skey = auth::signedKeyPair(c.signedIdentityKey, c.signedPreKey.keyId + 1);
-  query(node("iq", {{"to", S_WHATSAPP_NET}, {"type", "set"}, {"xmlns", "encrypt"}},
+  query(node("iq", {{"to", kSWhatsAppNet}, {"type", "set"}, {"xmlns", "encrypt"}},
              std::vector<BinaryNode>{node("rotate", {}, std::vector<BinaryNode>{auth::xmppSignedPreKey(skey)})}));
   updateCreds([&](auth::AuthCreds& cr) { cr.signedPreKey = skey; });
 }
@@ -978,7 +978,7 @@ void WASocket::timerLoop() {
     }
     lk.unlock();
     try {
-      sendNode(node("iq", {{"id", generateMessageTag()}, {"to", S_WHATSAPP_NET}, {"type", "get"}, {"xmlns", "w:p"}},
+      sendNode(node("iq", {{"id", generateMessageTag()}, {"to", kSWhatsAppNet}, {"type", "get"}, {"xmlns", "w:p"}},
                     std::vector<BinaryNode>{node("ping")}));
     } catch (...) {  // the close path reports the failure
     }

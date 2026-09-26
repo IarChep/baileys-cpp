@@ -6,10 +6,10 @@ namespace wa::binary {
 
 // jid-utils.ts WAJIDDomains — the domain byte of an AD_JID on the wire.
 enum WAJIDDomains : int {
-  WHATSAPP = 0,
-  LID = 1,
-  HOSTED = 128,
-  HOSTED_LID = 129,
+  kWhatsApp = 0,
+  kLid = 1,
+  kHosted = 128,
+  kHostedLid = 129,
 };
 
 struct FullJid {
@@ -20,10 +20,10 @@ struct FullJid {
   // TS `device` is optional: "123:0@s.whatsapp.net" has a device, "123@..." has
   // none. The encoder picks AD_JID vs JID_PAIR on presence, not on value.
   bool hasDevice = false;
-  int domainType = WHATSAPP;
+  int domainType = kWhatsApp;
 };
 
-constexpr const char* S_WHATSAPP_NET = "@s.whatsapp.net";
+constexpr const char* kSWhatsAppNet = "@s.whatsapp.net";
 
 std::string jidEncode(std::string_view user, std::string_view server, int device = 0, int agent = 0);
 FullJid jidDecode(std::string_view jid);
@@ -47,10 +47,10 @@ std::string jidNormalizedUser(std::string_view jid);
 // Moves the device of `fromJid` onto `toJid`.
 std::string transferDevice(std::string_view fromJid, std::string_view toJid);
 
-constexpr const char* STORIES_JID = "status@broadcast";
-constexpr const char* OFFICIAL_BIZ_JID = "16505361212@c.us";
-constexpr const char* SERVER_JID = "server@c.us";
-constexpr const char* PSA_WID = "0@c.us";
-constexpr const char* META_AI_JID = "13135550002@c.us";
+constexpr const char* kStoriesJid = "status@broadcast";
+constexpr const char* kOfficialBizJid = "16505361212@c.us";
+constexpr const char* kServerJid = "server@c.us";
+constexpr const char* kPsaWid = "0@c.us";
+constexpr const char* kMetaAiJid = "13135550002@c.us";
 
 }  // namespace wa::binary

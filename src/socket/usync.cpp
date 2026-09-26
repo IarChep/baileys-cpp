@@ -150,7 +150,7 @@ BinaryNode USyncQuery::toNode(const std::string& sid) const {
   }
   std::vector<BinaryNode> queryContent;
   for (USyncProtocol p : protocols) queryContent.push_back(queryElement(p));
-  return node("iq", {{"to", binary::S_WHATSAPP_NET}, {"type", "get"}, {"xmlns", "usync"}},
+  return node("iq", {{"to", binary::kSWhatsAppNet}, {"type", "get"}, {"xmlns", "usync"}},
               std::vector<BinaryNode>{node(
                   "usync",
                   {{"context", context}, {"mode", mode}, {"sid", sid}, {"last", "true"}, {"index", "0"}},

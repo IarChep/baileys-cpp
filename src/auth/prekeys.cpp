@@ -53,7 +53,7 @@ BinaryNode getNextPreKeysNode(AuthState& state, uint32_t count, PreKeyUpdate& up
   std::vector<BinaryNode> list;
   for (const auto& [id, kp] : preKeys) list.push_back(xmppPreKey(kp, id));
   const AuthCreds& creds = state.creds;
-  return node("iq", {{"xmlns", "encrypt"}, {"type", "set"}, {"to", binary::S_WHATSAPP_NET}},
+  return node("iq", {{"xmlns", "encrypt"}, {"type", "set"}, {"to", binary::kSWhatsAppNet}},
               std::vector<BinaryNode>{
                   node("registration", {}, encodeBigEndian(creds.registrationId)),
                   node("type", {}, Bytes{5}),  // KEY_BUNDLE_TYPE

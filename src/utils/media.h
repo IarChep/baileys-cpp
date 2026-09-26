@@ -17,8 +17,8 @@
 // upload, download + decryption, media re-upload (retry) requests.
 namespace wa::utils {
 
-inline constexpr const char* DEF_MEDIA_HOST = "mmg.whatsapp.net";
-inline constexpr const char* DEFAULT_ORIGIN = "https://web.whatsapp.com";
+inline constexpr const char* kDefaultMediaHost = "mmg.whatsapp.net";
+inline constexpr const char* kDefaultOrigin = "https://web.whatsapp.com";
 
 // MediaType: "image", "video", "audio", "document", "sticker", "ptt", "gif",
 // "ptv", "thumbnail-*", "md-msg-hist", "md-app-state", ...
@@ -124,7 +124,7 @@ struct MediaDownloadOptions {
   std::map<std::string, std::string> headers;
 };
 
-std::string getUrlFromDirectPath(const std::string& directPath, const std::string& host = DEF_MEDIA_HOST,
+std::string getUrlFromDirectPath(const std::string& directPath, const std::string& host = kDefaultMediaHost,
                                  const std::string& scheme = "https");
 
 // downloadContentFromMessage: fetches + decrypts, streaming plaintext into

@@ -16,11 +16,10 @@ namespace wa::socket {
 
 using binary::BinaryNode;
 using binary::node;
-using binary::S_WHATSAPP_NET;
+using binary::kSWhatsAppNet;
 using namespace binary;  // jid helpers
 
 namespace {
-constexpr const char* PSA_WID = "0@c.us";
 
 std::string toStr(const Bytes& b) { return std::string(b.begin(), b.end()); }
 
@@ -73,13 +72,13 @@ std::vector<FullJid> extractDeviceJids(const std::vector<USyncResultItem>& resul
       if ((!excludeZeroDevices || device != 0) &&
           ((me.user != decoded.user && myLidUser != decoded.user) || me.device != device) &&
           (device == 0 || d.keyIndex)) {
-        if (d.isHosted) domainType = domainType == LID ? HOSTED_LID : HOSTED;
+        if (d.isHosted) domainType = domainType == kLid ? kHostedLid : kHosted;
         FullJid j;
         j.user = decoded.user;
         j.device = device;
         j.hasDevice = true;
         j.domainType = domainType;
-        j.server = (domainType == LID || domainType == HOSTED || domainType == HOSTED_LID)
+        j.server = (domainType == kLid || domainType == kHosted || domainType == kHostedLid)
                        ? serverFromDomainType(domainType)
                        : decoded.server;
         extracted.push_back(j);
@@ -258,7 +257,7 @@ bool MessagesSendSocket::assertSessions(const std::vector<std::string>& jids, bo
     if (force) u.attrs["reason"] = "identity";
     users.push_back(std::move(u));
   }
-  BinaryNode result = query(node("iq", {{"xmlns", "encrypt"}, {"type", "get"}, {"to", S_WHATSAPP_NET}},
+  BinaryNode result = query(node("iq", {{"xmlns", "encrypt"}, {"type", "get"}, {"to", kSWhatsAppNet}},
                                  std::vector<BinaryNode>{node("key", {}, std::move(users))}));
   signal::parseAndInjectE2ESessions(result, signalRepository());
   return true;
@@ -592,7 +591,7 @@ std::string MessagesSendSocket::relayMessage(const std::string& jid, const proto
 
         // issue our token to the contact after the send (fire and forget)
         const bool isProtocolMsg = normalized && normalized->has_protocolmessage();
-        const bool isBotOrPSA = destinationJid == PSA_WID || isJidBot(destinationJid) || isJidMetaAI(destinationJid);
+        const bool isBotOrPSA = destinationJid == binary::kPsaWid || isJidBot(destinationJid) || isJidMetaAI(destinationJid);
         if (is1on1Send && !isProtocolMsg && !isBotOrPSA &&
             utils::shouldSendNewTcToken(existing ? existing->senderTimestamp : std::nullopt)) {
           std::lock_guard<std::mutex> lk(tcMtx_);
@@ -618,7 +617,7 @@ void MessagesSendSocket::issueTcTokenAfterSend(const std::string& destinationJid
     if (auto raw = keys().getOne(auth::KeyType::TcToken, tcTokenJid)) entry = utils::decodeTcToken(*raw);
     entry.senderTimestamp = issueTimestamp;
     keys().setOne(auth::KeyType::TcToken, tcTokenJid, utils::encodeTcToken(entry));
-    keys().setOne(auth::KeyType::TcToken, utils::TC_TOKEN_INDEX_KEY,
+    keys().setOne(auth::KeyType::TcToken, utils::kTcTokenIndexKey,
                   utils::buildMergedTcTokenIndexWrite(keys(), {tcTokenJid}));
   } catch (const std::exception& e) {
     log::debug("fire-and-forget tctoken issuance failed for " + destinationJid + ": " + e.what());
@@ -633,7 +632,7 @@ BinaryNode MessagesSendSocket::issuePrivacyTokens(const std::vector<std::string>
   std::vector<BinaryNode> tokens;
   for (const auto& j : jids)
     tokens.push_back(node("token", {{"jid", jidNormalizedUser(j)}, {"t", t}, {"type", "trusted_contact"}}));
-  return query(node("iq", {{"to", S_WHATSAPP_NET}, {"type", "set"}, {"xmlns", "privacy"}},
+  return query(node("iq", {{"to", kSWhatsAppNet}, {"type", "set"}, {"xmlns", "privacy"}},
                     std::vector<BinaryNode>{node("tokens", {}, std::move(tokens))}));
 }
 
@@ -748,7 +747,7 @@ MessagesSendSocket::MediaConnInfo MessagesSendSocket::refreshMediaConn(bool forc
   if (mediaConn_ && !forceGet && now - mediaConn_->fetchDate <= std::chrono::seconds(mediaConn_->ttl))
     return *mediaConn_;
   const BinaryNode result =
-      query(node("iq", {{"type", "set"}, {"xmlns", "w:m"}, {"to", S_WHATSAPP_NET}}, std::vector<BinaryNode>{node("media_conn")}));
+      query(node("iq", {{"type", "set"}, {"xmlns", "w:m"}, {"to", kSWhatsAppNet}}, std::vector<BinaryNode>{node("media_conn")}));
   const BinaryNode* mc = binary::getChild(result, "media_conn");
   if (!mc) throw WaError("media_conn missing in reply", 500);
   MediaConnInfo info;
@@ -787,7 +786,7 @@ utils::MediaUploadResult MessagesSendSocket::waUploadToServer(const Bytes& data,
   utils::HttpOptions http = httpOptions();
   http.timeoutSecs = config().mediaUploadTimeoutMs ? std::max(1, config().mediaUploadTimeoutMs / 1000) : 60;
   http.headers["Content-Type"] = "application/octet-stream";
-  http.headers["Origin"] = utils::DEFAULT_ORIGIN;
+  http.headers["Origin"] = utils::kDefaultOrigin;
   const std::string body(data.begin(), data.end());
 
   for (const std::string& hostname : hosts) {

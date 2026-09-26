@@ -16,7 +16,7 @@ struct EncryptResult {
 
 class SessionCipher {
  public:
-  static constexpr int VERSION = 3;
+  static constexpr int kVersion = 3;
 
   SessionCipher(SignalStorage& storage, ProtocolAddress address)
       : storage_(storage), addr_(std::move(address)) {}

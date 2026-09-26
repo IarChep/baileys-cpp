@@ -24,3 +24,4 @@
 #include "utils/proto_json.h"         // protoToJson (protobufjs-style JSON)
 #include "utils/video_thumbnail.h"    // VideoThumbnailer (Config::videoThumbnailer), RawFrame
 #include "wa_error.h"                 // WaError (Boom)
+#include "baileys_compat.h"           // Baileys names of public constants (DEFAULT_ORIGIN, ...)

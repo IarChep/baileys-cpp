@@ -7,7 +7,7 @@
 namespace wa::signal {
 namespace {
 
-constexpr uint8_t kVersionByte = (SessionCipher::VERSION << 4) | SessionCipher::VERSION;  // 0x33
+constexpr uint8_t kVersionByte = (SessionCipher::kVersion << 4) | SessionCipher::kVersion;  // 0x33
 const Bytes kZeroSalt(32, 0);
 
 Bytes str(const std::string& s) { return Bytes(s.begin(), s.end()); }
@@ -51,7 +51,7 @@ EncryptResult SessionCipher::encrypt(const Bytes& data) {
 
   Chain* chain = session->getChain(session->currentRatchet.ephemeralKeyPair.pubKey);
   if (!chain) throw SessionError("No sending chain");
-  if (chain->chainType == ChainType::RECEIVING)
+  if (chain->chainType == ChainType::Receiving)
     throw SignalError("Tried to encrypt on a receiving chain");
   fillMessageKeys(*chain, chain->chainKey.counter + 1);
   const int64_t counter = chain->chainKey.counter;
@@ -150,7 +150,7 @@ Bytes SessionCipher::doDecryptWhisperMessage(const Bytes& messageBuffer, Session
   maybeStepRatchet(*session, ephemeralKey, message.previouscounter());
   Chain* chain = session->getChain(ephemeralKey);
   if (!chain) throw SessionError("No receiving chain");
-  if (chain->chainType == ChainType::SENDING) throw SignalError("Tried to decrypt on a sending chain");
+  if (chain->chainType == ChainType::Sending) throw SignalError("Tried to decrypt on a sending chain");
   fillMessageKeys(*chain, message.counter());
   auto it = chain->messageKeys.find(message.counter());
   if (it == chain->messageKeys.end())
@@ -207,7 +207,7 @@ void SessionCipher::calculateRatchet(SessionEntry& session, const Bytes& remoteK
       deriveSecrets(sharedSecret, ratchet.rootKey, toBytes("WhisperRatchet"), 2);
   Chain chain;
   chain.chainKey = ChainKey{-1, masterKey[1]};
-  chain.chainType = sending ? ChainType::SENDING : ChainType::RECEIVING;
+  chain.chainType = sending ? ChainType::Sending : ChainType::Receiving;
   session.addChain(sending ? ratchet.ephemeralKeyPair.pubKey : remoteKey, std::move(chain));
   ratchet.rootKey = masterKey[0];
 }

@@ -35,7 +35,7 @@ ProtocolAddress jidToSignalProtocolAddress(const std::string& jid) {
   if (d.user.empty())
     throw std::runtime_error("JID decoded but user is empty: \"" + jid + "\"");
   const std::string signalUser =
-      d.domainType != binary::WHATSAPP ? d.user + "_" + std::to_string(d.domainType) : d.user;
+      d.domainType != binary::kWhatsApp ? d.user + "_" + std::to_string(d.domainType) : d.user;
   if (d.device == 99 && d.server != "hosted" && d.server != "hosted.lid")
     throw std::runtime_error("Unexpected non-hosted device JID with device 99. This ID seems invalid. ID:" + jid);
   return ProtocolAddress(signalUser, static_cast<uint32_t>(d.device));
@@ -69,9 +69,9 @@ class SignalRepository::Storage : public SignalStorage, public SenderKeyStore {
         domainType = 0;
       }
     }
-    if (domainType == binary::LID || domainType == binary::HOSTED_LID) return id;
+    if (domainType == binary::kLid || domainType == binary::kHostedLid) return id;
     const std::string pnJid = user + (device != "0" ? ":" + device : "") + "@" +
-                              (domainType == binary::HOSTED ? "hosted" : "s.whatsapp.net");
+                              (domainType == binary::kHosted ? "hosted" : "s.whatsapp.net");
     if (auto lid = repo_.lidMapping_.getLIDForPN(pnJid)) return jidToSignalProtocolAddress(*lid).toString();
     return id;
   }

@@ -654,12 +654,12 @@ TEST(E2E, PairThenReloginFromDisk) {
   // Server said 0 pre-keys -> INITIAL_PREKEY_COUNT uploaded and persisted.
   {
     std::lock_guard<std::mutex> lk(server.mtx_);
-    EXPECT_EQ(server.uploadedPreKeys, socket::INITIAL_PREKEY_COUNT);
+    EXPECT_EQ(server.uploadedPreKeys, socket::kInitialPreKeyCount);
     EXPECT_TRUE(server.gotDigest);
   }
   auth::MultiFileAuthState reread(folder);
-  EXPECT_EQ(reread.state().creds.nextPreKeyId, socket::INITIAL_PREKEY_COUNT + 1);
-  EXPECT_EQ(reread.state().creds.firstUnuploadedPreKeyId, socket::INITIAL_PREKEY_COUNT + 1);
+  EXPECT_EQ(reread.state().creds.nextPreKeyId, socket::kInitialPreKeyCount + 1);
+  EXPECT_EQ(reread.state().creds.firstUnuploadedPreKeyId, socket::kInitialPreKeyCount + 1);
   EXPECT_TRUE(std::filesystem::exists(folder / "pre-key-1.json"));
   EXPECT_TRUE(std::filesystem::exists(folder / "pre-key-812.json"));
   EXPECT_EQ(reread.state().creds.me->lid, std::optional<std::string>("123456789@lid"));
@@ -944,7 +944,7 @@ TEST(E2E, ReceivesMessagesReceiptsNotificationsAndCalls) {
   {
     std::lock_guard<std::mutex> lk(server.mtx_);
     ASSERT_GE(server.preKeyUploads.size(), 2u);
-    EXPECT_EQ(server.preKeyUploads.back(), socket::MIN_PREKEY_COUNT);
+    EXPECT_EQ(server.preKeyUploads.back(), socket::kMinPreKeyCount);
   }
 
   // ---- group subject change ----
@@ -2229,14 +2229,14 @@ TEST(E2E, ManagesNewslettersOverMex) {
       const Bytes& body = std::get<Bytes>(q->content);
       mexCalls.emplace_back(id, toStr(body));
       std::string data;
-      if (id == socket::mex::QueryIds::CREATE) data = R"({"data":{"xwa2_newsletter_create":)" + channelJson + "}}";
-      else if (id == socket::mex::QueryIds::METADATA) data = R"({"data":{"xwa2_newsletter":)" + channelJson + "}}";
-      else if (id == socket::mex::QueryIds::UPDATE_METADATA) data = R"({"data":{"xwa2_newsletter_update":{"id":")" + channel + R"("}}})";
-      else if (id == socket::mex::QueryIds::ADMIN_COUNT) data = R"({"data":{"xwa2_newsletter_admin":{"admin_count":3}}})";
-      else if (id == socket::mex::QueryIds::FOLLOW) data = R"({"data":{"xwa2_newsletter_join_v2":{"id":")" + channel + R"("}}})";
-      else if (id == socket::mex::QueryIds::MUTE)
+      if (id == socket::mex::QueryIds::Create) data = R"({"data":{"xwa2_newsletter_create":)" + channelJson + "}}";
+      else if (id == socket::mex::QueryIds::Metadata) data = R"({"data":{"xwa2_newsletter":)" + channelJson + "}}";
+      else if (id == socket::mex::QueryIds::UpdateMetadata) data = R"({"data":{"xwa2_newsletter_update":{"id":")" + channel + R"("}}})";
+      else if (id == socket::mex::QueryIds::AdminCount) data = R"({"data":{"xwa2_newsletter_admin":{"admin_count":3}}})";
+      else if (id == socket::mex::QueryIds::Follow) data = R"({"data":{"xwa2_newsletter_join_v2":{"id":")" + channel + R"("}}})";
+      else if (id == socket::mex::QueryIds::Mute)
         data = R"({"errors":[{"message":"Not allowed","extensions":{"error_code":403}}]})";
-      else if (id == socket::mex::QueryIds::REACHOUT_TIMELOCK)
+      else if (id == socket::mex::QueryIds::ReachoutTimelock)
         data = R"({"data":{"xwa2_fetch_account_reachout_timelock":{"is_active":true,"time_enforcement_ends":"1700003600","enforcement_type":"SPAM"}}})";
       else data = R"({"data":{}})";  // e.g. delete: no such path
       return std::vector<BinaryNode>{binary::node("result", {}, toBytes(data))};
@@ -2288,7 +2288,7 @@ TEST(E2E, ManagesNewslettersOverMex) {
 
   // ---- updates ----
   EXPECT_EQ(sock->newsletterUpdateName(channel, "Renamed"), R"({"id":")" + channel + R"("})");
-  EXPECT_EQ(lastMex().first, socket::mex::QueryIds::UPDATE_METADATA);
+  EXPECT_EQ(lastMex().first, socket::mex::QueryIds::UpdateMetadata);
   EXPECT_EQ(lastMex().second,
             R"({"variables":{"newsletter_id":")" + channel + R"(","updates":{"name":"Renamed","settings":null}}})");
   {

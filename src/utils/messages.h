@@ -20,10 +20,10 @@
 namespace wa::utils {
 
 // Defaults/index.ts: joinLink prefixes of call links
-inline constexpr const char* CALL_VIDEO_PREFIX = "https://call.whatsapp.com/video/";
-inline constexpr const char* CALL_AUDIO_PREFIX = "https://call.whatsapp.com/voice/";
+inline constexpr const char* kCallVideoPrefix = "https://call.whatsapp.com/video/";
+inline constexpr const char* kCallAudioPrefix = "https://call.whatsapp.com/voice/";
 
-inline constexpr uint32_t WA_DEFAULT_EPHEMERAL = 7 * 24 * 60 * 60;
+inline constexpr uint32_t kWaDefaultEphemeral = 7 * 24 * 60 * 60;
 
 // WAUrlInfo: a link preview supplied by the caller (Baileys can fetch one;
 // we don't fetch pages).

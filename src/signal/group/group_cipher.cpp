@@ -6,7 +6,7 @@
 
 namespace wa::signal {
 namespace {
-constexpr uint8_t kVersionByte = (SenderKeyMessage::CURRENT_VERSION << 4) | SenderKeyMessage::CURRENT_VERSION;
+constexpr uint8_t kVersionByte = (SenderKeyMessage::kCurrentVersion << 4) | SenderKeyMessage::kCurrentVersion;
 Bytes str(const std::string& s) { return Bytes(s.begin(), s.end()); }
 std::string bin(const Bytes& b) { return std::string(b.begin(), b.end()); }
 }  // namespace
@@ -28,22 +28,22 @@ SenderKeyMessage::SenderKeyMessage(uint32_t keyId, uint32_t iteration, const Byt
 }
 
 SenderKeyMessage SenderKeyMessage::parse(const Bytes& serialized) {
-  if (serialized.size() < 1 + SIGNATURE_LENGTH) throw SignalError("SenderKeyMessage too short");
+  if (serialized.size() < 1 + kSignatureLength) throw SignalError("SenderKeyMessage too short");
   SenderKeyMessage out;
   out.serialized_ = serialized;
   out.messageVersion_ = serialized[0] >> 4;
   proto::SenderKeyMessage m;
-  if (!m.ParseFromArray(serialized.data() + 1, static_cast<int>(serialized.size() - 1 - SIGNATURE_LENGTH)))
+  if (!m.ParseFromArray(serialized.data() + 1, static_cast<int>(serialized.size() - 1 - kSignatureLength)))
     throw SignalError("Invalid SenderKeyMessage");
   out.keyId_ = m.id();
   out.iteration_ = m.iteration();
   out.ciphertext_ = str(m.ciphertext());
-  out.signature_.assign(serialized.end() - SIGNATURE_LENGTH, serialized.end());
+  out.signature_.assign(serialized.end() - kSignatureLength, serialized.end());
   return out;
 }
 
 void SenderKeyMessage::verifySignature(const Bytes& signatureKey) const {
-  const Bytes part1(serialized_.begin(), serialized_.end() - SIGNATURE_LENGTH);
+  const Bytes part1(serialized_.begin(), serialized_.end() - kSignatureLength);
   if (!signal::verifySignature(signatureKey, part1, signature_)) throw SignalError("Invalid signature!");
 }
 

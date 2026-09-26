@@ -8,9 +8,9 @@
 // Port of Baileys/src/Utils/decode-wa-message.ts and Utils/stanza-ack.ts.
 namespace wa::utils {
 
-inline constexpr const char* NO_MESSAGE_FOUND_ERROR_TEXT = "Message absent from node";
-inline constexpr const char* MISSING_KEYS_ERROR_TEXT = "Key used already or never filled";
-inline constexpr const char* ACCOUNT_RESTRICTED_TEXT = "Your account has been restricted";
+inline constexpr const char* kNoMessageFoundErrorText = "Message absent from node";
+inline constexpr const char* kMissingKeysErrorText = "Key used already or never filled";
+inline constexpr const char* kAccountRestrictedText = "Your account has been restricted";
 
 // NACK reason codes we send to the server (client -> server).
 namespace NackReason {

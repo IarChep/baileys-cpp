@@ -36,13 +36,13 @@ class Decoder {
         node.content = readList(tag);
       } else {
         switch (tag) {
-          case TAGS::BINARY_8:
+          case Tags::Binary8:
             node.content = readBytes(readByte());
             break;
-          case TAGS::BINARY_20:
+          case Tags::Binary20:
             node.content = readBytes(readInt20());
             break;
-          case TAGS::BINARY_32:
+          case Tags::Binary32:
             node.content = readBytes(readInt(4));
             break;
           default:
@@ -91,13 +91,13 @@ class Decoder {
   }
 
   static bool isListTag(int tag) {
-    return tag == TAGS::LIST_EMPTY || tag == TAGS::LIST_8 || tag == TAGS::LIST_16;
+    return tag == Tags::ListEmpty || tag == Tags::List8 || tag == Tags::List16;
   }
   size_t readListSize(int tag) {
     switch (tag) {
-      case TAGS::LIST_EMPTY: return 0;
-      case TAGS::LIST_8: return readByte();
-      case TAGS::LIST_16: return readInt(2);
+      case Tags::ListEmpty: return 0;
+      case Tags::List8: return readByte();
+      case Tags::List16: return readInt(2);
       default: throw std::runtime_error("invalid tag for list size: " + std::to_string(tag));
     }
   }
@@ -116,8 +116,8 @@ class Decoder {
     }
   }
   static char unpackByte(int tag, int value) {
-    if (tag == TAGS::NIBBLE_8) return unpackNibble(value);
-    if (tag == TAGS::HEX_8) return unpackHex(value);
+    if (tag == Tags::Nibble8) return unpackNibble(value);
+    if (tag == Tags::Hex8) return unpackHex(value);
     throw std::runtime_error("unknown tag: " + std::to_string(tag));
   }
 
@@ -134,9 +134,9 @@ class Decoder {
   }
 
   std::string getTokenDouble(int index1, int index2) {
-    if (index1 < 0 || index1 >= (int)DOUBLE_BYTE_TOKENS.size())
+    if (index1 < 0 || index1 >= (int)kDoubleByteTokens.size())
       throw std::runtime_error("Invalid double token dict (" + std::to_string(index1) + ")");
-    const auto& dict = DOUBLE_BYTE_TOKENS[index1];
+    const auto& dict = kDoubleByteTokens[index1];
     if (index2 < 0 || index2 >= (int)dict.size())
       throw std::runtime_error("Invalid double token (" + std::to_string(index2) + ")");
     return dict[index2];
@@ -178,24 +178,24 @@ class Decoder {
   }
 
   std::string readString(int tag) {
-    if (tag >= 1 && tag < (int)SINGLE_BYTE_TOKENS.size()) return SINGLE_BYTE_TOKENS[tag];
+    if (tag >= 1 && tag < (int)kSingleByteTokens.size()) return kSingleByteTokens[tag];
 
     switch (tag) {
-      case TAGS::DICTIONARY_0:
-      case TAGS::DICTIONARY_1:
-      case TAGS::DICTIONARY_2:
-      case TAGS::DICTIONARY_3:
-        return getTokenDouble(tag - TAGS::DICTIONARY_0, readByte());
-      case TAGS::LIST_EMPTY: return "";
-      case TAGS::BINARY_8: return readStringFromChars(readByte());
-      case TAGS::BINARY_20: return readStringFromChars(readInt20());
-      case TAGS::BINARY_32: return readStringFromChars(readInt(4));
-      case TAGS::JID_PAIR: return readJidPair();
-      case TAGS::FB_JID: return readFbJid();
-      case TAGS::INTEROP_JID: return readInteropJid();
-      case TAGS::AD_JID: return readAdJid();
-      case TAGS::HEX_8:
-      case TAGS::NIBBLE_8: return readPacked8(tag);
+      case Tags::Dictionary0:
+      case Tags::Dictionary1:
+      case Tags::Dictionary2:
+      case Tags::Dictionary3:
+        return getTokenDouble(tag - Tags::Dictionary0, readByte());
+      case Tags::ListEmpty: return "";
+      case Tags::Binary8: return readStringFromChars(readByte());
+      case Tags::Binary20: return readStringFromChars(readInt20());
+      case Tags::Binary32: return readStringFromChars(readInt(4));
+      case Tags::JidPair: return readJidPair();
+      case Tags::FbJid: return readFbJid();
+      case Tags::InteropJid: return readInteropJid();
+      case Tags::AdJid: return readAdJid();
+      case Tags::Hex8:
+      case Tags::Nibble8: return readPacked8(tag);
       default: throw std::runtime_error("invalid string with tag: " + std::to_string(tag));
     }
   }

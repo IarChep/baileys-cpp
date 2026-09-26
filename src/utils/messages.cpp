@@ -351,7 +351,7 @@ proto::Message generateWAMessageContent(const AnyMessageContent& c, const Messag
     auto* em = m.mutable_eventmessage();
     if (!e.call.empty() && opts.getCallLink) {
       if (const auto token = opts.getCallLink(e.call, e.startDateMs / 1000))
-        em->set_joinlink((e.call == "audio" ? CALL_AUDIO_PREFIX : CALL_VIDEO_PREFIX) + *token);
+        em->set_joinlink((e.call == "audio" ? kCallAudioPrefix : kCallVideoPrefix) + *token);
     }
     const Bytes secret = e.messageSecret ? *e.messageSecret : crypto::randomBytes(32);
     m.mutable_messagecontextinfo()->set_messagesecret(toStr(secret));

@@ -10,7 +10,7 @@ using namespace std::chrono;
 MessageRetryManager::MessageRetryManager(int maxMsgRetryCount, Scheduler scheduler)
     : maxMsgRetryCount_(maxMsgRetryCount),
       scheduler_(std::move(scheduler)),
-      recentMessages_(minutes(5), RECENT_MESSAGES_SIZE, false,
+      recentMessages_(minutes(5), kRecentMessagesSize, false,
                       [this](const std::string& key, const RecentMessage&) {
                         // dispose: drop the id index entry (called under the cache lock only)
                         const auto sep = key.rfind('\0');
@@ -18,7 +18,7 @@ MessageRetryManager::MessageRetryManager(int maxMsgRetryCount, Scheduler schedul
                         std::lock_guard<std::mutex> lk(mtx_);
                         messageKeyIndex_.erase(key.substr(sep + 1));
                       }),
-      sessionRecreateHistory_(duration_cast<milliseconds>(RECREATE_SESSION_TIMEOUT * 2)),
+      sessionRecreateHistory_(duration_cast<milliseconds>(kRecreateSessionTimeout * 2)),
       retryCounters_(minutes(15), 0, /*updateAgeOnGet=*/true),
       baseKeys_(minutes(15), 1024) {}
 
@@ -56,7 +56,7 @@ MessageRetryManager::RecreateDecision MessageRetryManager::shouldRecreateSession
             true};
   }
   const auto prev = sessionRecreateHistory_.get(jid);
-  if (!prev || now - *prev > duration_cast<milliseconds>(RECREATE_SESSION_TIMEOUT).count()) {
+  if (!prev || now - *prev > duration_cast<milliseconds>(kRecreateSessionTimeout).count()) {
     record();
     return {"retry count > 1 and over an hour since last recreation", true};
   }

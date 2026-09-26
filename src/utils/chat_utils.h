@@ -22,7 +22,7 @@ namespace wa::utils {
 
 using WAPatchName = std::string;  // critical_block | critical_unblock_low | regular_high | regular_low | regular
 const std::vector<WAPatchName>& allPatchNames();
-inline constexpr int MAX_SYNC_ATTEMPTS = 2;
+inline constexpr int kMaxSyncAttempts = 2;
 
 // ---- LTHash (WhatsApp Patch Integrity) ----
 // Each value MAC is expanded to 128 bytes (HKDF) and added to / subtracted

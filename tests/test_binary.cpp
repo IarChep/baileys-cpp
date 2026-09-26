@@ -107,7 +107,7 @@ TEST(Binary, AdJidDomainsRoundTrip) {
                           "555:2@hosted", "777:3@hosted.lid"}) {
     BinaryNode n{"device", {{"jid", jid}}, std::monostate{}};
     Bytes enc = encodeBinaryNode(n);
-    EXPECT_NE(std::find(enc.begin(), enc.end(), TAGS::AD_JID), enc.end()) << jid;
+    EXPECT_NE(std::find(enc.begin(), enc.end(), Tags::AdJid), enc.end()) << jid;
     std::string back = decodeBinaryNode(enc).attrs.at("jid");
     // jidEncode drops a zero device, as in TS.
     if (std::string(jid) == "1234:0@s.whatsapp.net")

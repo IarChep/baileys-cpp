@@ -28,8 +28,8 @@ class SenderKeyStore {
 // version(0x33) || proto SenderKeyMessage || XEdDSA signature(64)
 class SenderKeyMessage {
  public:
-  static constexpr size_t SIGNATURE_LENGTH = 64;
-  static constexpr int CURRENT_VERSION = 3;
+  static constexpr size_t kSignatureLength = 64;
+  static constexpr int kCurrentVersion = 3;
 
   SenderKeyMessage(uint32_t keyId, uint32_t iteration, const Bytes& ciphertext,
                    const Bytes& signaturePrivateKey);
@@ -45,7 +45,7 @@ class SenderKeyMessage {
 
  private:
   SenderKeyMessage() = default;
-  int messageVersion_ = CURRENT_VERSION;
+  int messageVersion_ = kCurrentVersion;
   uint32_t keyId_ = 0, iteration_ = 0;
   Bytes ciphertext_, signature_, serialized_;
 };

@@ -44,9 +44,9 @@ struct Scheduler {
 
 class MessageRetryManager {
  public:
-  static constexpr size_t RECENT_MESSAGES_SIZE = 512;
-  static constexpr auto RECREATE_SESSION_TIMEOUT = std::chrono::hours(1);
-  static constexpr auto PHONE_REQUEST_DELAY = std::chrono::milliseconds(3000);
+  static constexpr size_t kRecentMessagesSize = 512;
+  static constexpr auto kRecreateSessionTimeout = std::chrono::hours(1);
+  static constexpr auto kPhoneRequestDelay = std::chrono::milliseconds(3000);
 
   struct RecentMessage {
     proto::Message message;
@@ -75,7 +75,7 @@ class MessageRetryManager {
   void markRetryFailed(const std::string& messageId);
 
   void schedulePhoneRequest(const std::string& messageId, std::function<void()> callback,
-                            std::chrono::milliseconds delay = PHONE_REQUEST_DELAY);
+                            std::chrono::milliseconds delay = kPhoneRequestDelay);
   void cancelPendingPhoneRequest(const std::string& messageId);
 
   void saveBaseKey(const std::string& addr, const std::string& msgId, const Bytes& baseKey);

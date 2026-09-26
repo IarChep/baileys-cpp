@@ -49,7 +49,7 @@ struct SenderKeyStateStructure {
 
 class SenderKeyState {
  public:
-  static constexpr size_t MAX_MESSAGE_KEYS = 2000;
+  static constexpr size_t kMaxMessageKeys = 2000;
 
   SenderKeyState(uint32_t id, uint32_t iteration, Bytes chainKey, Bytes signingPublic,
                  Bytes signingPrivate);
@@ -71,7 +71,7 @@ class SenderKeyState {
 
 class SenderKeyRecord {
  public:
-  static constexpr size_t MAX_STATES = 5;
+  static constexpr size_t kMaxStates = 5;
 
   bool isEmpty() const { return states_.empty(); }
   // Latest state when keyId is omitted; nullptr when none matches.

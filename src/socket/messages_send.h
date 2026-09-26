@@ -130,7 +130,7 @@ class MessagesSendSocket : public NewsletterSocket {
   std::unique_ptr<utils::MessageRetryManager> messageRetryManager_;
   std::mutex mediaMtx_;
   std::optional<MediaConnInfo> mediaConn_;
-  std::string mediaHost_ = utils::DEF_MEDIA_HOST;
+  std::string mediaHost_ = utils::kDefaultMediaHost;
   std::mutex tcMtx_;
   std::set<std::string> inFlightTcTokenIssuance_;
 };
