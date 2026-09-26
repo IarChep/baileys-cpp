@@ -20,23 +20,23 @@ struct TcTokenEntry {
   std::optional<std::string> timestamp;
   std::optional<int64_t> senderTimestamp;
 };
-std::string encodeTcToken(const TcTokenEntry& e);
-TcTokenEntry decodeTcToken(std::string_view json);
+[[nodiscard]] std::string encodeTcToken(const TcTokenEntry& e);
+[[nodiscard]] TcTokenEntry decodeTcToken(std::string_view json);
 
-std::vector<std::string> readTcTokenIndex(auth::SignalKeyStore& keys);
+[[nodiscard]] std::vector<std::string> readTcTokenIndex(auth::SignalKeyStore& keys);
 // The '__index' entry with `added` merged into the persisted list.
-std::string buildMergedTcTokenIndexWrite(auth::SignalKeyStore& keys, const std::vector<std::string>& added);
+[[nodiscard]] std::string buildMergedTcTokenIndexWrite(auth::SignalKeyStore& keys, const std::vector<std::string>& added);
 
-bool isTcTokenExpired(std::optional<int64_t> timestamp);
-bool isTcTokenExpired(const std::optional<std::string>& timestamp);
-bool shouldSendNewTcToken(std::optional<int64_t> senderTimestamp);
+[[nodiscard]] bool isTcTokenExpired(std::optional<int64_t> timestamp);
+[[nodiscard]] bool isTcTokenExpired(const std::optional<std::string>& timestamp);
+[[nodiscard]] bool shouldSendNewTcToken(std::optional<int64_t> senderTimestamp);
 
-std::string resolveTcTokenJid(const std::string& jid, signal::LIDMappingStore& lids);
-std::string resolveIssuanceJid(const std::string& jid, bool issueToLid, signal::LIDMappingStore& lids);
+[[nodiscard]] std::string resolveTcTokenJid(const std::string& jid, signal::LIDMappingStore& lids);
+[[nodiscard]] std::string resolveIssuanceJid(const std::string& jid, bool issueToLid, signal::LIDMappingStore& lids);
 
 // <tctoken t=..>token</tctoken> for a 1:1 send, appended to `baseContent`
 // (nullopt when there is nothing to send). Clears expired tokens.
-std::optional<std::vector<binary::BinaryNode>> buildTcTokenFromJid(const std::string& jid, auth::SignalKeyStore& keys,
+[[nodiscard]] std::optional<std::vector<binary::BinaryNode>> buildTcTokenFromJid(const std::string& jid, auth::SignalKeyStore& keys,
                                                                   signal::LIDMappingStore& lids,
                                                                   std::vector<binary::BinaryNode> baseContent = {});
 

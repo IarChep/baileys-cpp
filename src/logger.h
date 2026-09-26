@@ -10,9 +10,9 @@ namespace wa::log {
 
 enum class Level { Trace = 0, Debug, Info, Warn, Error, Silent };
 
-void setLevel(Level level);
-Level level();
-bool enabled(Level level);
+void setLevel(Level level) noexcept;
+[[nodiscard]] Level level() noexcept;
+[[nodiscard]] bool enabled(Level level) noexcept;
 void write(Level level, const std::string& msg);
 // Receives every enabled message instead of stderr (from any thread; calls
 // are serialized). An empty function restores stderr.
@@ -23,7 +23,7 @@ void setSink(Sink sink);
 // is set): the per-socket Config::logger, installed on the socket's threads.
 class ThreadSinkScope {
  public:
-  explicit ThreadSinkScope(const Sink* sink);
+  explicit ThreadSinkScope(const Sink* sink) noexcept;
   ~ThreadSinkScope();
   ThreadSinkScope(const ThreadSinkScope&) = delete;
   ThreadSinkScope& operator=(const ThreadSinkScope&) = delete;

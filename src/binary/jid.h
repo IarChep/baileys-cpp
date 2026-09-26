@@ -25,27 +25,27 @@ struct FullJid {
 
 constexpr const char* kSWhatsAppNet = "@s.whatsapp.net";
 
-std::string jidEncode(std::string_view user, std::string_view server, int device = 0, int agent = 0);
-FullJid jidDecode(std::string_view jid);
+[[nodiscard]] std::string jidEncode(std::string_view user, std::string_view server, int device = 0, int agent = 0);
+[[nodiscard]] FullJid jidDecode(std::string_view jid);
 
 // jid-utils.ts getServerFromDomainType (AD_JID domain byte -> server).
-std::string serverFromDomainType(int domainType);
+[[nodiscard]] std::string serverFromDomainType(int domainType);
 
 // jid-utils.ts predicates and helpers.
-bool isPnUser(std::string_view jid);         // @s.whatsapp.net
-bool isLidUser(std::string_view jid);        // @lid
-bool isHostedPnUser(std::string_view jid);   // @hosted
-bool isHostedLidUser(std::string_view jid);  // @hosted.lid
-bool isJidGroup(std::string_view jid);       // @g.us
-bool isJidBroadcast(std::string_view jid);   // @broadcast
-bool isJidStatusBroadcast(std::string_view jid);
-bool isJidNewsletter(std::string_view jid);  // @newsletter
-bool isJidMetaAI(std::string_view jid);      // @bot
-bool areJidsSameUser(std::string_view a, std::string_view b);
+[[nodiscard]] bool isPnUser(std::string_view jid);         // @s.whatsapp.net
+[[nodiscard]] bool isLidUser(std::string_view jid);        // @lid
+[[nodiscard]] bool isHostedPnUser(std::string_view jid);   // @hosted
+[[nodiscard]] bool isHostedLidUser(std::string_view jid);  // @hosted.lid
+[[nodiscard]] bool isJidGroup(std::string_view jid) noexcept;       // @g.us
+[[nodiscard]] bool isJidBroadcast(std::string_view jid) noexcept;   // @broadcast
+[[nodiscard]] bool isJidStatusBroadcast(std::string_view jid) noexcept;
+[[nodiscard]] bool isJidNewsletter(std::string_view jid) noexcept;  // @newsletter
+[[nodiscard]] bool isJidMetaAI(std::string_view jid) noexcept;      // @bot
+[[nodiscard]] bool areJidsSameUser(std::string_view a, std::string_view b);
 // user@server without device/agent; c.us -> s.whatsapp.net. "" if not a JID.
-std::string jidNormalizedUser(std::string_view jid);
+[[nodiscard]] std::string jidNormalizedUser(std::string_view jid);
 // Moves the device of `fromJid` onto `toJid`.
-std::string transferDevice(std::string_view fromJid, std::string_view toJid);
+[[nodiscard]] std::string transferDevice(std::string_view fromJid, std::string_view toJid);
 
 constexpr const char* kStoriesJid = "status@broadcast";
 constexpr const char* kOfficialBizJid = "16505361212@c.us";

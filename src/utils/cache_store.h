@@ -16,7 +16,7 @@ template <class V>
 class CacheStore {
  public:
   virtual ~CacheStore() = default;
-  virtual std::optional<V> get(const std::string& key) = 0;
+  [[nodiscard]] virtual std::optional<V> get(const std::string& key) = 0;
   virtual void set(const std::string& key, const V& value) = 0;
   virtual void del(const std::string& key) = 0;
   virtual void flushAll() = 0;

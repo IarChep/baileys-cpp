@@ -1763,7 +1763,7 @@ TEST(E2E, SyncsAppStateHistoryPresenceAndSettings) {
     proto::SyncdPatch p;
     ASSERT_TRUE(p.ParseFromString(appState.patches["regular_low"][0]));
     bool sawArchive = false;
-    utils::decodeSyncdPatch(p, "regular_low", utils::LTHashState{}, appState.fetcher(),
+    (void)utils::decodeSyncdPatch(p, "regular_low", utils::LTHashState{}, appState.fetcher(),
                             [&](const utils::ChatMutation& m) {
                               EXPECT_EQ(m.index, (std::vector<std::string>{"archive", peerJid}));
                               EXPECT_TRUE(m.syncAction.value().archivechataction().archived());
@@ -2866,8 +2866,8 @@ TEST(E2E, MediaCacheUploadsUrlMediaOnce) {
   EXPECT_EQ(b.imagemessage().width(), 16u);
   utils::MediaMessageInput local;
   local.media = utils::MediaInput::fromBytes(bmp);  // not from a URL: not cached
-  utils::prepareWAMessageMedia(local, "image", opts);
-  utils::prepareWAMessageMedia(local, "image", opts);
+  (void)utils::prepareWAMessageMedia(local, "image", opts);
+  (void)utils::prepareWAMessageMedia(local, "image", opts);
   EXPECT_EQ(uploads, 3);
 }
 

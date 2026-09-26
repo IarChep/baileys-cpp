@@ -40,36 +40,36 @@ class VideoThumbnailer {
   // video is then sent without a thumbnail, as in Baileys. Exceptions count
   // as nullopt. Called on the thread that sends the message, possibly on
   // several threads at once.
-  virtual std::optional<Bytes> thumbnail(const VideoSource& video, int width) = 0;
+  [[nodiscard]] virtual std::optional<Bytes> thumbnail(const VideoSource& video, int width) = 0;
 };
 
 // Wraps a function as a VideoThumbnailer.
-std::shared_ptr<VideoThumbnailer> makeVideoThumbnailer(
+[[nodiscard]] std::shared_ptr<VideoThumbnailer> makeVideoThumbnailer(
     std::function<std::optional<Bytes>(const VideoSource& video, int width)> fn);
 
 // Tries each one in order until one returns a thumbnail (null entries are
 // skipped).
-std::shared_ptr<VideoThumbnailer> makeFallbackVideoThumbnailer(std::vector<std::shared_ptr<VideoThumbnailer>> chain);
+[[nodiscard]] std::shared_ptr<VideoThumbnailer> makeFallbackVideoThumbnailer(std::vector<std::shared_ptr<VideoThumbnailer>> chain);
 
 // Runs the `ffmpeg` executable like Baileys:
 //   ffmpeg -ss 00:00:00 -i IN -y -vf scale=W:-1 -vframes 1 -f image2 OUT
 // `executable`: a path, or a name looked up in PATH. nullopt when ffmpeg is
 // missing or fails. POSIX (posix_spawn) and Windows (CreateProcess).
-std::shared_ptr<VideoThumbnailer> makeFfmpegVideoThumbnailer(std::string executable = "ffmpeg");
+[[nodiscard]] std::shared_ptr<VideoThumbnailer> makeFfmpegVideoThumbnailer(std::string executable = "ffmpeg");
 
 // Linux and other desktops: GStreamer (playbin + appsink), decoding with
 // whatever plugins are installed (gst-libav, openh264, VA-API, v4l2 on
 // boards with a hardware decoder, ...). nullptr unless the library was built
 // with -DBAILEYS_WITH_GSTREAMER=ON.
-std::shared_ptr<VideoThumbnailer> makeGStreamerVideoThumbnailer();
+[[nodiscard]] std::shared_ptr<VideoThumbnailer> makeGStreamerVideoThumbnailer();
 
 // Windows: Media Foundation (IMFSourceReader), the system's decoders (H.264
 // always, HEVC/VP9/AV1 with the Store extensions). nullptr on other systems.
-std::shared_ptr<VideoThumbnailer> makeMediaFoundationVideoThumbnailer();
+[[nodiscard]] std::shared_ptr<VideoThumbnailer> makeMediaFoundationVideoThumbnailer();
 
 // What Config::videoThumbnailer starts as: Media Foundation (Windows), then
 // GStreamer (when built in), then the ffmpeg executable. Shared, stateless.
-std::shared_ptr<VideoThumbnailer> defaultVideoThumbnailer();
+[[nodiscard]] std::shared_ptr<VideoThumbnailer> defaultVideoThumbnailer();
 
 // ---- helpers for implementations
 
@@ -94,7 +94,7 @@ struct RawFrame {
 
 // Scales the frame to `width` (aspect kept) and encodes it as JPEG, quality
 // 50 like Baileys' thumbnails. Throws WaError for an empty frame.
-Bytes jpegThumbnailFromPixels(const RawFrame& frame, int width);
+[[nodiscard]] Bytes jpegThumbnailFromPixels(const RawFrame& frame, int width);
 
 // A file with the video, for APIs that want a path: `source.filePath` when
 // set, otherwise a temporary copy removed by the destructor.
@@ -104,8 +104,8 @@ class VideoFile {
   ~VideoFile();
   VideoFile(const VideoFile&) = delete;
   VideoFile& operator=(const VideoFile&) = delete;
-  const std::string& path() const { return path_; }
-  bool temporary() const { return temporary_; }
+  [[nodiscard]] const std::string& path() const noexcept { return path_; }
+  [[nodiscard]] bool temporary() const noexcept { return temporary_; }
 
  private:
   std::string path_;

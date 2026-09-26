@@ -111,7 +111,7 @@ namespace {
 thread_local int tCancelFd = -1;
 }
 
-CancelScope::CancelScope(int fd) : prev_(tCancelFd) { tCancelFd = fd; }
+CancelScope::CancelScope(int fd) noexcept : prev_(tCancelFd) { tCancelFd = fd; }
 CancelScope::~CancelScope() { tCancelFd = prev_; }
 
 bool waitFd(int fd, bool forWrite, Deadline deadline) {
@@ -128,9 +128,9 @@ bool waitFd(int fd, bool forWrite, Deadline deadline) {
   }
 }
 
-size_t readSome(Stream& s, uint8_t* buf, size_t len, Deadline deadline) {
+size_t readSome(Stream& s, std::span<uint8_t> buf, Deadline deadline) {
   for (;;) {
-    const IoResult r = s.read(buf, len);
+    const IoResult r = s.read(buf);
     switch (r.status) {
       case Io::Ok:
         return r.n;
@@ -146,10 +146,10 @@ size_t readSome(Stream& s, uint8_t* buf, size_t len, Deadline deadline) {
   }
 }
 
-void writeAll(Stream& s, const uint8_t* data, size_t len, Deadline deadline) {
+void writeAll(Stream& s, std::span<const uint8_t> data, Deadline deadline) {
   size_t off = 0;
-  while (off < len) {
-    const IoResult r = s.write(data + off, len - off);
+  while (off < data.size()) {
+    const IoResult r = s.write(data.subspan(off));
     switch (r.status) {
       case Io::Ok:
         off += r.n;
@@ -189,10 +189,12 @@ class TcpStream final : public Stream {
  public:
   explicit TcpStream(int fd) : fd_(fd) {}
   ~TcpStream() override { ::close(fd_); }
+  TcpStream(const TcpStream&) = delete;
+  TcpStream& operator=(const TcpStream&) = delete;
 
-  IoResult read(uint8_t* buf, size_t len) override {
+  IoResult read(std::span<uint8_t> buf) override {
     for (;;) {
-      const ssize_t n = ::recv(fd_, buf, len, 0);
+      const ssize_t n = ::recv(fd_, buf.data(), buf.size(), 0);
       if (n > 0) return {static_cast<size_t>(n), Io::Ok};
       if (n == 0) return {0, Io::Eof};
       if (errno == EINTR) continue;
@@ -201,14 +203,14 @@ class TcpStream final : public Stream {
     }
   }
 
-  IoResult write(const uint8_t* buf, size_t len) override {
+  IoResult write(std::span<const uint8_t> data) override {
 #ifdef MSG_NOSIGNAL
     constexpr int kFlags = MSG_NOSIGNAL;  // a closed peer must not kill us with SIGPIPE
 #else
     constexpr int kFlags = 0;  // SO_NOSIGPIPE is set on the socket instead
 #endif
     for (;;) {
-      const ssize_t n = ::send(fd_, buf, len, kFlags);
+      const ssize_t n = ::send(fd_, data.data(), data.size(), kFlags);
       if (n >= 0) return {static_cast<size_t>(n), Io::Ok};
       if (errno == EINTR) continue;
       if (errno == EAGAIN || errno == EWOULDBLOCK) return {0, Io::WantWrite};
@@ -216,7 +218,7 @@ class TcpStream final : public Stream {
     }
   }
 
-  int fd() const override { return fd_; }
+  int fd() const noexcept override { return fd_; }
 
  private:
   int fd_;
@@ -224,9 +226,12 @@ class TcpStream final : public Stream {
 
 struct AddrInfo {
   addrinfo* list = nullptr;
+  AddrInfo() = default;
   ~AddrInfo() {
     if (list) freeaddrinfo(list);
   }
+  AddrInfo(const AddrInfo&) = delete;
+  AddrInfo& operator=(const AddrInfo&) = delete;
 };
 
 void resolve(const std::string& host, uint16_t port, int family, AddrInfo& out) {
@@ -281,7 +286,7 @@ std::unique_ptr<Stream> tcpConnect(const std::string& host, uint16_t port, Deadl
 void readExact(Stream& s, uint8_t* buf, size_t len, Deadline deadline) {
   size_t off = 0;
   while (off < len) {
-    const size_t n = readSome(s, buf + off, len - off, deadline);
+    const size_t n = readSome(s, {buf + off, len - off}, deadline);
     if (n == 0) throw NetError("proxy closed the connection");
     off += n;
   }
@@ -319,7 +324,7 @@ void socks5Connect(Stream& s, const Url& proxy, const std::string& host, uint16_
                    Deadline deadline) {
   const bool auth = !proxy.user.empty() || !proxy.password.empty();
   const std::vector<uint8_t> hello = auth ? std::vector<uint8_t>{5, 2, 0, 2} : std::vector<uint8_t>{5, 1, 0};
-  writeAll(s, hello.data(), hello.size(), deadline);
+  writeAll(s, hello, deadline);
   uint8_t choice[2];
   readExact(s, choice, 2, deadline);
   if (choice[0] != 5) throw NetError("not a SOCKS5 proxy");
@@ -329,7 +334,7 @@ void socks5Connect(Stream& s, const Url& proxy, const std::string& host, uint16_
     req.insert(req.end(), proxy.user.begin(), proxy.user.end());
     req.push_back(static_cast<uint8_t>(proxy.password.size()));
     req.insert(req.end(), proxy.password.begin(), proxy.password.end());
-    writeAll(s, req.data(), req.size(), deadline);
+    writeAll(s, req, deadline);
     uint8_t res[2];
     readExact(s, res, 2, deadline);
     if (res[1] != 0) throw NetError("SOCKS5 proxy rejected the credentials");
@@ -375,7 +380,7 @@ void socks5Connect(Stream& s, const Url& proxy, const std::string& host, uint16_
   }
   req.push_back(static_cast<uint8_t>(port >> 8));
   req.push_back(static_cast<uint8_t>(port & 0xff));
-  writeAll(s, req.data(), req.size(), deadline);
+  writeAll(s, req, deadline);
 
   uint8_t res[4];
   readExact(s, res, 4, deadline);
@@ -423,7 +428,7 @@ void socks4Connect(Stream& s, const Url& proxy, const std::string& host, uint16_
     req.insert(req.end(), host.begin(), host.end());
     req.push_back(0);
   }
-  writeAll(s, req.data(), req.size(), deadline);
+  writeAll(s, req, deadline);
   uint8_t res[8];
   readExact(s, res, 8, deadline);
   if (res[1] != 0x5a)

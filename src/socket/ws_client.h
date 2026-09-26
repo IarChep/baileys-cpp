@@ -46,10 +46,12 @@ class WsClient {
  public:
   explicit WsClient(std::string url, WsOptions opts = {});
   ~WsClient();  // close()
+  WsClient(const WsClient&) = delete;
+  WsClient& operator=(const WsClient&) = delete;
 
   void connect();
   void send(const Bytes& data);  // one BINARY frame; dropped unless open
-  bool isOpen() const;
+  [[nodiscard]] bool isOpen() const noexcept;
   // Sends a close frame (1000), waits briefly for the server's, and joins
   // the I/O thread.
   void close();

@@ -126,6 +126,8 @@ class EventBuffer : public EventEmitter::Interceptor {
   using Scheduler = std::function<void(std::chrono::milliseconds delay, std::function<void()> task)>;
   EventBuffer(EventEmitter& ev, Scheduler schedule);
   ~EventBuffer() override;
+  EventBuffer(const EventBuffer&) = delete;
+  EventBuffer& operator=(const EventBuffer&) = delete;
 
   bool intercept(std::type_index type, const void* event) override;
   void buffer() override;

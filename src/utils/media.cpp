@@ -171,9 +171,9 @@ void MediaDecryptor::push(const Bytes& bytes) {
   bytesFetched_ += len;
 }
 
-void MediaDecryptor::update(const uint8_t* chunk, size_t len) {
+void MediaDecryptor::update(std::span<const uint8_t> chunk) {
   Bytes data = std::move(remaining_);
-  data.insert(data.end(), chunk, chunk + len);
+  data.insert(data.end(), chunk.begin(), chunk.end());
   const size_t decryptLength = toSmallestChunkSize(data.size());
   remaining_.assign(data.begin() + decryptLength, data.end());
   data.resize(decryptLength);
@@ -188,7 +188,7 @@ void MediaDecryptor::update(const uint8_t* chunk, size_t len) {
     aes_ = std::make_unique<crypto::AesCbcStream>(keys_.cipherKey, iv, false, endByte_ == 0);
   }
   if (hmac_) hmac_->update(data);
-  push(aes_->update(data.data(), data.size()));
+  push(aes_->update(data));
 }
 
 void MediaDecryptor::finish() {
@@ -253,7 +253,7 @@ void downloadContentFromMessage(const DownloadableMessage& media, const MediaTyp
   const HttpResult r = httpRequest("GET", url, "", http, [&](const std::string& chunk) {
     if (!decrypting) return;
     try {
-      dec.update(reinterpret_cast<const uint8_t*>(chunk.data()), chunk.size());
+      dec.update({reinterpret_cast<const uint8_t*>(chunk.data()), chunk.size()});
     } catch (...) {
       failure = std::current_exception();
       decrypting = false;

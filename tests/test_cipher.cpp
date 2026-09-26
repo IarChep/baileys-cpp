@@ -89,10 +89,10 @@ TEST(CipherStream, AesCbcAndShaMatchOneShot) {
       Bytes ct;
       for (size_t i = 0; i < plain.size(); i += step) {
         const size_t n = std::min(step, plain.size() - i);
-        const Bytes part = enc.update(plain.data() + i, n);
+        const Bytes part = enc.update({plain.data() + i, n});
         ct.insert(ct.end(), part.begin(), part.end());
-        sha.update(plain.data() + i, n);
-        mac.update(plain.data() + i, n);
+        sha.update({plain.data() + i, n});
+        mac.update({plain.data() + i, n});
       }
       const Bytes tail = enc.finish();
       ct.insert(ct.end(), tail.begin(), tail.end());
@@ -103,7 +103,7 @@ TEST(CipherStream, AesCbcAndShaMatchOneShot) {
       wa::crypto::AesCbcStream dec(key, iv, false);
       Bytes back;
       for (size_t i = 0; i < ct.size(); i += step) {
-        const Bytes part = dec.update(ct.data() + i, std::min(step, ct.size() - i));
+        const Bytes part = dec.update({ct.data() + i, std::min(step, ct.size() - i)});
         back.insert(back.end(), part.begin(), part.end());
       }
       const Bytes last = dec.finish();
@@ -115,6 +115,6 @@ TEST(CipherStream, AesCbcAndShaMatchOneShot) {
   Bytes ct = wa::crypto::aesCbcEncrypt(Bytes(20, 1), key, iv);
   ct.back() ^= 0xff;
   wa::crypto::AesCbcStream dec(key, iv, false);
-  dec.update(ct.data(), ct.size());
+  (void)dec.update(ct);
   EXPECT_THROW(dec.finish(), std::runtime_error);
 }

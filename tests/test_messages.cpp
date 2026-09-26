@@ -74,7 +74,7 @@ TEST(Messages, DecodeMessageNodeMatchesBaileys) {
     SCOPED_TRACE(binary::toString(stanza));
     if (yyjson_val* err = json::get(c, "error")) {
       try {
-        utils::decodeMessageNode(stanza, meId, meLid);
+        (void)utils::decodeMessageNode(stanza, meId, meLid);
         ADD_FAILURE() << "expected error: " << json::getString(err);
       } catch (const WaError& e) {
         EXPECT_EQ(e.what(), json::getString(err));

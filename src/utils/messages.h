@@ -128,7 +128,7 @@ class MediaCache {
   virtual void set(const std::string& key, const Bytes& encodedMessage) = 0;
 };
 // In-memory MediaCache with a TTL.
-std::shared_ptr<MediaCache> makeMemoryMediaCache(std::chrono::milliseconds ttl = std::chrono::hours(1));
+[[nodiscard]] std::shared_ptr<MediaCache> makeMemoryMediaCache(std::chrono::milliseconds ttl = std::chrono::hours(1));
 
 // Types/Message.ts AnyMessageContent: set exactly one content field, plus
 // optional modifiers. `raw` sends a prepared proto.Message as-is.
@@ -202,43 +202,43 @@ struct MessageGenerationOptions {
 
 // prepareWAMessageMedia: reads, encrypts and uploads the media, returning
 // the <type>Message proto. `mediaType`: image|video|audio|document|sticker.
-proto::Message prepareWAMessageMedia(const MediaMessageInput& input, const MediaType& mediaType,
+[[nodiscard]] proto::Message prepareWAMessageMedia(const MediaMessageInput& input, const MediaType& mediaType,
                                      const MessageGenerationOptions& opts);
 
 // messages.ts generateLinkPreviewIfRequired: the preview of the first URL in
 // `text` (errors are logged and ignored).
-std::optional<UrlInfo> generateLinkPreviewIfRequired(
+[[nodiscard]] std::optional<UrlInfo> generateLinkPreviewIfRequired(
     const std::string& text, const std::function<std::optional<UrlInfo>(const std::string&)>& getUrlInfo);
-proto::Message generateWAMessageContent(const AnyMessageContent& content, const MessageGenerationOptions& opts = {});
-WAMessage generateWAMessageFromContent(const std::string& jid, proto::Message message,
+[[nodiscard]] proto::Message generateWAMessageContent(const AnyMessageContent& content, const MessageGenerationOptions& opts = {});
+[[nodiscard]] WAMessage generateWAMessageFromContent(const std::string& jid, proto::Message message,
                                        const MessageGenerationOptions& opts);
-WAMessage generateWAMessage(const std::string& jid, const AnyMessageContent& content,
+[[nodiscard]] WAMessage generateWAMessage(const std::string& jid, const AnyMessageContent& content,
                             const MessageGenerationOptions& opts);
 
-proto::Message generateForwardMessageContent(const WAMessage& message, bool forceForward = false);
-proto::Message prepareDisappearingMessageSettingContent(uint32_t ephemeralExpiration);
+[[nodiscard]] proto::Message generateForwardMessageContent(const WAMessage& message, bool forceForward = false);
+[[nodiscard]] proto::Message prepareDisappearingMessageSettingContent(uint32_t ephemeralExpiration);
 
 // The content of a received message, ready to be sent again as-is (echo /
 // copy): transport-only parts (sender-key distribution, messageContextInfo
 // with its secrets) are dropped. nullopt for things that are not content
 // (protocol messages, reactions, poll votes, event responses, empty stubs).
 // Media keeps its url/directPath/mediaKey, so it is re-sent without upload.
-std::optional<proto::Message> resendableContent(const WAMessage& message);
+[[nodiscard]] std::optional<proto::Message> resendableContent(const WAMessage& message);
 
 // messages-send.ts getMessageType / getMediaType: the <message type=...> and
 // <enc mediatype=...> attributes.
-std::string getMessageType(const proto::Message& message);
-std::string getMediaType(const proto::Message& message);
+[[nodiscard]] std::string getMessageType(const proto::Message& message);
+[[nodiscard]] std::string getMediaType(const proto::Message& message);
 
 // generics.ts message ids and the participant-list hash.
-std::string generateMessageIDV2(const std::string& userId = "");
-std::string generateMessageID();
-std::string generateParticipantHashV2(std::vector<std::string> participants);
+[[nodiscard]] std::string generateMessageIDV2(const std::string& userId = "");
+[[nodiscard]] std::string generateMessageID();
+[[nodiscard]] std::string generateParticipantHashV2(std::vector<std::string> participants);
 
 // messages.ts: the first https URL in `text` (URL_REGEX), if any.
-std::optional<std::string> extractUrlFromText(const std::string& text);
+[[nodiscard]] std::optional<std::string> extractUrlFromText(const std::string& text);
 // messages.ts getDevice: which client made a message id (ios | web | android | desktop | unknown).
-std::string getDevice(const std::string& messageId);
+[[nodiscard]] std::string getDevice(const std::string& messageId);
 
 // messages.ts: fold receipts / reactions / poll votes / event responses into
 // a stored message (WebMessageInfo fields), one entry per author.
@@ -254,7 +254,7 @@ struct PollVoteAggregation {
   std::string name;
   std::vector<std::string> voters;
 };
-std::vector<PollVoteAggregation> getAggregateVotesInPollMessage(const proto::WebMessageInfo& msg,
+[[nodiscard]] std::vector<PollVoteAggregation> getAggregateVotesInPollMessage(const proto::WebMessageInfo& msg,
                                                                 const std::string& meId = "me");
 // getAggregateResponsesInEventMessage: GOING / NOT_GOING / MAYBE with their
 // responders. (Baileys reads a field its responses never carry and so always
@@ -263,14 +263,14 @@ struct EventResponseAggregation {
   std::string response;
   std::vector<std::string> responders;
 };
-std::vector<EventResponseAggregation> getAggregateResponsesInEventMessage(const proto::WebMessageInfo& msg,
+[[nodiscard]] std::vector<EventResponseAggregation> getAggregateResponsesInEventMessage(const proto::WebMessageInfo& msg,
                                                                           const std::string& meId = "me");
 
 // reporting-utils.ts
-bool shouldIncludeReportingToken(const proto::Message& message);
+[[nodiscard]] bool shouldIncludeReportingToken(const proto::Message& message);
 // <reporting><reporting_token v="2">..</reporting_token></reporting> for the
 // encoded message (`msgProtobuf`, as encrypted), or nullopt.
-std::optional<binary::BinaryNode> getMessageReportingToken(const Bytes& msgProtobuf, const proto::Message& message,
+[[nodiscard]] std::optional<binary::BinaryNode> getMessageReportingToken(const Bytes& msgProtobuf, const proto::Message& message,
                                                            const WAMessageKey& key);
 
 }  // namespace wa::utils

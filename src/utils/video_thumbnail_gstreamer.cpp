@@ -21,9 +21,12 @@ constexpr guint kPlayFlagVideo = 1 << 0;  // GstPlayFlags: video, no audio/subti
 template <class T>
 struct GstPtr {
   T* p = nullptr;
+  explicit GstPtr(T* ptr) : p(ptr) {}
   ~GstPtr() {
     if (p) gst_object_unref(p);
   }
+  GstPtr(const GstPtr&) = delete;
+  GstPtr& operator=(const GstPtr&) = delete;
 };
 
 class GStreamerThumbnailer final : public VideoThumbnailer {

@@ -103,6 +103,8 @@ class TransactionalKeyStore : public SignalKeyStore {
   explicit TransactionalKeyStore(std::shared_ptr<SignalKeyStore> inner, int maxCommitRetries = 10,
                                  int delayBetweenTriesMs = 3000);
   ~TransactionalKeyStore() override;
+  TransactionalKeyStore(const TransactionalKeyStore&) = delete;
+  TransactionalKeyStore& operator=(const TransactionalKeyStore&) = delete;
 
   KeyValues get(const std::string& type, const std::vector<std::string>& ids) override;
   void set(const KeyDataSet& data) override;
@@ -135,6 +137,8 @@ class TransactionalKeyStore : public SignalKeyStore {
    public:
     explicit Scope(TransactionalKeyStore& s);
     ~Scope();
+    Scope(const Scope&) = delete;
+    Scope& operator=(const Scope&) = delete;
     Context& ctx() { return ctx_; }
 
    private:

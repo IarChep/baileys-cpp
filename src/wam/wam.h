@@ -30,7 +30,7 @@ struct BinaryInfo {
 
 // Throws std::invalid_argument for an unknown event/global name or a null
 // event field (Baileys throws 'missing').
-Bytes encodeWAM(const BinaryInfo& info);
+[[nodiscard]] Bytes encodeWAM(const BinaryInfo& info);
 
 // ---- WAM/constants.ts (generated: constants.cpp) ----
 struct EventDef {
@@ -43,7 +43,7 @@ struct GlobalDef {
   const char* name;
   int id;
 };
-const std::vector<EventDef>& webEvents();
-const std::vector<GlobalDef>& webGlobals();
+[[nodiscard]] const std::vector<EventDef>& webEvents();
+[[nodiscard]] const std::vector<GlobalDef>& webGlobals();
 
 }  // namespace wa::wam

@@ -28,9 +28,12 @@ namespace {
 template <class T>
 struct Com {
   T* p = nullptr;
+  Com() = default;
   ~Com() {
     if (p) p->Release();
   }
+  Com(const Com&) = delete;
+  Com& operator=(const Com&) = delete;
   T** out() { return &p; }
   T* operator->() const { return p; }
 };
@@ -48,12 +51,9 @@ class MediaFoundationThumbnailer final : public VideoThumbnailer {
     // COM on this thread (sending threads are the application's); undone
     // only if we were the ones who initialized it
     const HRESULT co = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    struct Uninit {
-      bool on;
-      ~Uninit() {
-        if (on) CoUninitialize();
-      }
-    } uninit{SUCCEEDED(co)};
+    const ScopeExit uninit([initialized = SUCCEEDED(co)] {
+      if (initialized) CoUninitialize();
+    });
     if (!startupOnce()) return std::nullopt;
     try {
       return run(video, width);

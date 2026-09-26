@@ -73,7 +73,7 @@ Bytes decryptChunked(const Bytes& enc, const utils::MediaKeys& keys, uint64_t st
   const size_t limit = enc.size();
   while (i < limit) {
     const size_t n = std::min(step(rng), limit - i);
-    dec.update(enc.data() + i, n);
+    dec.update({enc.data() + i, n});
     i += n;
   }
   dec.finish();

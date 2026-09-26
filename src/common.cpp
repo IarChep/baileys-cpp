@@ -119,7 +119,7 @@ Bytes fromHex(const std::string& hex) {
 }
 
 namespace {
-std::string_view skipSpaceAndPlus(std::string_view t, bool& negative) {
+std::string_view skipSpaceAndPlus(std::string_view t, bool& negative) noexcept {
   while (!t.empty() && std::isspace(static_cast<unsigned char>(t.front()))) t.remove_prefix(1);
   negative = false;
   if (!t.empty() && (t.front() == '+' || t.front() == '-')) {
@@ -130,7 +130,7 @@ std::string_view skipSpaceAndPlus(std::string_view t, bool& negative) {
 }
 }  // namespace
 
-std::optional<int64_t> parseInt(std::string_view text, int base) {
+std::optional<int64_t> parseInt(std::string_view text, int base) noexcept {
   bool negative = false;
   const std::string_view t = skipSpaceAndPlus(text, negative);
   uint64_t magnitude = 0;
@@ -142,7 +142,7 @@ std::optional<int64_t> parseInt(std::string_view text, int base) {
   return static_cast<int64_t>(magnitude);
 }
 
-std::optional<uint64_t> parseUint(std::string_view text, int base) {
+std::optional<uint64_t> parseUint(std::string_view text, int base) noexcept {
   bool negative = false;
   const std::string_view t = skipSpaceAndPlus(text, negative);
   if (negative) return std::nullopt;

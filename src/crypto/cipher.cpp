@@ -41,6 +41,8 @@ class Rng {
     mbedtls_ctr_drbg_free(&drbg_);
     mbedtls_entropy_free(&entropy_);
   }
+  Rng(const Rng&) = delete;
+  Rng& operator=(const Rng&) = delete;
   void fill(uint8_t* out, size_t n) {
     std::lock_guard<std::mutex> lk(mtx_);
     while (n > 0) {
@@ -225,7 +227,9 @@ AesCbcStream::~AesCbcStream() {
   delete ctx;
 }
 
-Bytes AesCbcStream::update(const uint8_t* data, size_t len) {
+Bytes AesCbcStream::update(std::span<const uint8_t> input) {
+  const uint8_t* data = input.data();
+  const size_t len = input.size();
   auto* ctx = static_cast<mbedtls_cipher_context_t*>(ctx_);
   Bytes out(len + 16);
   size_t olen = 0;
@@ -263,10 +267,11 @@ Sha256Stream::~Sha256Stream() {
   delete ctx;
 }
 
-void Sha256Stream::update(const uint8_t* data, size_t len) {
+void Sha256Stream::update(std::span<const uint8_t> data) {
   auto* ctx = static_cast<mbedtls_md_context_t*>(ctx_);
-  if (!len) return;
-  const int rc = hmac_ ? mbedtls_md_hmac_update(ctx, data, len) : mbedtls_md_update(ctx, data, len);
+  if (data.empty()) return;
+  const int rc = hmac_ ? mbedtls_md_hmac_update(ctx, data.data(), data.size())
+                       : mbedtls_md_update(ctx, data.data(), data.size());
   if (rc != 0) fail("SHA-256 update failed", rc);
 }
 

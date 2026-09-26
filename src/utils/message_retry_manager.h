@@ -59,6 +59,8 @@ class MessageRetryManager {
 
   MessageRetryManager(int maxMsgRetryCount, Scheduler scheduler = {});
   ~MessageRetryManager();
+  MessageRetryManager(const MessageRetryManager&) = delete;
+  MessageRetryManager& operator=(const MessageRetryManager&) = delete;
 
   void addRecentMessage(const std::string& to, const std::string& id, const proto::Message& message);
   std::optional<RecentMessage> getRecentMessage(const std::string& to, const std::string& id);

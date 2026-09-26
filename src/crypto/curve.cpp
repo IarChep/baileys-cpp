@@ -13,9 +13,13 @@ namespace wa::crypto {
 namespace {
 
 // Wipes a secret buffer when it leaves scope.
+// Key material wiped when it goes out of scope; never copied.
 struct Secret {
   uint8_t b[32];
+  Secret() = default;
   ~Secret() { crypto_wipe(b, sizeof(b)); }
+  Secret(const Secret&) = delete;
+  Secret& operator=(const Secret&) = delete;
 };
 
 void clamp(uint8_t k[32]) {

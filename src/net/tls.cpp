@@ -64,14 +64,17 @@ class TlsStream final : public Stream {
     }
   }
 
+  TlsStream(const TlsStream&) = delete;
+  TlsStream& operator=(const TlsStream&) = delete;
+
   ~TlsStream() override {
     mbedtls_ssl_close_notify(&ssl_);  // best effort, non-blocking
     release();
   }
 
-  IoResult read(uint8_t* buf, size_t len) override {
+  IoResult read(std::span<uint8_t> buf) override {
     for (;;) {
-      const int rc = mbedtls_ssl_read(&ssl_, buf, len);
+      const int rc = mbedtls_ssl_read(&ssl_, buf.data(), buf.size());
       if (rc > 0) return {static_cast<size_t>(rc), Io::Ok};
       if (rc == 0 || rc == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY || rc == MBEDTLS_ERR_SSL_CONN_EOF) return {0, Io::Eof};
       if (rc == MBEDTLS_ERR_SSL_WANT_READ) return {0, Io::WantRead};
@@ -89,7 +92,9 @@ class TlsStream final : public Stream {
   // mbedtls_ssl_read only writes to send an alert, which flushes the pending
   // record first; that case is detected through out_left). After the
   // handshake, WANT_* from a write always means "record buffered".
-  IoResult write(const uint8_t* buf, size_t len) override {
+  IoResult write(std::span<const uint8_t> data) override {
+    const uint8_t* buf = data.data();
+    size_t len = data.size();
     if (pendingLen_) {
       if (ssl_.MBEDTLS_PRIVATE(out_left) == 0) {  // flushed by a read meanwhile
         const size_t n = pendingLen_;
@@ -113,10 +118,10 @@ class TlsStream final : public Stream {
     throw NetError("TLS write failed: " + mbedError(rc));
   }
 
-  bool hasPending() const override {
+  bool hasPending() const noexcept override {
     return mbedtls_ssl_get_bytes_avail(&ssl_) > 0 || inner_->hasPending();
   }
-  int fd() const override { return inner_->fd(); }
+  int fd() const noexcept override { return inner_->fd(); }
 
  private:
   void setup(const std::string& host, const std::string& caFile) {
@@ -196,7 +201,7 @@ class TlsStream final : public Stream {
 
   static int sendCallback(void* ctx, const unsigned char* buf, size_t len) {
     try {
-      const IoResult r = static_cast<Stream*>(ctx)->write(buf, len);
+      const IoResult r = static_cast<Stream*>(ctx)->write({buf, len});
       switch (r.status) {
         case Io::Ok:
           return static_cast<int>(r.n);
@@ -214,7 +219,7 @@ class TlsStream final : public Stream {
 
   static int recvCallback(void* ctx, unsigned char* buf, size_t len) {
     try {
-      const IoResult r = static_cast<Stream*>(ctx)->read(buf, len);
+      const IoResult r = static_cast<Stream*>(ctx)->read({buf, len});
       switch (r.status) {
         case Io::Ok:
           return static_cast<int>(r.n);

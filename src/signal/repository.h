@@ -34,22 +34,22 @@ class SignalRepository {
   virtual ~SignalRepository();
 
   // type: "pkmsg" | "msg"
-  virtual Bytes decryptMessage(const std::string& jid, const std::string& type, const Bytes& ciphertext);
+  [[nodiscard]] virtual Bytes decryptMessage(const std::string& jid, const std::string& type, const Bytes& ciphertext);
   struct Encrypted {
     std::string type;  // "pkmsg" | "msg"
     Bytes ciphertext;
   };
-  virtual Encrypted encryptMessage(const std::string& jid, const Bytes& data);
+  [[nodiscard]] virtual Encrypted encryptMessage(const std::string& jid, const Bytes& data);
 
   struct GroupEncrypted {
     Bytes ciphertext;
     Bytes senderKeyDistributionMessage;
   };
-  virtual GroupEncrypted encryptGroupMessage(const std::string& group, const std::string& meId, const Bytes& data);
-  virtual Bytes decryptGroupMessage(const std::string& group, const std::string& authorJid, const Bytes& msg);
+  [[nodiscard]] virtual GroupEncrypted encryptGroupMessage(const std::string& group, const std::string& meId, const Bytes& data);
+  [[nodiscard]] virtual Bytes decryptGroupMessage(const std::string& group, const std::string& authorJid, const Bytes& msg);
   virtual void processSenderKeyDistributionMessage(const std::string& groupId, const std::string& authorJid,
                                                    const Bytes& axolotlSenderKeyDistributionMessage);
-  virtual Bytes getSenderKeyDistributionMessage(const std::string& group, const std::string& meId);
+  [[nodiscard]] virtual Bytes getSenderKeyDistributionMessage(const std::string& group, const std::string& meId);
   virtual bool hasSenderKey(const std::string& group, const std::string& meId);
 
   // Starts an outgoing session from a fetched pre-key bundle.

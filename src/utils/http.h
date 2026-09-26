@@ -12,7 +12,7 @@ namespace wa::utils {
 
 // A PEM bundle path: `configured` if set, else the first system bundle found.
 // Throws when there is none (mbedTLS has no built-in trust store).
-std::string resolveTlsCaFile(const std::string& configured);
+[[nodiscard]] std::string resolveTlsCaFile(const std::string& configured);
 
 struct HttpOptions {
   std::map<std::string, std::string> headers;
@@ -45,7 +45,7 @@ struct HttpResult {
 // `onChunk` streams the body of a 2xx response instead of collecting it
 // (other responses still land in `body`). Network errors are reported in
 // `error` (status 0 when no response arrived), never thrown.
-HttpResult httpRequest(const std::string& method, const std::string& url, const std::string& body,
+[[nodiscard]] HttpResult httpRequest(const std::string& method, const std::string& url, const std::string& body,
                        const HttpOptions& opts = {},
                        const std::function<void(const std::string& chunk)>& onChunk = {});
 

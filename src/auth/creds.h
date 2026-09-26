@@ -65,17 +65,17 @@ struct AuthCreds {
   std::optional<std::string> additionalDataJson;  // raw JSON, kept as-is
 };
 
-AuthCreds initAuthCreds();
-uint32_t generateRegistrationId();  // 14 bits, generics.ts
-SignedPreKey signedKeyPair(const crypto::KeyPair& identity, uint32_t keyId);  // crypto.ts
+[[nodiscard]] AuthCreds initAuthCreds();
+[[nodiscard]] uint32_t generateRegistrationId();  // 14 bits, generics.ts
+[[nodiscard]] SignedPreKey signedKeyPair(const crypto::KeyPair& identity, uint32_t keyId);  // crypto.ts
 
 // JSON (de)serialization. fromJson also reads the M1-era format (plain base64
 // strings, serialized `account`, string `identifier`).
-std::string credsToJson(const AuthCreds& creds);
-AuthCreds credsFromJson(std::string_view json);
+[[nodiscard]] std::string credsToJson(const AuthCreds& creds);
+[[nodiscard]] AuthCreds credsFromJson(std::string_view json);
 
 // creds.json convenience (atomic write, mode 0600). loadCreds: nullopt if missing.
-std::optional<AuthCreds> loadCreds(const std::string& path);
+[[nodiscard]] std::optional<AuthCreds> loadCreds(const std::string& path);
 void saveCreds(const std::string& path, const AuthCreds& creds);
 
 }  // namespace wa::auth

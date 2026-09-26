@@ -142,13 +142,10 @@ class FfmpegThumbnailer final : public VideoThumbnailer {
   std::optional<Bytes> thumbnail(const VideoSource& video, int width) override {
     VideoFile in(video);
     const fs::path out = uniqueTempPath("baileys-thumb", ".jpg");
-    struct Remove {
-      fs::path p;
-      ~Remove() {
-        std::error_code ec;
-        fs::remove(p, ec);
-      }
-    } removeOut{out};
+    const ScopeExit removeOut([&out] {
+      std::error_code ec;
+      fs::remove(out, ec);
+    });
     const std::string scale = "scale=" + std::to_string(width) + ":-1";
 #ifdef _WIN32
     const bool ok = runQuiet({widen(exe_), L"-ss", L"00:00:00", L"-i", fs::path(in.path()).wstring(), L"-y", L"-vf",

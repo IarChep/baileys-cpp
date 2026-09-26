@@ -14,15 +14,15 @@ struct ImageThumb {
 };
 // extractImageThumb: `width` wide, aspect kept. Throws WaError (400) when the
 // image cannot be decoded.
-ImageThumb extractImageThumb(const Bytes& image, int width = 32);
+[[nodiscard]] ImageThumb extractImageThumb(const Bytes& image, int width = 32);
 
 // extractVideoThumb: Baileys' name for the ffmpeg route
 // (makeFfmpegVideoThumbnailer, utils/video_thumbnail.h): the first frame,
 // `width` wide, as JPEG; nullopt without a working ffmpeg.
-std::optional<Bytes> extractVideoThumb(const Bytes& video, int width = 32, const std::string& ffmpegPath = "");
+[[nodiscard]] std::optional<Bytes> extractVideoThumb(const Bytes& video, int width = 32, const std::string& ffmpegPath = "");
 
 // generateProfilePicture: centre-cropped to the target aspect, resized to
 // width x height (default 640x640), JPEG quality 50.
-Bytes generateProfilePicture(const Bytes& image, int width = 640, int height = 640);
+[[nodiscard]] Bytes generateProfilePicture(const Bytes& image, int width = 640, int height = 640);
 
 }  // namespace wa::utils

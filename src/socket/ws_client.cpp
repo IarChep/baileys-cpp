@@ -139,7 +139,7 @@ Bytes upgrade(net::Stream& s, const net::Url& u, const WsOptions& opts, net::Dea
   uint8_t buf[4096];
   size_t end;
   for (;;) {
-    const size_t n = net::readSome(s, buf, sizeof buf, deadline);
+    const size_t n = net::readSome(s, buf, deadline);
     if (n == 0) throw net::NetError("connection closed during the WebSocket handshake");
     head.append(reinterpret_cast<const char*>(buf), n);
     if ((end = head.find("\r\n\r\n")) != std::string::npos) break;
@@ -219,7 +219,7 @@ void WsClient::send(const Bytes& data) {
   if (outOff_ != out_.size()) wake();
 }
 
-bool WsClient::isOpen() const { return open_; }
+bool WsClient::isOpen() const noexcept { return open_; }
 
 void WsClient::close() {
   stop_ = true;
@@ -254,13 +254,10 @@ void WsClient::run() {
       stream = net::connect(u.host, u.port, u.scheme == "wss", co, deadline);
       rx = upgrade(*stream, u, opts_, deadline);
     }
-    struct Detach {  // send() stops touching the stream when it goes away
-      WsClient& c;
-      ~Detach() {
-        std::lock_guard<std::mutex> lk(c.ioMtx_);
-        c.stream_ = nullptr;
-      }
-    } detach{*this};
+    const ScopeExit detach([this] {  // send() stops touching the stream when it goes away
+      std::lock_guard<std::mutex> lk(ioMtx_);
+      stream_ = nullptr;
+    });
     {
       std::lock_guard<std::mutex> lk(ioMtx_);
       stream_ = stream.get();  // from here on send() writes (onOpen sends the Noise hello)
@@ -291,7 +288,7 @@ void WsClient::run() {
 
 net::Io WsClient::flushLocked(net::Stream& s) {
   while (outOff_ < out_.size()) {
-    const net::IoResult r = s.write(reinterpret_cast<const uint8_t*>(out_.data()) + outOff_, out_.size() - outOff_);
+    const net::IoResult r = s.write({reinterpret_cast<const uint8_t*>(out_.data()) + outOff_, out_.size() - outOff_});
     if (r.status != net::Io::Ok) return r.status;
     outOff_ += r.n;
   }
@@ -458,7 +455,7 @@ void WsClient::loop(net::Stream& s, Bytes rx) {
           moreToRead = true;
           break;
         }
-        const net::IoResult r = s.read(buf, sizeof buf);
+        const net::IoResult r = s.read(buf);
         if (r.status == net::Io::Ok) {
           const size_t before = out_.size();
           rx.insert(rx.end(), buf, buf + r.n);

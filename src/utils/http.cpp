@@ -33,7 +33,7 @@ class Reader {
   // false at end of stream
   bool fill() {
     uint8_t tmp[16 * 1024];
-    const size_t n = net::readSome(s_, tmp, sizeof tmp, net::deadlineIn(timeoutMs_));
+    const size_t n = net::readSome(s_, tmp, net::deadlineIn(timeoutMs_));
     if (n == 0) return false;
     buf_.append(reinterpret_cast<const char*>(tmp), n);
     return true;
@@ -84,6 +84,8 @@ class Inflater {
     if (inflateInit2(&z_, raw ? -15 : 15 + 32) != Z_OK) throw std::runtime_error("inflateInit2 failed");
   }
   ~Inflater() { inflateEnd(&z_); }
+  Inflater(const Inflater&) = delete;
+  Inflater& operator=(const Inflater&) = delete;
   std::string feed(const std::string& in) {
     std::string out;
     z_.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(in.data()));

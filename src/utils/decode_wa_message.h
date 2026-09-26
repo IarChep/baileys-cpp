@@ -41,7 +41,7 @@ struct AddressingContext {
   std::string senderAlt;
   std::string recipientAlt;
 };
-AddressingContext extractAddressingContext(const binary::BinaryNode& stanza);
+[[nodiscard]] AddressingContext extractAddressingContext(const binary::BinaryNode& stanza);
 
 struct DecodedMessage {
   WAMessage fullMessage;
@@ -50,10 +50,10 @@ struct DecodedMessage {
 };
 // decodeMessageNode: parses (does not decrypt) a <message> stanza. Throws
 // WaError on malformed stanzas.
-DecodedMessage decodeMessageNode(const binary::BinaryNode& stanza, const std::string& meId,
+[[nodiscard]] DecodedMessage decodeMessageNode(const binary::BinaryNode& stanza, const std::string& meId,
                                  const std::string& meLid);
 
-std::string getDecryptionJid(const std::string& sender, signal::SignalRepository& repository);
+[[nodiscard]] std::string getDecryptionJid(const std::string& sender, signal::SignalRepository& repository);
 
 // The `decrypt()` half of decryptMessageNode: decrypts every <enc>/<plaintext>
 // child into decoded.fullMessage (message, or a CIPHERTEXT stub with the error
@@ -62,7 +62,7 @@ void decryptMessageNode(const binary::BinaryNode& stanza, DecodedMessage& decode
                         signal::SignalRepository& repository);
 
 // stanza-ack.ts buildAckStanza.
-binary::BinaryNode buildAckStanza(const binary::BinaryNode& node, int errorCode = 0,
+[[nodiscard]] binary::BinaryNode buildAckStanza(const binary::BinaryNode& node, int errorCode = 0,
                                   const std::string& meId = "");
 
 }  // namespace wa::utils
