@@ -20,12 +20,12 @@ struct TokenRef {
 const std::map<std::string, TokenRef>& tokenMap() {
   static const std::map<std::string, TokenRef> m = [] {
     std::map<std::string, TokenRef> out;
-    for (int i = 0; i < (int)SINGLE_BYTE_TOKENS.size(); i++) {
-      out[SINGLE_BYTE_TOKENS[i]] = TokenRef{-1, i};
+    for (int i = 0; i < static_cast<int>(kSingleByteTokens.size()); i++) {
+      out[kSingleByteTokens[i]] = TokenRef{-1, i};
     }
-    for (int d = 0; d < (int)DOUBLE_BYTE_TOKENS.size(); d++) {
-      for (int j = 0; j < (int)DOUBLE_BYTE_TOKENS[d].size(); j++) {
-        out[DOUBLE_BYTE_TOKENS[d][j]] = TokenRef{d, j};
+    for (int d = 0; d < static_cast<int>(kDoubleByteTokens.size()); d++) {
+      for (int j = 0; j < static_cast<int>(kDoubleByteTokens[d].size()); j++) {
+        out[kDoubleByteTokens[d][j]] = TokenRef{d, j};
       }
     }
     return out;
@@ -66,18 +66,18 @@ class Encoder {
  private:
   Bytes& buf_;
 
-  void pushByte(int v) { buf_.push_back((uint8_t)(v & 0xff)); }
+  void pushByte(int v) { buf_.push_back(static_cast<uint8_t>(v & 0xff)); }
   void pushBytes(const Bytes& bytes) {
     for (uint8_t b : bytes) buf_.push_back(b);
   }
   void pushStrBytes(const std::string& s) {
-    for (char c : s) buf_.push_back((uint8_t)c);
+    for (char c : s) buf_.push_back(static_cast<uint8_t>(c));
   }
 
   void pushInt(uint64_t value, int n) {  // big-endian
     for (int i = 0; i < n; i++) {
       int shift = n - 1 - i;
-      pushByte((int)((value >> (shift * 8)) & 0xff));
+      pushByte(static_cast<int>((value >> (shift * 8)) & 0xff));
     }
   }
   void pushInt16(int value) {
@@ -92,14 +92,14 @@ class Encoder {
 
   void writeByteLength(size_t length) {
     if (length >= (1u << 20)) {
-      pushByte(TAGS::BINARY_32);
+      pushByte(Tags::Binary32);
       pushInt(length, 4);
     } else if (length >= 256) {
-      pushByte(TAGS::BINARY_20);
-      pushInt20((int)length);
+      pushByte(Tags::Binary20);
+      pushInt20(static_cast<int>(length));
     } else {
-      pushByte(TAGS::BINARY_8);
-      pushByte((int)length);
+      pushByte(Tags::Binary8);
+      pushByte(static_cast<int>(length));
     }
   }
 
@@ -110,13 +110,13 @@ class Encoder {
 
   void writeListStart(size_t listSize) {
     if (listSize == 0) {
-      pushByte(TAGS::LIST_EMPTY);
+      pushByte(Tags::ListEmpty);
     } else if (listSize < 256) {
-      pushByte(TAGS::LIST_8);
-      pushByte((int)listSize);
+      pushByte(Tags::List8);
+      pushByte(static_cast<int>(listSize));
     } else {
-      pushByte(TAGS::LIST_16);
-      pushInt16((int)listSize);
+      pushByte(Tags::List16);
+      pushInt16(static_cast<int>(listSize));
     }
   }
 
@@ -139,10 +139,10 @@ class Encoder {
   }
 
   void writePackedBytes(const std::string& str, bool nibble) {
-    if ((int)str.size() > TAGS::PACKED_MAX) throw std::runtime_error("Too many bytes to pack");
-    pushByte(nibble ? TAGS::NIBBLE_8 : TAGS::HEX_8);
+    if (static_cast<int>(str.size()) > Tags::PackedMax) throw std::runtime_error("Too many bytes to pack");
+    pushByte(nibble ? Tags::Nibble8 : Tags::Hex8);
 
-    int roundedLength = (int)std::ceil(str.size() / 2.0);
+    int roundedLength = static_cast<int>(std::ceil(static_cast<double>(str.size()) / 2.0));
     if (str.size() % 2 != 0) roundedLength |= 128;
     pushByte(roundedLength);
 
@@ -155,14 +155,14 @@ class Encoder {
   }
 
   static bool isNibble(const std::string& s) {
-    if (s.empty() || (int)s.size() > TAGS::PACKED_MAX) return false;
+    if (s.empty() || static_cast<int>(s.size()) > Tags::PackedMax) return false;
     for (char c : s) {
       if (!(c >= '0' && c <= '9') && c != '-' && c != '.') return false;
     }
     return true;
   }
   static bool isHex(const std::string& s) {
-    if (s.empty() || (int)s.size() > TAGS::PACKED_MAX) return false;
+    if (s.empty() || static_cast<int>(s.size()) > Tags::PackedMax) return false;
     for (char c : s) {
       if (!(c >= '0' && c <= '9') && !(c >= 'A' && c <= 'F')) return false;
     }
@@ -171,16 +171,16 @@ class Encoder {
 
   void writeJid(const FullJid& jid) {
     if (jid.hasDevice) {
-      pushByte(TAGS::AD_JID);
+      pushByte(Tags::AdJid);
       pushByte(jid.domainType);
       pushByte(jid.device);
       writeString(jid.user);
     } else {
-      pushByte(TAGS::JID_PAIR);
+      pushByte(Tags::JidPair);
       if (!jid.user.empty()) {
         writeString(jid.user);
       } else {
-        pushByte(TAGS::LIST_EMPTY);
+        pushByte(Tags::ListEmpty);
       }
       writeString(jid.server);
     }
@@ -197,7 +197,7 @@ class Encoder {
     // Match TS: index 0 single-byte token is falsy and skipped; but the only
     // index-0 token is "" which is already handled above.
     if (it != m.end() && !(it->second.dict < 0 && it->second.index == 0)) {
-      if (it->second.dict >= 0) pushByte(TAGS::DICTIONARY_0 + it->second.dict);
+      if (it->second.dict >= 0) pushByte(Tags::Dictionary0 + it->second.dict);
       pushByte(it->second.index);
     } else if (isNibble(str)) {
       writePackedBytes(str, true);

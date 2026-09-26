@@ -30,8 +30,8 @@ void printGroup(const wa::GroupMetadata& g) {
             << (g.ephemeralDuration ? ", disappearing " + std::to_string(*g.ephemeralDuration) + " s" : "") << "\n";
   std::cout << "  " << g.participants.size() << " participants:\n";
   for (const auto& p : g.participants)
-    std::cout << "    " << p.id << (p.admin ? " (" + *p.admin + ")" : "")
-              << (p.phoneNumber ? " " + *p.phoneNumber : "") << "\n";
+    std::cout << "    " << p.id << (p.admin ? " (" + *p.admin + ")" : "") << (p.phoneNumber ? " " + *p.phoneNumber : "")
+              << "\n";
 }
 
 int command(example::Socket& sock, const std::vector<std::string>& a) {
@@ -58,14 +58,16 @@ int command(example::Socket& sock, const std::vector<std::string>& a) {
   } else if (cmd == "description") {
     sock.groupUpdateDescription(groupJid(arg(1)), arg(2).empty() ? std::nullopt : std::optional(arg(2)));
   } else if (cmd == "invite" || cmd == "revoke") {
-    const auto code = cmd == "invite" ? sock.groupInviteCode(groupJid(arg(1))) : sock.groupRevokeInvite(groupJid(arg(1)));
+    const auto code =
+        cmd == "invite" ? sock.groupInviteCode(groupJid(arg(1))) : sock.groupRevokeInvite(groupJid(arg(1)));
     std::cout << "https://chat.whatsapp.com/" << code.value_or("?") << "\n";
   } else if (cmd == "join") {
     std::string code = arg(1);
     code = code.substr(code.rfind('/') + 1);
     std::cout << "joined " << sock.groupAcceptInvite(code).value_or("?") << "\n";
   } else if (cmd == "announce" || cmd == "open" || cmd == "lock" || cmd == "unlock") {
-    const std::string setting = cmd == "announce" ? "announcement" : cmd == "open" ? "not_announcement"
+    const std::string setting = cmd == "announce" ? "announcement"
+                                : cmd == "open"   ? "not_announcement"
                                 : cmd == "lock"   ? "locked"
                                                   : "unlocked";
     sock.groupSettingUpdate(groupJid(arg(1)), setting);

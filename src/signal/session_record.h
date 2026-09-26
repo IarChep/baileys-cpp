@@ -15,8 +15,8 @@
 // `session` key), so records move freely between Baileys and baileys-cpp.
 namespace wa::signal {
 
-enum class ChainType : int { SENDING = 1, RECEIVING = 2 };
-enum class BaseKeyType : int { OURS = 1, THEIRS = 2 };
+enum class ChainType : int { Sending = 1, Receiving = 2 };
+enum class BaseKeyType : int { Ours = 1, Theirs = 2 };
 
 // A JS object keyed by base64 strings iterates in insertion order; session
 // selection depends on that order, so keep it. Element addresses are stable
@@ -64,7 +64,7 @@ struct ChainKey {
 
 struct Chain {
   ChainKey chainKey;
-  ChainType chainType = ChainType::SENDING;
+  ChainType chainType = ChainType::Sending;
   std::map<int64_t, Bytes> messageKeys;  // integer keys iterate ascending, as in JS
 };
 
@@ -77,7 +77,7 @@ struct CurrentRatchet {
 
 struct IndexInfo {
   Bytes baseKey;
-  BaseKeyType baseKeyType = BaseKeyType::OURS;
+  BaseKeyType baseKeyType = BaseKeyType::Ours;
   int64_t closed = -1;  // -1 = open, else ms timestamp it was closed
   int64_t used = 0;
   int64_t created = 0;
@@ -99,7 +99,7 @@ class SessionEntry {
 
   void addChain(const Bytes& key, Chain value);  // throws on overwrite
   Chain* getChain(const Bytes& key);
-  void deleteChain(const Bytes& key);            // throws if missing
+  void deleteChain(const Bytes& key);  // throws if missing
   const InsertionOrderedMap<Chain>& chains() const { return chains_; }
 
   yyjson_mut_val* serialize(json::Writer& w) const;
@@ -111,12 +111,12 @@ class SessionEntry {
 
 class SessionRecord {
  public:
-  static constexpr size_t CLOSED_SESSIONS_MAX = 40;
-  static constexpr const char* SESSION_RECORD_VERSION = "v1";
+  static constexpr size_t kClosedSessionsMax = 40;
+  static constexpr const char* kSessionRecordVersion = "v1";
 
   static SessionEntry createEntry() { return SessionEntry(); }
   // JSON text in libsignal-node's SessionRecord.serialize() shape.
-  static SessionRecord deserialize(std::string_view json);
+  static SessionRecord deserialize(std::string_view text);
   std::string serialize() const;
   static SessionRecord deserialize(yyjson_val* data);
   yyjson_mut_val* serialize(json::Writer& w) const;

@@ -1,5 +1,6 @@
 #include "utils/message_retry_manager.h"
 
+#include "common.h"
 #include "logger.h"
 #include "utils/generics.h"
 
@@ -10,7 +11,7 @@ using namespace std::chrono;
 MessageRetryManager::MessageRetryManager(int maxMsgRetryCount, Scheduler scheduler)
     : maxMsgRetryCount_(maxMsgRetryCount),
       scheduler_(std::move(scheduler)),
-      recentMessages_(minutes(5), RECENT_MESSAGES_SIZE, false,
+      recentMessages_(minutes(5), kRecentMessagesSize, false,
                       [this](const std::string& key, const RecentMessage&) {
                         // dispose: drop the id index entry (called under the cache lock only)
                         const auto sep = key.rfind('\0');
@@ -18,7 +19,7 @@ MessageRetryManager::MessageRetryManager(int maxMsgRetryCount, Scheduler schedul
                         std::lock_guard<std::mutex> lk(mtx_);
                         messageKeyIndex_.erase(key.substr(sep + 1));
                       }),
-      sessionRecreateHistory_(duration_cast<milliseconds>(RECREATE_SESSION_TIMEOUT * 2)),
+      sessionRecreateHistory_(duration_cast<milliseconds>(kRecreateSessionTimeout * 2)),
       retryCounters_(minutes(15), 0, /*updateAgeOnGet=*/true),
       baseKeys_(minutes(15), 1024) {}
 
@@ -33,12 +34,13 @@ void MessageRetryManager::addRecentMessage(const std::string& to, const std::str
 }
 
 std::optional<MessageRetryManager::RecentMessage> MessageRetryManager::getRecentMessage(const std::string& to,
-                                                                                       const std::string& id) {
+                                                                                        const std::string& id) {
   return recentMessages_.get(keyToString(to, id));
 }
 
-MessageRetryManager::RecreateDecision MessageRetryManager::shouldRecreateSession(
-    const std::string& jid, bool hasSession, std::optional<RetryReason> errorCode) {
+MessageRetryManager::RecreateDecision MessageRetryManager::shouldRecreateSession(const std::string& jid,
+                                                                                 bool hasSession,
+                                                                                 std::optional<RetryReason> errorCode) {
   const int64_t now = unixTimestampMs();
   auto record = [&]() {
     sessionRecreateHistory_.set(jid, now);
@@ -56,7 +58,7 @@ MessageRetryManager::RecreateDecision MessageRetryManager::shouldRecreateSession
             true};
   }
   const auto prev = sessionRecreateHistory_.get(jid);
-  if (!prev || now - *prev > duration_cast<milliseconds>(RECREATE_SESSION_TIMEOUT).count()) {
+  if (!prev || now - *prev > duration_cast<milliseconds>(kRecreateSessionTimeout).count()) {
     record();
     return {"retry count > 1 and over an hour since last recreation", true};
   }
@@ -65,13 +67,9 @@ MessageRetryManager::RecreateDecision MessageRetryManager::shouldRecreateSession
 
 std::optional<RetryReason> MessageRetryManager::parseRetryErrorCode(const std::string& errorAttr) const {
   if (errorAttr.empty()) return std::nullopt;
-  int code;
-  try {
-    size_t used = 0;
-    code = std::stoi(errorAttr, &used);
-  } catch (...) {
-    return std::nullopt;
-  }
+  const auto parsed = parseInt(errorAttr);
+  if (!parsed || *parsed > INT32_MAX || *parsed < INT32_MIN) return std::nullopt;
+  const int code = static_cast<int>(*parsed);
   if (code >= 0 && code <= static_cast<int>(RetryReason::StatusRevokeDelay)) return static_cast<RetryReason>(code);
   return RetryReason::UnknownError;
 }
@@ -90,7 +88,9 @@ int MessageRetryManager::incrementRetryCount(const std::string& id) {
 
 int MessageRetryManager::getRetryCount(const std::string& id) { return retryCounters_.get(id).value_or(0); }
 
-bool MessageRetryManager::hasExceededMaxRetries(const std::string& id) { return getRetryCount(id) >= maxMsgRetryCount_; }
+bool MessageRetryManager::hasExceededMaxRetries(const std::string& id) {
+  return getRetryCount(id) >= maxMsgRetryCount_;
+}
 
 void MessageRetryManager::markRetrySuccess(const std::string& id) {
   {

@@ -4,6 +4,7 @@
 
 #include "binary/jid.h"
 #include "binary/node_utils.h"
+#include "common.h"
 #include "logger.h"
 #include "utils/generics.h"
 #include "utils/history.h"
@@ -16,14 +17,14 @@ namespace wa::socket {
 
 using namespace std::chrono_literals;
 using binary::BinaryNode;
+using binary::kSWhatsAppNet;
 using binary::node;
-using binary::S_WHATSAPP_NET;
 using namespace binary;  // jid helpers
 using HType = proto::HistorySync_HistorySyncType;
 
 namespace {
-constexpr auto HISTORY_SYNC_PAUSED_TIMEOUT = std::chrono::milliseconds(120'000);
-constexpr auto AWAITING_INITIAL_SYNC_TIMEOUT = std::chrono::milliseconds(20'000);
+constexpr auto kHistorySyncPausedTimeout = std::chrono::milliseconds(120'000);
+constexpr auto kAwaitingInitialSyncTimeout = std::chrono::milliseconds(20'000);
 
 bool isProcessableHistoryType(int t) {  // PROCESSABLE_HISTORY_TYPES
   switch (t) {
@@ -33,10 +34,8 @@ bool isProcessableHistoryType(int t) {  // PROCESSABLE_HISTORY_TYPES
     case HType::HistorySync_HistorySyncType_FULL:
     case HType::HistorySync_HistorySyncType_ON_DEMAND:
     case HType::HistorySync_HistorySyncType_NON_BLOCKING_DATA:
-    case HType::HistorySync_HistorySyncType_INITIAL_STATUS_V3:
-      return true;
-    default:
-      return false;
+    case HType::HistorySync_HistorySyncType_INITIAL_STATUS_V3: return true;
+    default: return false;
   }
 }
 
@@ -51,7 +50,9 @@ std::string contentText(const BinaryNode& n) {
 
 ChatsSocket::ChatsSocket(auth::Config cfg, auth::AuthState& auth)
     : WASocket(std::move(cfg), auth),
-      placeholderResendCache_(std::chrono::hours(1)) {  // DEFAULT_CACHE_TTLS.MSG_RETRY
+      placeholderResendCache_(config().placeholderResendCache
+                                  ? config().placeholderResendCache
+                                  : utils::makeMemoryCacheStore<std::optional<WAMessage>>(utils::kMsgRetryTtl)) {
   lastAppStateKeyId_ = creds().myAppStateKeyId;
   onNode("CB:presence", [this](const BinaryNode& n) { handlePresenceUpdate(n); });
   onNode("CB:chatstate", [this](const BinaryNode& n) { handlePresenceUpdate(n); });
@@ -150,7 +151,7 @@ void ChatsSocket::onConnectionUpdate(const ConnectionUpdate& u) {
   }
   log::info("First connection, awaiting history sync notification with a 20s timeout.");
   if (awaitingSyncTimer_) cancelScheduled(*awaitingSyncTimer_);
-  awaitingSyncTimer_ = schedule(AWAITING_INITIAL_SYNC_TIMEOUT, [this]() {
+  awaitingSyncTimer_ = schedule(kAwaitingInitialSyncTimeout, [this]() {
     {
       std::lock_guard<std::mutex> lk2(privacyMtx_);
       awaitingSyncTimer_.reset();
@@ -194,8 +195,8 @@ void ChatsSocket::upsertMessage(const WAMessage& msg, const MessageUpsertType& t
   EventBuffer::Scope buffered(&eventBuffer());  // ev.createBufferedFunction
   ev.emit(MessagesUpsert{{msg}, type, std::nullopt});
 
-  const auth::AuthCreds c = creds();
-  const std::string meId = c.me ? c.me->id : "";
+  const auto c = credsView();
+  const std::string meId = c->me ? c->me->id : "";
   if (msg.info.has_pushname() && !msg.info.pushname().empty()) {
     std::string jid = msg.key.fromMe ? meId : (!msg.key.participant.empty() ? msg.key.participant : msg.key.remoteJid);
     jid = jidNormalizedUser(jid);
@@ -206,7 +207,7 @@ void ChatsSocket::upsertMessage(const WAMessage& msg, const MessageUpsertType& t
       if (msg.info.has_verifiedbizname()) contact.verifiedName = msg.info.verifiedbizname();
       ev.emit(ContactsUpdate{{contact}});
     }
-    if (msg.key.fromMe && c.me && c.me->name != msg.info.pushname()) {
+    if (msg.key.fromMe && c->me && c->me->name != msg.info.pushname()) {
       const std::string name = msg.info.pushname();
       updateCreds([&](auth::AuthCreds& cr) {
         if (cr.me) cr.me->name = name;
@@ -238,7 +239,7 @@ void ChatsSocket::upsertMessage(const WAMessage& msg, const MessageUpsertType& t
       // every RECENT chunk re-arms the 120s "paused" timer (WA Web handleChunkProgress)
       if (syncType == proto::Message_HistorySyncType_RECENT && !recentSyncComplete_) {
         if (historyPausedTimer_) cancelScheduled(*historyPausedTimer_);
-        historyPausedTimer_ = schedule(HISTORY_SYNC_PAUSED_TIMEOUT, [this]() {
+        historyPausedTimer_ = schedule(kHistorySyncPausedTimeout, [this]() {
           {
             std::lock_guard<std::mutex> lk2(privacyMtx_);
             historyPausedTimer_.reset();
@@ -279,7 +280,7 @@ void ChatsSocket::upsertMessage(const WAMessage& msg, const MessageUpsertType& t
   ctx.keyStore = &keys();
   ctx.signalRepository = &signalRepository();
   ctx.ev = &ev;
-  ctx.placeholderResendCache = &placeholderResendCache_;
+  ctx.placeholderResendCache = placeholderResendCache_.get();
   ctx.updateCreds = [this](const std::function<void(auth::AuthCreds&)>& m) { updateCreds(m); };
   ctx.getMessage = config().getMessage;
   ctx.processHistorySync = [this](const proto::Message_HistorySyncNotification& h, const WAMessage& m, bool latest) {
@@ -340,14 +341,11 @@ void ChatsSocket::processHistorySync(const proto::Message_HistorySyncNotificatio
     std::vector<std::string> stored;
     for (const Chat& chat : data.chats) {
       if (chat.tctoken().empty() || !chat.tctokentimestamp()) continue;
-      const std::string storageJid = utils::resolveTcTokenJid(jidNormalizedUser(chat.id()), signalRepository().lidMapping());
+      const std::string storageJid =
+          utils::resolveTcTokenJid(jidNormalizedUser(chat.id()), signalRepository().lidMapping());
       std::optional<utils::TcTokenEntry> existing;
       if (auto raw = keys().getOne(auth::KeyType::TcToken, storageJid)) existing = utils::decodeTcToken(*raw);
-      int64_t existingTs = 0;
-      try {
-        if (existing && existing->timestamp) existingTs = std::stoll(*existing->timestamp);
-      } catch (...) {
-      }
+      const int64_t existingTs = existing && existing->timestamp ? parseInt(*existing->timestamp).value_or(0) : 0;
       const int64_t ts = static_cast<int64_t>(chat.tctokentimestamp());
       if (existingTs > 0 && existingTs >= ts) continue;
       utils::TcTokenEntry e = existing.value_or(utils::TcTokenEntry{});
@@ -358,7 +356,7 @@ void ChatsSocket::processHistorySync(const proto::Message_HistorySyncNotificatio
       stored.push_back(storageJid);
     }
     if (!stored.empty())
-      keys().setOne(auth::KeyType::TcToken, utils::TC_TOKEN_INDEX_KEY,
+      keys().setOne(auth::KeyType::TcToken, utils::kTcTokenIndexKey,
                     utils::buildMergedTcTokenIndexWrite(keys(), stored));
   } catch (const std::exception& e) {
     log::warn(std::string("failed to store tctokens from history sync: ") + e.what());
@@ -376,12 +374,14 @@ void ChatsSocket::processHistorySync(const proto::Message_HistorySyncNotificatio
   if (hist.synctype() != proto::Message_HistorySyncType_ON_DEMAND) set.isLatest = isLatest;
   if (hist.has_chunkorder()) set.chunkOrder = hist.chunkorder();
   if (hist.has_peerdatarequestsessionid()) set.peerDataRequestSessionId = hist.peerdatarequestsessionid();
-  ev.emit(set);
+  ev.emit(std::move(set));
 }
 
 utils::MediaDownloadOptions ChatsSocket::mediaDownloadOptions() const {
   utils::MediaDownloadOptions opts;
   opts.tlsCaFile = config().tlsCaFile;
+  opts.proxy = config().fetchAgent;
+  opts.headers = config().options.headers;
   opts.scheme = config().mediaUrlScheme;
   return opts;
 }
@@ -449,13 +449,15 @@ void ChatsSocket::resyncAppState(const std::vector<utils::WAPatchName>& collecti
             }
             states[name] = state;
             const bool force = forceSnapshot.erase(name) > 0;
-            log::info("resyncing " + name + " from v" + std::to_string(state.version) + (force ? " (forcing snapshot)" : ""));
+            log::info("resyncing " + name + " from v" + std::to_string(state.version) +
+                      (force ? " (forcing snapshot)" : ""));
             nodes.push_back(node("collection", {{"name", name},
                                                 {"version", std::to_string(state.version)},
                                                 {"return_snapshot", (force || !state.version) ? "true" : "false"}}));
           }
-          const BinaryNode result = query(node("iq", {{"to", S_WHATSAPP_NET}, {"xmlns", "w:sync:app:state"}, {"type", "set"}},
-                                               std::vector<BinaryNode>{node("sync", {}, std::move(nodes))}));
+          const BinaryNode result =
+              query(node("iq", {{"to", kSWhatsAppNet}, {"xmlns", "w:sync:app:state"}, {"type", "set"}},
+                         std::vector<BinaryNode>{node("sync", {}, std::move(nodes))}));
           const auto decoded = utils::extractSyncdPatches(result, download);
           std::vector<utils::WAPatchName> done;
           for (const auto& coll : decoded) {
@@ -485,7 +487,7 @@ void ChatsSocket::resyncAppState(const std::vector<utils::WAPatchName>& collecti
               else done.push_back(name);
             } catch (const utils::MissingAppStateKeyError& e) {
               const int n = ++attempts[name];
-              if (n >= utils::MAX_SYNC_ATTEMPTS) {
+              if (n >= utils::kMaxSyncAttempts) {
                 log::warn(name + " blocked on missing key, parking until the key arrives: " + e.what());
                 std::lock_guard<std::mutex> lk(privacyMtx_);
                 blockedCollections_.insert(name);
@@ -496,7 +498,7 @@ void ChatsSocket::resyncAppState(const std::vector<utils::WAPatchName>& collecti
               }
             } catch (const std::exception& e) {
               const int n = ++attempts[name];
-              if (n >= utils::MAX_SYNC_ATTEMPTS) {
+              if (n >= utils::kMaxSyncAttempts) {
                 log::warn("failed to sync " + name + ", giving up: " + e.what());
                 done.push_back(name);
               } else {
@@ -509,7 +511,8 @@ void ChatsSocket::resyncAppState(const std::vector<utils::WAPatchName>& collecti
           std::vector<utils::WAPatchName> next;
           for (const auto& name : toHandle) {
             const bool finished = std::find(done.begin(), done.end(), name) != done.end();
-            const bool mentioned = std::any_of(decoded.begin(), decoded.end(), [&](const auto& c) { return c.name == name; });
+            const bool mentioned =
+                std::any_of(decoded.begin(), decoded.end(), [&](const auto& c) { return c.name == name; });
             if (!finished && mentioned) next.push_back(name);
           }
           toHandle = std::move(next);
@@ -533,17 +536,19 @@ void ChatsSocket::appPatch(const utils::WAPatchCreate& patchCreate) {
     keys().transaction(
         [&]() {
           resyncAppState({name}, false);
-          if (auto raw = keys().getOne(auth::KeyType::AppStateSyncVersion, name)) initial = utils::LTHashState::fromJson(*raw);
+          if (auto raw = keys().getOne(auth::KeyType::AppStateSyncVersion, name))
+            initial = utils::LTHashState::fromJson(*raw);
           encoded = utils::encodeSyncdPatch(patchCreate, keyId, initial, getKey);
           const std::string patch = encoded.patch.SerializeAsString();
-          query(node("iq", {{"to", S_WHATSAPP_NET}, {"type", "set"}, {"xmlns", "w:sync:app:state"}},
-                     std::vector<BinaryNode>{node(
-                         "sync", {},
-                         std::vector<BinaryNode>{node("collection",
-                                                      {{"name", name},
-                                                       {"version", std::to_string(encoded.state.version - 1)},
-                                                       {"return_snapshot", "false"}},
-                                                      std::vector<BinaryNode>{node("patch", {}, Bytes(patch.begin(), patch.end()))})})}));
+          query(node("iq", {{"to", kSWhatsAppNet}, {"type", "set"}, {"xmlns", "w:sync:app:state"}},
+                     std::vector<BinaryNode>{
+                         node("sync", {},
+                              std::vector<BinaryNode>{node(
+                                  "collection",
+                                  {{"name", name},
+                                   {"version", std::to_string(encoded.state.version - 1)},
+                                   {"return_snapshot", "false"}},
+                                  std::vector<BinaryNode>{node("patch", {}, Bytes(patch.begin(), patch.end()))})})}));
           keys().setOne(auth::KeyType::AppStateSyncVersion, name, encoded.state.toJson());
         },
         c.me ? c.me->id : "app-patch");
@@ -560,7 +565,8 @@ void ChatsSocket::chatModify(const utils::ChatModification& mod, const std::stri
   appPatch(utils::chatModificationToAppPatch(mod, jid));
 }
 
-void ChatsSocket::star(const std::string& jid, const std::vector<std::pair<std::string, bool>>& messages, bool starred) {
+void ChatsSocket::star(const std::string& jid, const std::vector<std::pair<std::string, bool>>& messages,
+                       bool starred) {
   utils::ChatModification m;
   m.star = utils::ChatModification::Star{messages, starred};
   chatModify(m, jid);
@@ -670,16 +676,14 @@ void ChatsSocket::presenceSubscribe(const std::string& toJid) {
 void ChatsSocket::handlePresenceUpdate(const BinaryNode& n) {
   const std::string jid = binary::attrOr(n, "from");
   const std::string participant = binary::attrOr(n, "participant").empty() ? jid : binary::attrOr(n, "participant");
-  if (jid != S_WHATSAPP_NET && config().shouldIgnoreJid && config().shouldIgnoreJid(jid)) return;
+  if (jid != kSWhatsAppNet && config().shouldIgnoreJid && config().shouldIgnoreJid(jid)) return;
   PresenceData presence;
   if (n.tag == "presence") {
     presence.lastKnownPresence = binary::attrOr(n, "type") == "unavailable" ? "unavailable" : "available";
     const std::string last = binary::attrOr(n, "last");
-    try {
-      if (!last.empty() && last != "deny") presence.lastSeen = std::stoll(last);
-      if (auto count = binary::attr(n, "count")) presence.groupOnlineCount = std::stoi(*count);
-    } catch (...) {
-    }
+    if (last != "deny") presence.lastSeen = parseInt(last);
+    if (auto count = binary::attr(n, "count"))
+      if (const auto online = parseInt(*count)) presence.groupOnlineCount = static_cast<int>(*online);
   } else {
     const auto& kids = binary::getAllChildren(n);
     if (kids.empty()) {
@@ -701,7 +705,7 @@ std::map<std::string, std::string> ChatsSocket::fetchPrivacySettings(bool force)
     std::lock_guard<std::mutex> lk(privacyMtx_);
     if (privacySettings_ && !force) return *privacySettings_;
   }
-  BinaryNode r = query(node("iq", {{"xmlns", "privacy"}, {"to", S_WHATSAPP_NET}, {"type", "get"}},
+  BinaryNode r = query(node("iq", {{"xmlns", "privacy"}, {"to", kSWhatsAppNet}, {"type", "get"}},
                             std::vector<BinaryNode>{node("privacy")}));
   const auto& kids = binary::getAllChildren(r);
   std::map<std::string, std::string> settings =
@@ -712,8 +716,9 @@ std::map<std::string, std::string> ChatsSocket::fetchPrivacySettings(bool force)
 }
 
 void ChatsSocket::privacyQuery(const std::string& name, const std::string& value) {
-  query(node("iq", {{"xmlns", "privacy"}, {"to", S_WHATSAPP_NET}, {"type", "set"}},
-             std::vector<BinaryNode>{node("privacy", {}, std::vector<BinaryNode>{node("category", {{"name", name}, {"value", value}})})}));
+  query(node("iq", {{"xmlns", "privacy"}, {"to", kSWhatsAppNet}, {"type", "set"}},
+             std::vector<BinaryNode>{
+                 node("privacy", {}, std::vector<BinaryNode>{node("category", {{"name", name}, {"value", value}})})}));
 }
 
 void ChatsSocket::updateMessagesPrivacy(const std::string& v) { privacyQuery("messages", v); }
@@ -726,7 +731,7 @@ void ChatsSocket::updateReadReceiptsPrivacy(const std::string& v) { privacyQuery
 void ChatsSocket::updateGroupsAddPrivacy(const std::string& v) { privacyQuery("groupadd", v); }
 
 void ChatsSocket::updateDefaultDisappearingMode(uint32_t duration) {
-  query(node("iq", {{"xmlns", "disappearing_mode"}, {"to", S_WHATSAPP_NET}, {"type", "set"}},
+  query(node("iq", {{"xmlns", "disappearing_mode"}, {"to", kSWhatsAppNet}, {"type", "set"}},
              std::vector<BinaryNode>{node("disappearing_mode", {{"duration", std::to_string(duration)}})}));
 }
 
@@ -740,11 +745,13 @@ std::optional<std::string> ChatsSocket::profilePictureUrl(const std::string& jid
   BinaryNode picture = node("picture", {{"type", type}, {"query", "url"}});
   // WA Web adds the tctoken for user JIDs, never for our own picture
   if (serverProps().profilePicPrivacyToken && (isPnUser(jid) || isLidUser(jid)) && !isSelf) {
-    if (auto tc = utils::buildTcTokenFromJid(jid, keys(), signalRepository().lidMapping())) picture.content = std::move(*tc);
+    if (auto tc = utils::buildTcTokenFromJid(jid, keys(), signalRepository().lidMapping()))
+      picture.content = std::move(*tc);
   }
-  const BinaryNode result = query(node("iq", {{"target", jid}, {"to", S_WHATSAPP_NET}, {"type", "get"}, {"xmlns", "w:profile:picture"}},
-                                       std::vector<BinaryNode>{picture}),
-                                  timeout);
+  const BinaryNode result =
+      query(node("iq", {{"target", jid}, {"to", kSWhatsAppNet}, {"type", "get"}, {"xmlns", "w:profile:picture"}},
+                 std::vector<BinaryNode>{picture}),
+            timeout);
   const BinaryNode* child = binary::getChild(result, "picture");
   if (!child) return std::nullopt;
   return binary::attr(*child, "url");
@@ -752,25 +759,29 @@ std::optional<std::string> ChatsSocket::profilePictureUrl(const std::string& jid
 
 void ChatsSocket::updateProfilePicture(const std::string& jid, const utils::MediaInput& content, int width,
                                        int height) {
-  if (jid.empty()) throw WaError("Illegal no-jid profile update. Please specify either your ID or the ID of the chat you wish to update");
-  const Bytes img = utils::generateProfilePicture(utils::readMediaInput(content, config().tlsCaFile), width, height);
+  if (jid.empty())
+    throw WaError(
+        "Illegal no-jid profile update. Please specify either your ID or the ID of the chat you wish to update");
+  const Bytes img = utils::generateProfilePicture(utils::readMediaInput(content, httpOptions()), width, height);
   const auto me = user();
-  BinaryNode iq = node("iq", {{"to", S_WHATSAPP_NET}, {"type", "set"}, {"xmlns", "w:profile:picture"}},
+  BinaryNode iq = node("iq", {{"to", kSWhatsAppNet}, {"type", "set"}, {"xmlns", "w:profile:picture"}},
                        std::vector<BinaryNode>{node("picture", {{"type", "image"}}, img)});
   if (!me || jidNormalizedUser(jid) != jidNormalizedUser(me->id)) iq.attrs["target"] = jidNormalizedUser(jid);
   query(iq);
 }
 
 void ChatsSocket::removeProfilePicture(const std::string& jid) {
-  if (jid.empty()) throw WaError("Illegal no-jid profile update. Please specify either your ID or the ID of the chat you wish to update");
+  if (jid.empty())
+    throw WaError(
+        "Illegal no-jid profile update. Please specify either your ID or the ID of the chat you wish to update");
   const auto me = user();
-  BinaryNode iq = node("iq", {{"to", S_WHATSAPP_NET}, {"type", "set"}, {"xmlns", "w:profile:picture"}});
+  BinaryNode iq = node("iq", {{"to", kSWhatsAppNet}, {"type", "set"}, {"xmlns", "w:profile:picture"}});
   if (!me || jidNormalizedUser(jid) != jidNormalizedUser(me->id)) iq.attrs["target"] = jidNormalizedUser(jid);
   query(iq);
 }
 
 void ChatsSocket::updateProfileStatus(const std::string& status) {
-  query(node("iq", {{"to", S_WHATSAPP_NET}, {"type", "set"}, {"xmlns", "status"}},
+  query(node("iq", {{"to", kSWhatsAppNet}, {"type", "set"}, {"xmlns", "status"}},
              std::vector<BinaryNode>{node("status", {}, Bytes(status.begin(), status.end()))}));
 }
 
@@ -791,9 +802,10 @@ std::vector<USyncResultItem> ChatsSocket::fetchDisappearingDuration(const std::v
 }
 
 std::optional<WABusinessProfile> ChatsSocket::getBusinessProfile(const std::string& jid) {
-  const BinaryNode results = query(node(
-      "iq", {{"to", "s.whatsapp.net"}, {"xmlns", "w:biz"}, {"type", "get"}},
-      std::vector<BinaryNode>{node("business_profile", {{"v", "244"}}, std::vector<BinaryNode>{node("profile", {{"jid", jid}})})}));
+  const BinaryNode results =
+      query(node("iq", {{"to", "s.whatsapp.net"}, {"xmlns", "w:biz"}, {"type", "get"}},
+                 std::vector<BinaryNode>{node("business_profile", {{"v", "244"}},
+                                              std::vector<BinaryNode>{node("profile", {{"jid", jid}})})}));
   const BinaryNode* profileNode = binary::getChild(results, "business_profile");
   const BinaryNode* profile = profileNode ? binary::getChild(*profileNode, "profile") : nullptr;
   if (!profile) return std::nullopt;
@@ -815,7 +827,7 @@ std::optional<WABusinessProfile> ChatsSocket::getBusinessProfile(const std::stri
 }
 
 std::vector<BotListInfo> ChatsSocket::getBotListV2() {
-  const BinaryNode resp = query(node("iq", {{"xmlns", "bot"}, {"to", S_WHATSAPP_NET}, {"type", "get"}},
+  const BinaryNode resp = query(node("iq", {{"xmlns", "bot"}, {"to", kSWhatsAppNet}, {"type", "get"}},
                                      std::vector<BinaryNode>{node("bot", {{"v", "2"}})}));
   std::vector<BotListInfo> out;
   const BinaryNode* bot = binary::getChild(resp, "bot");
@@ -830,7 +842,8 @@ std::vector<BotListInfo> ChatsSocket::getBotListV2() {
 std::optional<std::string> ChatsSocket::createCallLink(const std::string& type, std::optional<int64_t> startTime) {
   BinaryNode create = node("link_create", {{"media", type}});
   if (startTime) create.content = std::vector<BinaryNode>{node("event", {{"start_time", std::to_string(*startTime)}})};
-  const BinaryNode result = query(node("call", {{"id", generateMessageTag()}, {"to", "@call"}}, std::vector<BinaryNode>{create}));
+  const BinaryNode result =
+      query(node("call", {{"id", generateMessageTag()}, {"to", "@call"}}, std::vector<BinaryNode>{create}));
   const BinaryNode* child = binary::getChild(result, "link_create");
   if (!child) return std::nullopt;
   return binary::attr(*child, "token");
@@ -839,7 +852,7 @@ std::optional<std::string> ChatsSocket::createCallLink(const std::string& type, 
 // ============================================================== blocklist
 
 std::vector<std::string> ChatsSocket::fetchBlocklist() {
-  const BinaryNode result = query(node("iq", {{"xmlns", "blocklist"}, {"to", S_WHATSAPP_NET}, {"type", "get"}}));
+  const BinaryNode result = query(node("iq", {{"xmlns", "blocklist"}, {"to", kSWhatsAppNet}, {"type", "get"}}));
   std::vector<std::string> out;
   if (const BinaryNode* list = binary::getChild(result, "list"))
     for (const BinaryNode* item : binary::getChildren(*list, "item")) out.push_back(binary::attrOr(*item, "jid"));
@@ -866,7 +879,7 @@ void ChatsSocket::updateBlockStatus(const std::string& jid, const std::string& a
   }
   BinaryNode item = node("item", {{"action", action}, {"jid", lid}});
   if (action == "block") item.attrs["pn_jid"] = pnJid;
-  query(node("iq", {{"xmlns", "blocklist"}, {"to", S_WHATSAPP_NET}, {"type", "set"}}, std::vector<BinaryNode>{item}));
+  query(node("iq", {{"xmlns", "blocklist"}, {"to", kSWhatsAppNet}, {"type", "set"}}, std::vector<BinaryNode>{item}));
 }
 
 // ============================================================== props, dirty bits
@@ -874,8 +887,8 @@ void ChatsSocket::updateBlockStatus(const std::string& jid, const std::string& a
 std::map<std::string, std::string> ChatsSocket::fetchProps() {
   BinaryNode props = node("props", {{"protocol", "1"}});
   if (auto hash = creds().lastPropHash) props.attrs["hash"] = *hash;
-  const BinaryNode result = query(node("iq", {{"to", S_WHATSAPP_NET}, {"xmlns", "abt"}, {"type", "get"}},
-                                       std::vector<BinaryNode>{props}));
+  const BinaryNode result =
+      query(node("iq", {{"to", kSWhatsAppNet}, {"xmlns", "abt"}, {"type", "get"}}, std::vector<BinaryNode>{props}));
   std::map<std::string, std::string> out;
   const BinaryNode* propsNode = binary::getChild(result, "props");
   if (propsNode) {
@@ -900,8 +913,10 @@ void ChatsSocket::cleanDirtyBits(const std::string& type, std::optional<int64_t>
   log::info("clean dirty bits " + type);
   BinaryNode clean = node("clean", {{"type", type}});
   if (fromTimestamp) clean.attrs["timestamp"] = std::to_string(*fromTimestamp);
-  sendNode(node("iq", {{"to", S_WHATSAPP_NET}, {"type", "set"}, {"xmlns", "urn:xmpp:whatsapp:dirty"}, {"id", generateMessageTag()}},
-                std::vector<BinaryNode>{clean}));
+  sendNode(
+      node("iq",
+           {{"to", kSWhatsAppNet}, {"type", "set"}, {"xmlns", "urn:xmpp:whatsapp:dirty"}, {"id", generateMessageTag()}},
+           std::vector<BinaryNode>{clean}));
 }
 
 void ChatsSocket::handleDirty(const BinaryNode& n) {
@@ -911,12 +926,8 @@ void ChatsSocket::handleDirty(const BinaryNode& n) {
   if (type == "account_sync") {
     const std::string ts = binary::attrOr(*dirty, "timestamp");
     if (ts.empty()) return;
-    if (auto last = creds().lastAccountSyncTimestamp) cleanDirtyBits("account_sync", *last);
-    try {
-      const int64_t t = std::stoll(ts);
-      updateCreds([&](auth::AuthCreds& c) { c.lastAccountSyncTimestamp = t; });
-    } catch (...) {
-    }
+    if (auto last = creds().lastAccountSyncTimestamp) cleanDirtyBits("account_sync", last);
+    if (const auto t = parseInt(ts)) updateCreds([&](auth::AuthCreds& c) { c.lastAccountSyncTimestamp = t; });
   } else if (type == "groups") {
     // handled by GroupsSocket
   } else {

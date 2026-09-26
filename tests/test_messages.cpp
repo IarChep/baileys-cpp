@@ -2,10 +2,12 @@
 // (tests/interop/gen_messages.mjs -> messages_vectors.json).
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
 #include <fstream>
 #include <set>
-#include <thread>
 #include <sstream>
+#include <thread>
 
 #include "auth/keys.h"
 #include "binary/node_utils.h"
@@ -74,7 +76,7 @@ TEST(Messages, DecodeMessageNodeMatchesBaileys) {
     SCOPED_TRACE(binary::toString(stanza));
     if (yyjson_val* err = json::get(c, "error")) {
       try {
-        utils::decodeMessageNode(stanza, meId, meLid);
+        (void)utils::decodeMessageNode(stanza, meId, meLid);
         ADD_FAILURE() << "expected error: " << json::getString(err);
       } catch (const WaError& e) {
         EXPECT_EQ(e.what(), json::getString(err));
@@ -101,8 +103,9 @@ TEST(Messages, DecodeMessageNodeMatchesBaileys) {
     EXPECT_EQ(d.fullMessage.info.pushname(), str(fm, "pushName"));
     EXPECT_EQ(d.fullMessage.category, str(fm, "category"));
     EXPECT_EQ(d.fullMessage.info.broadcast(), json::getBool(json::get(fm, "broadcast")));
-    if (yyjson_val* st = json::get(fm, "status")) EXPECT_EQ(d.fullMessage.info.status(), json::getInt(st));
-    else EXPECT_FALSE(d.fullMessage.info.has_status());
+    if (yyjson_val* st = json::get(fm, "status")) {
+      EXPECT_EQ(d.fullMessage.info.status(), json::getInt(st));
+    } else EXPECT_FALSE(d.fullMessage.info.has_status());
     n++;
   });
   EXPECT_GE(n, 9);
@@ -112,8 +115,8 @@ TEST(Messages, AckStanzaMatchesBaileys) {
   json::forEachElement(V("ack"), [&](yyjson_val* c) {
     const BinaryNode in = nodeFromJson(json::get(c, "node"));
     const BinaryNode expected = nodeFromJson(json::get(c, "result"));
-    const BinaryNode got = utils::buildAckStanza(in, static_cast<int>(json::getInt(json::get(c, "code"))),
-                                                 "15550001111:7@s.whatsapp.net");
+    const BinaryNode got =
+        utils::buildAckStanza(in, static_cast<int>(json::getInt(json::get(c, "code"))), "15550001111:7@s.whatsapp.net");
     EXPECT_EQ(got.tag, expected.tag);
     EXPECT_EQ(got.attrs, expected.attrs) << binary::toString(got) << " vs " << binary::toString(expected);
   });
@@ -128,7 +131,8 @@ TEST(Messages, PollVoteAndEventResponseDecryption) {
     const auto vote = utils::decryptPollVote(
         enc, {str(c, "pollCreatorJid"), str(c, "pollMsgId"), b64(str(c, "pollEncKey")), str(c, "voterJid")});
     std::vector<std::string> expected;
-    json::forEachElement(json::get(c, "selectedOptions"), [&](yyjson_val* o) { expected.push_back(json::getString(o)); });
+    json::forEachElement(json::get(c, "selectedOptions"),
+                         [&](yyjson_val* o) { expected.push_back(json::getString(o)); });
     ASSERT_EQ(vote.selectedoptions_size(), static_cast<int>(expected.size()));
     for (int i = 0; i < vote.selectedoptions_size(); i++) {
       const std::string& s = vote.selectedoptions(i);
@@ -173,7 +177,8 @@ TEST(Messages, ExtractGroupMetadataMatchesBaileys) {
   EXPECT_EQ(*m.isCommunity, json::getBool(json::get(e, "isCommunity")));
   EXPECT_EQ(*m.ephemeralDuration, json::getInt(json::get(e, "ephemeralDuration")));
   std::vector<std::string> expected;
-  json::forEachElement(json::get(g, "participantsJson"), [&](yyjson_val* p) { expected.push_back(json::getString(p)); });
+  json::forEachElement(json::get(g, "participantsJson"),
+                       [&](yyjson_val* p) { expected.push_back(json::getString(p)); });
   ASSERT_EQ(m.participants.size(), expected.size());
   for (size_t i = 0; i < expected.size(); i++) {
     EXPECT_EQ(m.participants[i].toJson(), expected[i]);  // JSON.stringify byte-exact
@@ -208,7 +213,7 @@ TEST(Messages, ProcessMessageEventsMatchBaileys) {
   auth::AuthCreds creds = auth::initAuthCreds();
   creds.me = auth::Me{"15550001111:7@s.whatsapp.net", "99990001111:7@lid", "Me", {}, {}};
   signal::SignalRepository repo([&]() { return creds; }, keys);
-  utils::PlaceholderResendCache cache(std::chrono::minutes(1));
+  utils::MemoryCacheStore<std::optional<WAMessage>> cache(std::chrono::minutes(1));
 
   json::forEachElement(V("process"), [&](yyjson_val* c) {
     const WAMessage msg = messageFromJson(json::get(c, "input"));
@@ -220,17 +225,29 @@ TEST(Messages, ProcessMessageEventsMatchBaileys) {
     std::vector<MessagesReaction> reactions;
     std::vector<GroupParticipantsUpdate> parts;
     std::vector<GroupsUpdate> groups;
-    ev.on<ChatsUpdate>([&](const ChatsUpdate& e) { names.push_back("chats.update"); chats.push_back(e); });
-    ev.on<MessagesUpdate>([&](const MessagesUpdate& e) { names.push_back("messages.update"); updates.push_back(e); });
-    ev.on<MessagesReaction>([&](const MessagesReaction& e) { names.push_back("messages.reaction"); reactions.push_back(e); });
+    ev.on<ChatsUpdate>([&](const ChatsUpdate& e) {
+      names.push_back("chats.update");
+      chats.push_back(e);
+    });
+    ev.on<MessagesUpdate>([&](const MessagesUpdate& e) {
+      names.push_back("messages.update");
+      updates.push_back(e);
+    });
+    ev.on<MessagesReaction>([&](const MessagesReaction& e) {
+      names.push_back("messages.reaction");
+      reactions.push_back(e);
+    });
     ev.on<GroupParticipantsUpdate>([&](const GroupParticipantsUpdate& e) {
       names.push_back("group-participants.update");
       parts.push_back(e);
     });
-    ev.on<GroupsUpdate>([&](const GroupsUpdate& e) { names.push_back("groups.update"); groups.push_back(e); });
+    ev.on<GroupsUpdate>([&](const GroupsUpdate& e) {
+      names.push_back("groups.update");
+      groups.push_back(e);
+    });
 
     utils::ProcessMessageContext ctx;
-    ctx.creds = creds;
+    ctx.creds = std::make_shared<const auth::AuthCreds>(creds);
     ctx.keyStore = &keys;
     ctx.signalRepository = &repo;
     ctx.ev = &ev;
@@ -251,13 +268,24 @@ TEST(Messages, ProcessMessageEventsMatchBaileys) {
         const Chat& chat = chats[ci++].updates.at(0);
         yyjson_val* e = yyjson_arr_get(d, 0);
         EXPECT_EQ(chat.id(), str(e, "id"));
-        if (auto* v = json::get(e, "unreadCount")) EXPECT_EQ(chat.unreadcount(), json::getInt(v));
-        if (auto* v = json::get(e, "conversationTimestamp")) EXPECT_EQ(chat.conversationtimestamp(), json::getInt(v));
-        if (auto* v = json::get(e, "ephemeralExpiration")) EXPECT_EQ(chat.ephemeralexpiration(), json::getInt(v));
-        if (auto* v = json::get(e, "ephemeralSettingTimestamp"))
+        if (auto* v = json::get(e, "unreadCount")) {
+          EXPECT_EQ(chat.unreadcount(), json::getInt(v));
+        }
+        if (auto* v = json::get(e, "conversationTimestamp")) {
+          EXPECT_EQ(chat.conversationtimestamp(), json::getInt(v));
+        }
+        if (auto* v = json::get(e, "ephemeralExpiration")) {
+          EXPECT_EQ(chat.ephemeralexpiration(), json::getInt(v));
+        }
+        if (auto* v = json::get(e, "ephemeralSettingTimestamp")) {
           EXPECT_EQ(chat.ephemeralsettingtimestamp(), json::getInt(v));
-        if (auto* v = json::get(e, "readOnly")) EXPECT_EQ(chat.readonly(), json::getBool(v));
-        if (auto* v = json::get(e, "name")) EXPECT_EQ(chat.name(), json::getString(v));
+        }
+        if (auto* v = json::get(e, "readOnly")) {
+          EXPECT_EQ(chat.readonly(), json::getBool(v));
+        }
+        if (auto* v = json::get(e, "name")) {
+          EXPECT_EQ(chat.name(), json::getString(v));
+        }
         EXPECT_EQ(chat.messages_size(), json::get(e, "messages") ? 1 : 0);
       } else if (names[i] == "messages.update") {
         const WAMessageUpdate& u = updates[ui++].updates.at(0);
@@ -265,11 +293,16 @@ TEST(Messages, ProcessMessageEventsMatchBaileys) {
         EXPECT_EQ(u.key.id, str(json::get(e, "key"), "id"));
         yyjson_val* up = json::get(e, "update");
         EXPECT_EQ(u.messageDeleted, yyjson_is_null(json::get(up, "message")));
-        if (auto* v = json::get(up, "messageStubType")) EXPECT_EQ(u.update.messagestubtype(), json::getInt(v));
-        if (auto* v = json::get(up, "messageTimestamp")) EXPECT_EQ(u.update.messagetimestamp(), json::getInt(v));
-        if (auto* v = json::get(json::get(json::get(json::get(up, "message"), "editedMessage"), "message"),
-                                "conversation"))
+        if (auto* v = json::get(up, "messageStubType")) {
+          EXPECT_EQ(u.update.messagestubtype(), json::getInt(v));
+        }
+        if (auto* v = json::get(up, "messageTimestamp")) {
+          EXPECT_EQ(u.update.messagetimestamp(), json::getInt(v));
+        }
+        if (auto* v =
+                json::get(json::get(json::get(json::get(up, "message"), "editedMessage"), "message"), "conversation")) {
           EXPECT_EQ(u.update.message().editedmessage().message().conversation(), json::getString(v));
+        }
       } else if (names[i] == "messages.reaction") {
         const MessageReaction& r = reactions.at(0).reactions.at(0);
         yyjson_val* e = yyjson_arr_get(d, 0);
@@ -290,8 +323,12 @@ TEST(Messages, ProcessMessageEventsMatchBaileys) {
         yyjson_val* e = yyjson_arr_get(d, 0);
         EXPECT_EQ(g.id, str(e, "id"));
         EXPECT_EQ(g.author.value_or(""), str(e, "author"));
-        if (auto* v = json::get(e, "subject")) EXPECT_EQ(g.subject.value_or(""), json::getString(v));
-        if (auto* v = json::get(e, "restrict")) EXPECT_EQ(g.restrict.value_or(false), json::getBool(v));
+        if (auto* v = json::get(e, "subject")) {
+          EXPECT_EQ(g.subject.value_or(""), json::getString(v));
+        }
+        if (auto* v = json::get(e, "restrict")) {
+          EXPECT_EQ(g.restrict.value_or(false), json::getBool(v));
+        }
       }
     }
   });
@@ -342,8 +379,8 @@ TEST(Messages, RandomPadding) {
     ASSERT_LE(padded.size(), msg.size() + 16);
     EXPECT_EQ(utils::unpadRandomMax16(padded), msg);
   }
-  EXPECT_THROW(utils::unpadRandomMax16({}), std::runtime_error);
-  EXPECT_THROW(utils::unpadRandomMax16({1, 2, 9}), std::runtime_error);
+  EXPECT_THROW((void)utils::unpadRandomMax16({}), std::runtime_error);
+  EXPECT_THROW((void)utils::unpadRandomMax16({1, 2, 9}), std::runtime_error);
 }
 
 TEST(Messages, ReceiptStatusAndCallStatus) {
@@ -458,9 +495,9 @@ TEST(Messages, TcTokenStorage) {
   EXPECT_FALSE(utils::shouldSendNewTcToken(utils::unixTimestampSeconds()));
 
   // index merge keeps order and dedupes
-  keys.setOne(auth::KeyType::TcToken, utils::TC_TOKEN_INDEX_KEY,
+  keys.setOne(auth::KeyType::TcToken, utils::kTcTokenIndexKey,
               utils::buildMergedTcTokenIndexWrite(keys, {"a@lid", "b@lid"}));
-  keys.setOne(auth::KeyType::TcToken, utils::TC_TOKEN_INDEX_KEY,
+  keys.setOne(auth::KeyType::TcToken, utils::kTcTokenIndexKey,
               utils::buildMergedTcTokenIndexWrite(keys, {"b@lid", "c@lid"}));
   EXPECT_EQ(utils::readTcTokenIndex(keys), (std::vector<std::string>{"a@lid", "b@lid", "c@lid"}));
 }
@@ -517,7 +554,8 @@ TEST(Send, GenerateContentMatchesBaileys) {
   }
   cases["delete"].deleteKey = target;
   cases["disappearing"].disappearingMessagesInChat = 86400;
-  cases["groupInvite"].groupInvite = utils::GroupInviteContent{"CODE", 1700001000, "join", "120363000000000000@g.us", "G"};
+  cases["groupInvite"].groupInvite =
+      utils::GroupInviteContent{"CODE", 1700001000, "join", "120363000000000000@g.us", "G"};
   cases["pin"].pin = target;
   cases["pin"].pinType = 1;
   cases["pin"].pinTime = 604800;
@@ -552,8 +590,9 @@ TEST(Send, GenerateContentMatchesBaileys) {
     ASSERT_TRUE(e);
     const proto::Message m = utils::generateWAMessageContent(content);
     EXPECT_EQ(scrub(m), canonical(str(e, "bytes"))) << utils::protoToJson(m);
-    if (yyjson_val* hs = json::get(e, "hasSecret"); hs && json::getBool(hs))
+    if (yyjson_val* hs = json::get(e, "hasSecret"); hs && json::getBool(hs)) {
       EXPECT_EQ(m.messagecontextinfo().messagesecret().size(), 32u);
+    }
   }
 
   WAMessage src;
@@ -593,7 +632,8 @@ TEST(Send, GenerateFromContentWithQuoteAndEphemeral) {
   proto::WebMessageInfo expected;
   ASSERT_TRUE(expected.ParseFromArray(b.data(), static_cast<int>(b.size())));
   EXPECT_EQ(out.toProto().SerializeAsString(), expected.SerializeAsString())
-      << utils::protoToJson(out.toProto()) << "\n" << utils::protoToJson(expected);
+      << utils::protoToJson(out.toProto()) << "\n"
+      << utils::protoToJson(expected);
 }
 
 TEST(Send, MessageTypeParticipantHashAndIds) {
@@ -645,11 +685,14 @@ TEST(Send, ReportingTokenMatchesBaileys) {
 
 TEST(MessageHelpers, DeviceAndUrlMatchBaileys) {
   // expectations produced by baileys@7.0.0-rc14
-  const std::vector<std::pair<std::string, std::string>> devices = {
-      {"3A1234567890ABCDEF12", "ios"},           {"3EB0123456789ABCDEF0123", "unknown"},
-      {"ABCDEFGHIJKLMNOPQRSTU", "android"},      {"0123456789abcdef0123456789abcdef", "android"},
-      {"3F12", "desktop"},                       {"ABCDEFGHIJKLMNOPQR", "desktop"},
-      {"XYZ", "unknown"},                        {"3EB0123456789ABCDEF012", "web"}};
+  const std::vector<std::pair<std::string, std::string>> devices = {{"3A1234567890ABCDEF12", "ios"},
+                                                                    {"3EB0123456789ABCDEF0123", "unknown"},
+                                                                    {"ABCDEFGHIJKLMNOPQRSTU", "android"},
+                                                                    {"0123456789abcdef0123456789abcdef", "android"},
+                                                                    {"3F12", "desktop"},
+                                                                    {"ABCDEFGHIJKLMNOPQR", "desktop"},
+                                                                    {"XYZ", "unknown"},
+                                                                    {"3EB0123456789ABCDEF012", "web"}};
   for (const auto& [id, dev] : devices) EXPECT_EQ(utils::getDevice(id), dev) << id;
   EXPECT_EQ(utils::extractUrlFromText("see https://example.com/a?b=1 now"),
             std::optional<std::string>("https://example.com/a?b=1"));
@@ -733,9 +776,10 @@ TEST(MessageHelpers, AggregatesPollVotesAndEventResponses) {
 TEST(Wam, EncodesLikeBaileys) {
   wam::BinaryInfo info;
   info.sequence = 300;
-  info.events.push_back({"WamDroppedEvent",
-                         {{"droppedEventCode", int64_t(5)}, {"droppedEventCount", int64_t(70000)}, {"isFromWamsys", true}},
-                         {}});
+  info.events.push_back(
+      {"WamDroppedEvent",
+       {{"droppedEventCode", int64_t(5)}, {"droppedEventCount", int64_t(70000)}, {"isFromWamsys", true}},
+       {}});
   info.events.push_back({"MetaVerifiedInteraction",
                          {{"businessOwnerJid", std::string("x@s.whatsapp.net")},
                           {"businessOwnerPlatform", int64_t(2)},
@@ -755,7 +799,7 @@ TEST(Wam, EncodesLikeBaileys) {
   EXPECT_EQ(base64Encode(wam::encodeWAM(info)), expected);
   wam::BinaryInfo bad;
   bad.events.push_back({"WamDroppedEvent", {{"droppedEventCode", std::monostate{}}}, {}});
-  EXPECT_THROW(wam::encodeWAM(bad), std::invalid_argument);
+  EXPECT_THROW((void)wam::encodeWAM(bad), std::invalid_argument);
 }
 
 // ---------------------------------------------------------------- event buffer
@@ -984,4 +1028,72 @@ TEST(Logger, CustomSink) {
   EXPECT_EQ(got[0].first, log::Level::Info);
   EXPECT_EQ(got[0].second, "shown");
   EXPECT_EQ(got[1].first, log::Level::Error);
+}
+
+TEST(Messages, EventCallCreatesJoinLink) {
+  utils::AnyMessageContent c;
+  utils::EventContent e;
+  e.name = "Standup";
+  e.startDateMs = 1700000000999;
+  e.call = "audio";
+  c.event = e;
+  utils::MessageGenerationOptions opts;
+  std::string gotType;
+  int64_t gotStart = 0;
+  opts.getCallLink = [&](const std::string& type, int64_t start) -> std::optional<std::string> {
+    gotType = type;
+    gotStart = start;
+    return "TOKEN";
+  };
+  auto m = utils::generateWAMessageContent(c, opts);
+  EXPECT_EQ(gotType, "audio");
+  EXPECT_EQ(gotStart, 1700000000);
+  EXPECT_EQ(m.eventmessage().joinlink(), "https://call.whatsapp.com/voice/TOKEN");
+
+  c.event->call = "video";
+  EXPECT_EQ(utils::generateWAMessageContent(c, opts).eventmessage().joinlink(),
+            "https://call.whatsapp.com/video/TOKEN");
+  c.event->call.clear();
+  EXPECT_FALSE(utils::generateWAMessageContent(c, opts).eventmessage().has_joinlink());
+}
+
+// off() must not return while another thread is still inside the listener:
+// the waiter pattern (listener captures locals, off() on timeout) relies on it.
+TEST(EventEmitter, OffWaitsForRunningListener) {
+  struct Ping {};
+  EventEmitter ev;
+  std::atomic<bool> entered{false}, release{false}, finished{false};
+  const auto id = ev.on<Ping>([&](const Ping&) {
+    entered = true;
+    while (!release) std::this_thread::yield();
+    finished = true;
+  });
+  std::thread emitter([&] { ev.emit(Ping{}); });
+  while (!entered) std::this_thread::yield();
+  std::thread releaser([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    release = true;
+  });
+  ev.off(id);
+  EXPECT_TRUE(finished);  // off() returned only after the call completed
+  emitter.join();
+  releaser.join();
+  int calls = 0;
+  ev.on<Ping>([&](const Ping&) { ++calls; });
+  ev.emit(Ping{});
+  EXPECT_EQ(calls, 1);  // the removed listener is gone for good
+}
+
+TEST(EventEmitter, OffFromInsideTheListener) {
+  struct Ping {};
+  EventEmitter ev;
+  int calls = 0;
+  EventEmitter::ListenerId id = 0;
+  id = ev.on<Ping>([&](const Ping&) {
+    ++calls;
+    ev.off(id);  // must not wait for itself
+  });
+  ev.emit(Ping{});
+  ev.emit(Ping{});
+  EXPECT_EQ(calls, 1);
 }

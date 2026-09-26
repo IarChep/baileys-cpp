@@ -8,594 +8,50 @@
 // pairing crypto, creds persistence, reconnect decision) is production code.
 #include <arpa/inet.h>
 #include <gtest/gtest.h>
+#include <ixwebsocket/IXHttpServer.h>
+#include <ixwebsocket/IXWebSocketServer.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <zlib.h>
-#include <ixwebsocket/IXHttpServer.h>
-#include <ixwebsocket/IXWebSocketServer.h>
+#include "fake_wa_server.h"
+#include "net_test_util.h"
 
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <filesystem>
-#include <functional>
-#include <set>
 #include <fstream>
+#include <functional>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <sstream>
 
 #include "WAProto.pb.h"
 #include "auth/auth_state.h"
 #include "auth/validate_connection.h"
-#include "binary/node_utils.h"
 #include "binary/binary.h"
 #include "binary/jid.h"
+#include "binary/node_utils.h"
 #include "crypto/cipher.h"
 #include "crypto/curve.h"
 #include "socket/make_socket.h"
 #include "socket/mex.h"
-#include "wam/wam.h"
 #include "socket/socket.h"
 #include "socket/version.h"
-#include "utils/generics.h"
 #include "utils/chat_utils.h"
+#include "utils/generics.h"
 #include "utils/image.h"
 #include "utils/link_preview.h"
 #include "utils/media.h"
 #include "utils/messages.h"
+#include "wam/wam.h"
 
 using namespace wa;
 using namespace std::chrono_literals;
 using binary::BinaryNode;
-
-namespace {
-
-Bytes toBytes(const std::string& s) { return Bytes(s.begin(), s.end()); }
-std::string toStr(const Bytes& b) { return std::string(b.begin(), b.end()); }
-Bytes cat(std::initializer_list<Bytes> parts) {
-  Bytes out;
-  for (const auto& p : parts) out.insert(out.end(), p.begin(), p.end());
-  return out;
-}
-Bytes iv(uint32_t c) {
-  Bytes v(12, 0);
-  v[8] = c >> 24;
-  v[9] = c >> 16;
-  v[10] = c >> 8;
-  v[11] = c;
-  return v;
-}
-
-// Server half of the Noise XX handshake (mirror of noise-handler.ts).
-struct ServerNoise {
-  Bytes hash, salt, key;
-  uint32_t counter = 0;
-  bool transport = false;
-  Bytes txEnc, txDec;
-  uint32_t writeCounter = 0, readCounter = 0;
-
-  ServerNoise() {
-    const char mode[] = "Noise_XX_25519_AESGCM_SHA256\0\0\0";  // + implicit NUL = 32
-    hash = Bytes(mode, mode + 32);
-    salt = key = hash;
-  }
-  void authenticate(const Bytes& d) { hash = crypto::sha256(cat({hash, d})); }
-  void mixIntoKey(const Bytes& d) {
-    Bytes k = crypto::hkdf(d, 64, salt, {});
-    salt.assign(k.begin(), k.begin() + 32);
-    key.assign(k.begin() + 32, k.end());
-    counter = 0;
-  }
-  Bytes encrypt(const Bytes& pt) {
-    if (transport) return crypto::aesGcmEncrypt(pt, txEnc, iv(writeCounter++), {});
-    Bytes ct = crypto::aesGcmEncrypt(pt, key, iv(counter++), hash);
-    authenticate(ct);
-    return ct;
-  }
-  Bytes decrypt(const Bytes& ct) {
-    if (transport) return crypto::aesGcmDecrypt(ct, txDec, iv(readCounter++), {});
-    Bytes pt = crypto::aesGcmDecrypt(ct, key, iv(counter++), hash);
-    authenticate(ct);
-    return pt;
-  }
-  void finishInit() {
-    Bytes k = crypto::hkdf({}, 64, salt, {});
-    txDec.assign(k.begin(), k.begin() + 32);  // client's write key
-    txEnc.assign(k.begin() + 32, k.end());    // client's read key
-    transport = true;
-  }
-};
-
-enum class Scenario { Normal, BadHmac, LoggedOut };
-
-// What the phone knows after scanning: parsed from the QR string.
-struct QrData {
-  std::string ref, noiseKeyB64, identityKeyB64, advB64, platform;
-};
-QrData parseQr(const std::string& qr) {
-  const std::string prefix = "https://wa.me/settings/linked_devices#";
-  EXPECT_EQ(qr.rfind(prefix, 0), 0u);
-  std::vector<std::string> parts;
-  std::stringstream ss(qr.substr(prefix.size()));
-  for (std::string p; std::getline(ss, p, ',');) parts.push_back(p);
-  EXPECT_EQ(parts.size(), 5u);
-  parts.resize(5);
-  return {parts[0], parts[1], parts[2], parts[3], parts[4]};
-}
-
-class FakeWaServer {
- public:
-  static constexpr const char* kJid = "15551234567:12@s.whatsapp.net";
-  static constexpr const char* kLid = "123456789:12@lid";
-
-  explicit FakeWaServer(Scenario scenario)
-      : scenario_(scenario), port_(freePort()), server_(port_, "127.0.0.1") {
-    root_ = crypto::generateKeyPair();
-    intermediate_ = crypto::generateKeyPair();
-    static_ = crypto::generateKeyPair();
-    account_ = crypto::generateKeyPair();
-
-    server_.setOnClientMessageCallback(
-        [this](std::shared_ptr<ix::ConnectionState>, ix::WebSocket& ws,
-               const ix::WebSocketMessagePtr& msg) {
-          std::lock_guard<std::mutex> lk(mtx_);
-          if (msg->type == ix::WebSocketMessageType::Close) {
-            conns_.erase(&ws);  // the address may be reused by the next client
-            if (pairingWs_ == &ws) pairingWs_ = nullptr;
-            if (loginWs_ == &ws) loginWs_ = nullptr;
-            return;
-          }
-          if (msg->type != ix::WebSocketMessageType::Message) return;
-          try {
-            onBytes(ws, toBytes(msg->str));
-          } catch (const std::exception& e) {
-            ADD_FAILURE() << "fake server: " << e.what();
-          }
-        });
-    auto res = server_.listen();
-    if (!res.first) throw std::runtime_error("listen failed: " + res.second);
-    server_.start();
-  }
-  ~FakeWaServer() { server_.stop(); }
-
-  std::string url() const {
-    return "ws://127.0.0.1:" + std::to_string(port_) + "/ws/chat";
-  }
-  const Bytes& rootKey() const { return root_.pub; }
-
-  // Phone side: scan the QR and send pair-success on the pairing connection.
-  void pair(const std::string& qr) {
-    std::lock_guard<std::mutex> lk(mtx_);
-    ASSERT_NE(pairingWs_, nullptr);
-    QrData q = parseQr(qr);
-    EXPECT_EQ(q.ref, "ref-1");
-    EXPECT_EQ(q.platform, "1");  // Chrome
-    pairLocked(base64Decode(q.identityKeyB64), base64Decode(q.advB64));
-  }
-  // Phone side, pairing-code login: the identity + ADV secret came from the
-  // link-code exchange instead of a QR.
-  void pairWith(const Bytes& companionIdentityPub, const Bytes& advSecret) {
-    std::lock_guard<std::mutex> lk(mtx_);
-    pairLocked(companionIdentityPub, advSecret);
-  }
-  void pairLocked(const Bytes& companionIdentityPub, const Bytes& advSecret) {
-    ASSERT_NE(pairingWs_, nullptr);
-    identityPub_ = companionIdentityPub;
-
-    proto::ADVDeviceIdentity di;
-    di.set_rawid(1234);
-    di.set_timestamp(1700000000);
-    di.set_keyindex(3);
-    Bytes deviceDetails = toBytes(di.SerializeAsString());
-
-    proto::ADVSignedDeviceIdentity signedId;
-    signedId.set_details(toStr(deviceDetails));
-    signedId.set_accountsignaturekey(toStr(account_.pub));
-    signedId.set_accountsignature(
-        toStr(crypto::sign(account_.priv, cat({{6, 0}, deviceDetails, identityPub_}))));
-    Bytes details = toBytes(signedId.SerializeAsString());
-
-    proto::ADVSignedDeviceIdentityHMAC hmacMsg;
-    hmacMsg.set_details(toStr(details));
-    Bytes hmac = crypto::hmacSha256(advSecret, details);
-    if (scenario_ == Scenario::BadHmac) hmac[0] ^= 1;
-    hmacMsg.set_hmac(toStr(hmac));
-
-    BinaryNode pairSuccess{
-        "pair-success",
-        {},
-        std::vector<BinaryNode>{
-            {"device-identity", {}, toBytes(hmacMsg.SerializeAsString())},
-            {"platform", {{"name", "android"}}, std::monostate{}},
-            {"device", {{"jid", kJid}, {"lid", kLid}}, std::monostate{}},
-        }};
-    sendNode(*pairingWs_, {"iq",
-                           {{"from", "s.whatsapp.net"}, {"type", "set"}, {"id", "pair-1"}},
-                           std::vector<BinaryNode>{pairSuccess}});
-  }
-
-  // --- observations for assertions (read after the flow finished) ---
-  std::mutex mtx_;
-  int connections = 0;
-  std::optional<proto::ClientPayload> registration, login;
-  bool pairDeviceAcked = false;
-  bool deviceSignatureValid = false;
-  std::string replyKeyIndex;
-  bool gotActiveIq = false;
-  size_t uploadedPreKeys = 0;
-  std::vector<size_t> preKeyUploads;
-  bool gotDigest = false;
-  // The client's pre-key bundle, as a peer would fetch it (first upload).
-  std::optional<signal::PreKeyBundle> clientBundle;
-  // Every stanza the logged-in client sent (after the handshake).
-  std::vector<BinaryNode> received;
-  std::condition_variable receivedCv;
-
-  // Directory the fake server answers from (set by tests, under mtx_):
-  // USync device ids per user JID, pre-key bundles (<user> children) per
-  // device JID, and <group> nodes per group JID.
-  std::map<std::string, std::vector<int>> usyncDevices;
-  std::map<std::string, std::string> usyncLids;  // PN user JID -> LID
-  std::map<std::string, std::vector<BinaryNode>> keyBundles;
-  std::map<std::string, BinaryNode> groups;
-  std::string mediaHost;  // media_conn <host hostname=..>
-  // Called for every stanza from the logged-in client (under mtx_); a
-  // returned node is sent back to it.
-  std::function<std::optional<BinaryNode>(const BinaryNode&)> stanzaHook;
-  // Answers an <iq> get/set itself (under mtx_): the returned children form
-  // the result, skipping the built-in handlers.
-  std::function<std::optional<std::vector<BinaryNode>>(const BinaryNode&)> iqHook;
-
-  // Sends a stanza to the logged-in client.
-  void deliver(const BinaryNode& n) {
-    std::lock_guard<std::mutex> lk(mtx_);
-    ASSERT_NE(loginWs_, nullptr);
-    sendNode(*loginWs_, n);
-  }
-  // Waits for a stanza from the client matching `pred`; returns a copy.
-  template <class Pred>
-  std::optional<BinaryNode> waitForNode(Pred pred, std::chrono::seconds t = 10s) {
-    std::unique_lock<std::mutex> lk(mtx_);
-    std::optional<BinaryNode> found;
-    receivedCv.wait_for(lk, t, [&]() {
-      for (const BinaryNode& n : received)
-        if (pred(n)) {
-          found = n;
-          return true;
-        }
-      return false;
-    });
-    return found;
-  }
-
- private:
-  struct Conn {
-    ServerNoise noise;
-    Bytes in;
-    bool introStripped = false;
-    int stage = 0;  // 0 hello, 1 finish, 2 transport
-    crypto::KeyPair eph;
-  };
-
-  void sendFrame(ix::WebSocket& ws, const Bytes& payload) {
-    Bytes frame{uint8_t(payload.size() >> 16), uint8_t(payload.size() >> 8),
-                uint8_t(payload.size())};
-    frame.insert(frame.end(), payload.begin(), payload.end());
-    ws.sendBinary(toStr(frame));
-  }
-  void sendNode(ix::WebSocket& ws, const BinaryNode& n) {
-    sendFrame(ws, conns_[&ws].noise.encrypt(binary::encodeBinaryNode(n)));
-  }
-
-  void onBytes(ix::WebSocket& ws, Bytes data) {
-    Conn& c = conns_[&ws];
-    c.in.insert(c.in.end(), data.begin(), data.end());
-    if (!c.introStripped) {
-      if (c.in.size() < 4) return;
-      EXPECT_EQ(Bytes(c.in.begin(), c.in.begin() + 4), (Bytes{'W', 'A', 6, 3}));
-      c.noise.authenticate(Bytes(c.in.begin(), c.in.begin() + 4));
-      c.in.erase(c.in.begin(), c.in.begin() + 4);
-      c.introStripped = true;
-    }
-    while (c.in.size() >= 3) {
-      size_t len = (c.in[0] << 16) | (c.in[1] << 8) | c.in[2];
-      if (c.in.size() < len + 3) return;
-      Bytes frame(c.in.begin() + 3, c.in.begin() + 3 + len);
-      c.in.erase(c.in.begin(), c.in.begin() + 3 + len);
-      onFrame(ws, c, frame);
-    }
-  }
-
-  void onFrame(ix::WebSocket& ws, Conn& c, const Bytes& frame) {
-    if (c.stage == 0) {
-      proto::HandshakeMessage hello;
-      ASSERT_TRUE(hello.ParseFromArray(frame.data(), int(frame.size())));
-      Bytes clientEph = toBytes(hello.clienthello().ephemeral());
-      c.noise.authenticate(clientEph);
-
-      c.eph = crypto::generateKeyPair();
-      c.noise.authenticate(c.eph.pub);
-      c.noise.mixIntoKey(crypto::sharedKey(c.eph.priv, clientEph));
-      Bytes staticEnc = c.noise.encrypt(static_.pub);
-      c.noise.mixIntoKey(crypto::sharedKey(static_.priv, clientEph));
-      Bytes certEnc = c.noise.encrypt(toBytes(certChain().SerializeAsString()));
-
-      proto::HandshakeMessage sh;
-      sh.mutable_serverhello()->set_ephemeral(toStr(c.eph.pub));
-      sh.mutable_serverhello()->set_static_(toStr(staticEnc));
-      sh.mutable_serverhello()->set_payload(toStr(certEnc));
-      sendFrame(ws, toBytes(sh.SerializeAsString()));
-      c.stage = 1;
-      return;
-    }
-    if (c.stage == 1) {
-      proto::HandshakeMessage fin;
-      ASSERT_TRUE(fin.ParseFromArray(frame.data(), int(frame.size())));
-      Bytes clientStatic = c.noise.decrypt(toBytes(fin.clientfinish().static_()));
-      c.noise.mixIntoKey(crypto::sharedKey(c.eph.priv, clientStatic));
-      proto::ClientPayload payload;
-      ASSERT_TRUE(payload.ParseFromString(toStr(c.noise.decrypt(toBytes(fin.clientfinish().payload())))));
-      c.noise.finishInit();
-      c.stage = 2;
-      ++connections;
-
-      if (payload.has_devicepairingdata()) {
-        registration = payload;
-        pairingWs_ = &ws;
-        BinaryNode pairDevice{"pair-device",
-                              {},
-                              std::vector<BinaryNode>{{"ref", {}, toBytes("ref-1")},
-                                                      {"ref", {}, toBytes("ref-2")}}};
-        sendNode(ws, {"iq",
-                      {{"from", "s.whatsapp.net"}, {"type", "set"}, {"id", "pd-1"}},
-                      std::vector<BinaryNode>{pairDevice}});
-      } else {
-        login = payload;
-        loginWs_ = &ws;
-        if (scenario_ == Scenario::LoggedOut) {
-          sendNode(ws, {"failure", {{"reason", "401"}, {"location", "rva"}}, std::monostate{}});
-        } else {
-          sendNode(ws, {"success", {{"lid", "123456789@lid"}, {"t", "1700000000"}}, std::monostate{}});
-          // as WhatsApp does once the offline backlog is delivered
-          sendNode(ws, {"ib", {{"from", "s.whatsapp.net"}},
-                        std::vector<BinaryNode>{binary::node("offline", {{"count", "0"}})}});
-        }
-      }
-      return;
-    }
-
-    BinaryNode node = binary::decodeBinaryNode(c.noise.decrypt(frame));
-    received.push_back(node);
-    receivedCv.notify_all();
-    if (stanzaHook) {
-      if (auto out = stanzaHook(node)) sendNode(ws, *out);
-    }
-    auto attr = [&](const char* k) {
-      auto it = node.attrs.find(k);
-      return it == node.attrs.end() ? std::string() : it->second;
-    };
-    if (iqHook && node.tag == "iq" && (attr("type") == "get" || attr("type") == "set")) {
-      if (auto children = iqHook(node)) {
-        reply(ws, node, std::move(*children));
-        return;
-      }
-    }
-    if (node.tag == "iq" && attr("id") == "pd-1" && attr("type") == "result") {
-      pairDeviceAcked = true;
-    } else if (node.tag == "iq" && attr("id") == "pair-1" && attr("type") == "result") {
-      const BinaryNode* sign = binary::getChild(node, "pair-device-sign");
-      const BinaryNode* id = sign ? binary::getChild(*sign, "device-identity") : nullptr;
-      ASSERT_NE(id, nullptr);
-      replyKeyIndex = id->attrs.at("key-index");
-      proto::ADVSignedDeviceIdentity acc;
-      ASSERT_TRUE(acc.ParseFromString(toStr(std::get<Bytes>(id->content))));
-      EXPECT_FALSE(acc.has_accountsignaturekey());  // stripped in the reply
-      Bytes msg = cat({{6, 1}, toBytes(acc.details()), identityPub_, account_.pub});
-      deviceSignatureValid = crypto::verify(identityPub_, msg, toBytes(acc.devicesignature()));
-      // As WA does: restart the stream so the client logs in with its new identity.
-      sendNode(ws, {"stream:error", {{"code", "515"}}, std::monostate{}});
-      ws.close();
-    } else if (node.tag == "iq" && attr("xmlns") == "passive") {
-      gotActiveIq = binary::getChild(node, "active") != nullptr;
-      reply(ws, node, {});
-    } else if (node.tag == "iq" && attr("xmlns") == "encrypt" && binary::getChild(node, "count")) {
-      reply(ws, node, {binary::node("count", {{"value", "0"}})});  // fresh account: no pre-keys
-    } else if (node.tag == "iq" && attr("xmlns") == "encrypt" && binary::getChild(node, "list")) {
-      const auto keys = binary::getChildren(*binary::getChild(node, "list"), "key");
-      uploadedPreKeys = keys.size();
-      preKeyUploads.push_back(keys.size());
-      const BinaryNode* skey = binary::getChild(node, "skey");
-      EXPECT_TRUE(skey);
-      EXPECT_EQ(binary::getChildBuffer(node, "type"), (Bytes{5}));
-      if (!clientBundle && skey && !keys.empty()) {
-        auto be = [](const Bytes& b) {
-          uint32_t v = 0;
-          for (uint8_t x : b) v = (v << 8) | x;
-          return v;
-        };
-        signal::PreKeyBundle b;
-        b.registrationId = be(*binary::getChildBuffer(node, "registration"));
-        b.identityKey = crypto::signalPubKey(*binary::getChildBuffer(node, "identity"));
-        b.signedPreKey.keyId = be(*binary::getChildBuffer(*skey, "id"));
-        b.signedPreKey.publicKey = crypto::signalPubKey(*binary::getChildBuffer(*skey, "value"));
-        b.signedPreKey.signature = *binary::getChildBuffer(*skey, "signature");
-        b.preKey = signal::PreKeyBundle::OneTimePreKey{be(*binary::getChildBuffer(*keys[0], "id")),
-                                                       crypto::signalPubKey(*binary::getChildBuffer(*keys[0], "value"))};
-        clientBundle = b;
-      }
-      reply(ws, node, {});
-    } else if (node.tag == "iq" && attr("xmlns") == "encrypt" && binary::getChild(node, "digest")) {
-      gotDigest = true;
-      reply(ws, node, {binary::node("digest")});
-    } else if (node.tag == "iq" && attr("xmlns") == "encrypt" && binary::getChild(node, "key")) {
-      std::vector<BinaryNode> users;
-      for (const BinaryNode* u : binary::getChildren(*binary::getChild(node, "key"), "user")) {
-        const std::string jid = u->attrs.at("jid");
-        auto it = keyBundles.find(jid);
-        if (it == keyBundles.end()) {
-          users.push_back(BinaryNode{"user", {{"jid", jid}},
-                                     std::vector<BinaryNode>{binary::node("error", {{"code", "404"}, {"text", "item-not-found"}})}});
-        } else {
-          users.push_back(BinaryNode{"user", {{"jid", jid}}, it->second});
-        }
-      }
-      reply(ws, node, {binary::node("list", {}, std::move(users))});
-    } else if (node.tag == "iq" && attr("xmlns") == "usync") {
-      const BinaryNode* usync = binary::getChild(node, "usync");
-      const BinaryNode* list = usync ? binary::getChild(*usync, "list") : nullptr;
-      std::vector<BinaryNode> users;
-      if (list) {
-        for (const BinaryNode* u : binary::getChildren(*list, "user")) {
-          const std::string jid = u->attrs.at("jid");
-          std::vector<BinaryNode> devs;
-          for (int d : usyncDevices[jid]) {
-            BinaryNode dn = binary::node("device", {{"id", std::to_string(d)}});
-            if (d != 0) dn.attrs["key-index"] = "1";
-            devs.push_back(dn);
-          }
-          std::vector<BinaryNode> protocols{
-              binary::node("devices", {}, std::vector<BinaryNode>{binary::node("device-list", {}, devs)})};
-          if (usyncLids.count(jid)) protocols.push_back(binary::node("lid", {{"val", usyncLids[jid]}}));
-          users.push_back(BinaryNode{"user", {{"jid", jid}}, std::move(protocols)});
-        }
-      }
-      BinaryNode resultList = binary::node("list", {}, std::move(users));
-      reply(ws, node, {binary::node("usync", {}, std::vector<BinaryNode>{resultList})});
-    } else if (node.tag == "iq" && attr("xmlns") == "w:m" && binary::getChild(node, "media_conn")) {
-      reply(ws, node,
-            {BinaryNode{"media_conn", {{"auth", "MEDIA-AUTH"}, {"ttl", "300"}},
-                        std::vector<BinaryNode>{binary::node("host", {{"hostname", mediaHost}})}}});
-    } else if (node.tag == "iq" && attr("xmlns") == "w:g2" && groups.count(attr("to"))) {
-      reply(ws, node, {groups.at(attr("to"))});
-    } else if (node.tag == "iq" && (attr("type") == "get" || attr("type") == "set")) {
-      reply(ws, node, {});  // anything else: an empty result
-    }
-  }
-
-  void reply(ix::WebSocket& ws, const BinaryNode& request, std::vector<BinaryNode> children) {
-    BinaryNode r{"iq", {{"from", "s.whatsapp.net"}, {"type", "result"}, {"id", request.attrs.at("id")}},
-                 std::monostate{}};
-    if (!children.empty()) r.content = std::move(children);
-    sendNode(ws, r);
-  }
-
-  proto::CertChain certChain() {
-    proto::CertChain_NoiseCertificate_Details interDetails;
-    interDetails.set_serial(1);
-    interDetails.set_issuerserial(0);  // WA_CERT_DETAILS.SERIAL
-    interDetails.set_key(toStr(intermediate_.pub));
-    std::string interBytes = interDetails.SerializeAsString();
-
-    proto::CertChain_NoiseCertificate_Details leafDetails;
-    leafDetails.set_serial(2);
-    leafDetails.set_issuerserial(1);
-    leafDetails.set_key(toStr(static_.pub));
-    std::string leafBytes = leafDetails.SerializeAsString();
-
-    proto::CertChain chain;
-    chain.mutable_intermediate()->set_details(interBytes);
-    chain.mutable_intermediate()->set_signature(
-        toStr(crypto::sign(root_.priv, toBytes(interBytes))));
-    chain.mutable_leaf()->set_details(leafBytes);
-    chain.mutable_leaf()->set_signature(
-        toStr(crypto::sign(intermediate_.priv, toBytes(leafBytes))));
-    return chain;
-  }
-
-  // IXWebSocketServer cannot listen on port 0, so ask the kernel for a free one.
-  static int freePort() {
-    int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    sockaddr_in a{};
-    a.sin_family = AF_INET;
-    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    socklen_t len = sizeof(a);
-    if (::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0 ||
-        ::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len) != 0) {
-      ::close(fd);
-      throw std::runtime_error("no free port");
-    }
-    ::close(fd);
-    return ntohs(a.sin_port);
-  }
-
-  Scenario scenario_;
-  int port_;
-  ix::WebSocketServer server_;
-  crypto::KeyPair root_, intermediate_, static_, account_;
-  Bytes identityPub_;
-  std::map<ix::WebSocket*, Conn> conns_;
-  ix::WebSocket* pairingWs_ = nullptr;
-  ix::WebSocket* loginWs_ = nullptr;
-};
-
-// Collects connection updates from the socket's threads.
-struct Updates {
-  std::mutex m;
-  std::condition_variable cv;
-  std::vector<std::string> qrs;
-  bool open = false, newLogin = false;
-
-  void operator()(const socket::ConnectionUpdate& u) {
-    std::lock_guard<std::mutex> lk(m);
-    if (u.qr) qrs.push_back(*u.qr);
-    if (u.isNewLogin) newLogin = true;
-    if (u.connection == "open") open = true;
-    cv.notify_all();
-  }
-  template <class Pred>
-  bool waitFor(Pred p, std::chrono::seconds t = 10s) {
-    std::unique_lock<std::mutex> lk(m);
-    return cv.wait_for(lk, t, p);
-  }
-};
-
-auth::Config testConfig(const FakeWaServer& s) {
-  auth::Config cfg;
-  cfg.waWebSocketUrl = s.url();
-  cfg.noiseCertRootKey = s.rootKey();
-  cfg.connectTimeoutMs = 5'000;
-  return cfg;
-}
-
-// Like a client that does not wait for history: no 20 s AwaitingInitialSync
-// buffer on the first connection after pairing (the fake phone sends none).
-auth::Config noHistoryConfig(const FakeWaServer& s) {
-  auth::Config cfg = testConfig(s);
-  cfg.shouldSyncHistoryMessage = [](const proto::Message_HistorySyncNotification&) { return false; };
-  return cfg;
-}
-
-std::filesystem::path tempDir(const char* name) {
-  auto p = std::filesystem::temp_directory_path() / name;
-  std::filesystem::remove_all(p);
-  return p;
-}
-
-// Runs the pairing connection like main(): creds persisted on every update.
-std::pair<socket::NextAction, auth::AuthCreds> runPairing(FakeWaServer& server,
-                                                          auth::MultiFileAuthState& auth,
-                                                          std::optional<int>* reason = nullptr) {
-  Updates up;
-  socket::WASocket sock(testConfig(server), auth.state());
-  sock.ev.on<socket::CredsUpdate>([&](const socket::CredsUpdate&) { auth.saveCreds(); });
-  sock.ev.on<socket::ConnectionUpdate>(std::ref(up));
-  sock.connect();
-  EXPECT_TRUE(up.waitFor([&] { return !up.qrs.empty(); })) << "no QR emitted";
-  std::string qr;
-  {
-    std::lock_guard<std::mutex> lk(up.m);
-    if (!up.qrs.empty()) qr = up.qrs.front();
-  }
-  if (!qr.empty()) server.pair(qr);
-  socket::NextAction next = sock.waitForClose();
-  if (reason) *reason = sock.lastDisconnectReason();
-  return {next, sock.creds()};
-}
-
-}  // namespace
 
 TEST(E2E, PairThenReloginFromDisk) {
   FakeWaServer server(Scenario::Normal);
@@ -647,12 +103,12 @@ TEST(E2E, PairThenReloginFromDisk) {
   // Server said 0 pre-keys -> INITIAL_PREKEY_COUNT uploaded and persisted.
   {
     std::lock_guard<std::mutex> lk(server.mtx_);
-    EXPECT_EQ(server.uploadedPreKeys, socket::INITIAL_PREKEY_COUNT);
+    EXPECT_EQ(server.uploadedPreKeys, socket::kInitialPreKeyCount);
     EXPECT_TRUE(server.gotDigest);
   }
   auth::MultiFileAuthState reread(folder);
-  EXPECT_EQ(reread.state().creds.nextPreKeyId, socket::INITIAL_PREKEY_COUNT + 1);
-  EXPECT_EQ(reread.state().creds.firstUnuploadedPreKeyId, socket::INITIAL_PREKEY_COUNT + 1);
+  EXPECT_EQ(reread.state().creds.nextPreKeyId, socket::kInitialPreKeyCount + 1);
+  EXPECT_EQ(reread.state().creds.firstUnuploadedPreKeyId, socket::kInitialPreKeyCount + 1);
   EXPECT_TRUE(std::filesystem::exists(folder / "pre-key-1.json"));
   EXPECT_TRUE(std::filesystem::exists(folder / "pre-key-812.json"));
   EXPECT_EQ(reread.state().creds.me->lid, std::optional<std::string>("123456789@lid"));
@@ -733,70 +189,6 @@ TEST(Version, ParsesSwJsClientRevision) {
 
 // ---------------------------------------------------------------- M2c: receiving
 
-namespace {
-
-// Collects message-layer events from the socket's worker.
-struct MessageEvents {
-  std::mutex m;
-  std::condition_variable cv;
-  std::vector<MessagesUpsert> upserts;
-  std::vector<MessagesUpdate> updates;
-  std::vector<CallUpdate> calls;
-  std::vector<GroupsUpdate> groups;
-  std::vector<ContactsUpdate> contacts;
-  bool open = false;
-
-  void attach(socket::WASocket& sock) {
-    sock.ev.on<MessagesUpsert>([this](const MessagesUpsert& e) { add(upserts, e); });
-    sock.ev.on<MessagesUpdate>([this](const MessagesUpdate& e) { add(updates, e); });
-    sock.ev.on<CallUpdate>([this](const CallUpdate& e) { add(calls, e); });
-    sock.ev.on<GroupsUpdate>([this](const GroupsUpdate& e) { add(groups, e); });
-    sock.ev.on<ContactsUpdate>([this](const ContactsUpdate& e) { add(contacts, e); });
-    sock.ev.on<socket::ConnectionUpdate>([this](const socket::ConnectionUpdate& u) {
-      std::lock_guard<std::mutex> lk(m);
-      if (u.connection == "open") open = true;
-      cv.notify_all();
-    });
-  }
-  template <class T>
-  void add(std::vector<T>& v, const T& e) {
-    std::lock_guard<std::mutex> lk(m);
-    v.push_back(e);
-    cv.notify_all();
-  }
-  template <class Pred>
-  bool waitFor(Pred p, std::chrono::seconds t = 10s) {
-    std::unique_lock<std::mutex> lk(m);
-    return cv.wait_for(lk, t, p);
-  }
-  const WAMessage* upsertWithId(const std::string& id) {
-    for (const auto& u : upserts)
-      for (const auto& msg : u.messages)
-        if (msg.key.id == id) return &msg;
-    return nullptr;
-  }
-};
-
-// A contact's phone: its own identity and Signal store.
-struct Peer {
-  auth::AuthCreds creds = auth::initAuthCreds();
-  std::shared_ptr<auth::MemoryKeyStore> mem = std::make_shared<auth::MemoryKeyStore>();
-  auth::TransactionalKeyStore keys{mem};
-  signal::SignalRepository repo{[this]() { return creds; }, keys};
-
-  Bytes encode(const proto::Message& m) { return utils::encodeWAMessage(m); }
-};
-
-BinaryNode encNode(const std::string& type, const Bytes& ct) {
-  return BinaryNode{"enc", {{"v", "2"}, {"type", type}}, ct};
-}
-
-bool isAckFor(const BinaryNode& n, const std::string& cls, const std::string& id) {
-  return n.tag == "ack" && binary::attrOr(n, "class") == cls && binary::attrOr(n, "id") == id;
-}
-
-}  // namespace
-
 TEST(E2E, ReceivesMessagesReceiptsNotificationsAndCalls) {
   FakeWaServer server(Scenario::Normal);
   const auto folder = tempDir("wa_e2e_messages");
@@ -845,9 +237,8 @@ TEST(E2E, ReceivesMessagesReceiptsNotificationsAndCalls) {
     EXPECT_EQ(events.contacts.front().updates.at(0).notify, std::optional<std::string>("Peer"));
   }
   // delivery receipt ("inactive": we never sent an available presence)
-  auto receipt = server.waitForNode([&](const BinaryNode& n) {
-    return n.tag == "receipt" && binary::attrOr(n, "id") == "MSG1";
-  });
+  auto receipt =
+      server.waitForNode([&](const BinaryNode& n) { return n.tag == "receipt" && binary::attrOr(n, "id") == "MSG1"; });
   ASSERT_TRUE(receipt);
   EXPECT_EQ(binary::attrOr(*receipt, "to"), peerJid);
   EXPECT_EQ(binary::attrOr(*receipt, "type"), "inactive");
@@ -856,7 +247,8 @@ TEST(E2E, ReceivesMessagesReceiptsNotificationsAndCalls) {
   proto::Message second;
   second.set_conversation("second");
   enc = peer.repo.encryptMessage(FakeWaServer::kJid, peer.encode(second));
-  server.deliver({"message", {{"from", peerJid}, {"id", "MSG2"}, {"t", "1700000101"}, {"type", "text"}},
+  server.deliver({"message",
+                  {{"from", peerJid}, {"id", "MSG2"}, {"t", "1700000101"}, {"type", "text"}},
                   std::vector<BinaryNode>{encNode(enc.type, enc.ciphertext)}});
   ASSERT_TRUE(events.waitFor([&] { return events.upsertWithId("MSG2") != nullptr; }));
 
@@ -869,10 +261,10 @@ TEST(E2E, ReceivesMessagesReceiptsNotificationsAndCalls) {
   skdmMsg.mutable_senderkeydistributionmessage()->set_axolotlsenderkeydistributionmessage(
       std::string(genc.senderKeyDistributionMessage.begin(), genc.senderKeyDistributionMessage.end()));
   auto skdmEnc = peer.repo.encryptMessage(FakeWaServer::kJid, peer.encode(skdmMsg));
-  server.deliver({"message",
-                  {{"from", group}, {"participant", peerJid}, {"id", "GRP1"}, {"t", "1700000102"}, {"type", "text"}},
-                  std::vector<BinaryNode>{encNode(skdmEnc.type, skdmEnc.ciphertext),
-                                          encNode("skmsg", genc.ciphertext)}});
+  server.deliver(
+      {"message",
+       {{"from", group}, {"participant", peerJid}, {"id", "GRP1"}, {"t", "1700000102"}, {"type", "text"}},
+       std::vector<BinaryNode>{encNode(skdmEnc.type, skdmEnc.ciphertext), encNode("skmsg", genc.ciphertext)}});
   ASSERT_TRUE(events.waitFor([&] { return events.upsertWithId("GRP1") != nullptr; }));
   {
     std::lock_guard<std::mutex> lk(events.m);
@@ -881,15 +273,15 @@ TEST(E2E, ReceivesMessagesReceiptsNotificationsAndCalls) {
     EXPECT_EQ(m->key.remoteJid, group);
     EXPECT_EQ(m->key.participant, peerJid);
   }
-  receipt = server.waitForNode([&](const BinaryNode& n) {
-    return n.tag == "receipt" && binary::attrOr(n, "id") == "GRP1";
-  });
+  receipt =
+      server.waitForNode([&](const BinaryNode& n) { return n.tag == "receipt" && binary::attrOr(n, "id") == "GRP1"; });
   ASSERT_TRUE(receipt);
   EXPECT_EQ(binary::attrOr(*receipt, "to"), group);
   EXPECT_EQ(binary::attrOr(*receipt, "participant"), peerJid);
 
   // ---- undecryptable: retry receipt + NACK 500, CIPHERTEXT stub upserted ----
-  server.deliver({"message", {{"from", "15550008888@s.whatsapp.net"}, {"id", "BAD1"}, {"t", "1700000103"}},
+  server.deliver({"message",
+                  {{"from", "15550008888@s.whatsapp.net"}, {"id", "BAD1"}, {"t", "1700000103"}},
                   std::vector<BinaryNode>{encNode("msg", Bytes(40, 0x33))}});
   auto retry = server.waitForNode([&](const BinaryNode& n) {
     return n.tag == "receipt" && binary::attrOr(n, "type") == "retry" && binary::attrOr(n, "id") == "BAD1";
@@ -931,19 +323,21 @@ TEST(E2E, ReceivesMessagesReceiptsNotificationsAndCalls) {
   }
 
   // ---- pre-key count low -> upload MIN_PREKEY_COUNT more ----
-  server.deliver({"notification", {{"from", "@s.whatsapp.net"}, {"type", "encrypt"}, {"id", "N1"}, {"t", "1700000105"}},
+  server.deliver({"notification",
+                  {{"from", "@s.whatsapp.net"}, {"type", "encrypt"}, {"id", "N1"}, {"t", "1700000105"}},
                   std::vector<BinaryNode>{binary::node("count", {{"value", "2"}})}});
   ASSERT_TRUE(server.waitForNode([&](const BinaryNode& n) { return isAckFor(n, "notification", "N1"); }));
   {
     std::lock_guard<std::mutex> lk(server.mtx_);
     ASSERT_GE(server.preKeyUploads.size(), 2u);
-    EXPECT_EQ(server.preKeyUploads.back(), socket::MIN_PREKEY_COUNT);
+    EXPECT_EQ(server.preKeyUploads.back(), socket::kMinPreKeyCount);
   }
 
   // ---- group subject change ----
-  server.deliver({"notification",
-                  {{"from", group}, {"type", "w:gp2"}, {"id", "N2"}, {"participant", "88880002222@lid"}, {"t", "1700000106"}},
-                  std::vector<BinaryNode>{binary::node("subject", {{"subject", "Renamed"}})}});
+  server.deliver(
+      {"notification",
+       {{"from", group}, {"type", "w:gp2"}, {"id", "N2"}, {"participant", "88880002222@lid"}, {"t", "1700000106"}},
+       std::vector<BinaryNode>{binary::node("subject", {{"subject", "Renamed"}})}});
   ASSERT_TRUE(server.waitForNode([&](const BinaryNode& n) { return isAckFor(n, "notification", "N2"); }));
   ASSERT_TRUE(events.waitFor([&] { return !events.groups.empty() && events.upsertWithId("N2") != nullptr; }));
   {
@@ -958,10 +352,11 @@ TEST(E2E, ReceivesMessagesReceiptsNotificationsAndCalls) {
   }
 
   // ---- incoming call offer ----
-  server.deliver({"call", {{"from", peerJid}, {"id", "CALL1"}, {"t", "1700000107"}},
-                  std::vector<BinaryNode>{BinaryNode{"offer",
-                                                     {{"call-id", "c-1"}, {"call-creator", peerJid}},
-                                                     std::vector<BinaryNode>{binary::node("video")}}}});
+  server.deliver(
+      {"call",
+       {{"from", peerJid}, {"id", "CALL1"}, {"t", "1700000107"}},
+       std::vector<BinaryNode>{BinaryNode{
+           "offer", {{"call-id", "c-1"}, {"call-creator", peerJid}}, std::vector<BinaryNode>{binary::node("video")}}}});
   ASSERT_TRUE(server.waitForNode([&](const BinaryNode& n) { return isAckFor(n, "call", "CALL1"); }));
   ASSERT_TRUE(events.waitFor([&] { return !events.calls.empty(); }));
   {
@@ -975,7 +370,8 @@ TEST(E2E, ReceivesMessagesReceiptsNotificationsAndCalls) {
   }
 
   // ---- server rejected one of our messages ----
-  server.deliver({"ack", {{"class", "message"}, {"id", "OUT2"}, {"from", peerJid}, {"error", "479"}}, std::monostate{}});
+  server.deliver(
+      {"ack", {{"class", "message"}, {"id", "OUT2"}, {"from", peerJid}, {"error", "479"}}, std::monostate{}});
   ASSERT_TRUE(events.waitFor([&] {
     for (const auto& u : events.updates)
       for (const auto& x : u.updates)
@@ -1049,11 +445,12 @@ TEST(E2E, SendsMessagesToContactsAndGroupsAndResendsOnRetry) {
     server.usyncDevices[peerJid] = {0};
     server.usyncLids[peerJid] = "88880009999@lid";  // sessions live under the LID
     server.keyBundles["88880009999@lid"] = peer.bundle();
-    server.groups[group] = BinaryNode{"group",
-                                      {{"id", "120363000000000000"}, {"subject", "G"}, {"addressing_mode", "pn"},
-                                       {"creation", "1690000000"}},
-                                      std::vector<BinaryNode>{binary::node("participant", {{"jid", peerJid}}),
-                                                              binary::node("participant", {{"jid", "15551234567@s.whatsapp.net"}, {"type", "admin"}})}};
+    server.groups[group] = BinaryNode{
+        "group",
+        {{"id", "120363000000000000"}, {"subject", "G"}, {"addressing_mode", "pn"}, {"creation", "1690000000"}},
+        std::vector<BinaryNode>{
+            binary::node("participant", {{"jid", peerJid}}),
+            binary::node("participant", {{"jid", "15551234567@s.whatsapp.net"}, {"type", "admin"}})}};
   }
 
   auth::MultiFileAuthState auth(folder);
@@ -1198,7 +595,8 @@ TEST(E2E, SendsMessagesToContactsAndGroupsAndResendsOnRetry) {
   incoming.remoteJid = peerJid;
   incoming.id = "IN1";
   sock->readMessages({incoming});
-  auto rr = server.waitForNode([&](const BinaryNode& n) { return n.tag == "receipt" && binary::attrOr(n, "id") == "IN1"; });
+  auto rr =
+      server.waitForNode([&](const BinaryNode& n) { return n.tag == "receipt" && binary::attrOr(n, "id") == "IN1"; });
   ASSERT_TRUE(rr);
   EXPECT_EQ(binary::attrOr(*rr, "type"), "read-self");
   EXPECT_EQ(binary::attrOr(*rr, "to"), peerJid);
@@ -1267,26 +665,31 @@ class FakeMediaServer {
   std::mutex mtx;
   std::map<std::string, std::string> blobs;  // direct path -> stored bytes
   std::set<std::string> expired;
-  std::vector<std::string> uploadPaths;       // request paths of the uploads
-  std::vector<std::string> ranges;            // Range headers of downloads
-  std::map<std::string, std::string> redirects;     // path -> Location (301)
-  std::map<std::string, std::string> contentTypes;  // path -> Content-Type for plain pages
+  std::vector<std::string> uploadPaths;              // request paths of the uploads
+  std::map<std::string, std::string> uploadHeaders;  // of the last upload
+  std::vector<std::string> ranges;                   // Range headers of downloads
+  std::map<std::string, std::string> redirects;      // path -> Location (301)
+  std::map<std::string, std::string> contentTypes;   // path -> Content-Type for plain pages
 
  private:
   ix::HttpResponsePtr respond(int code, std::string body, ix::WebSocketHttpHeaders headers = {}) {
-    return std::make_shared<ix::HttpResponse>(code, code == 200 || code == 206 ? "OK" : "Error",
-                                              ix::HttpErrorCode::Ok, headers, std::move(body));
+    return std::make_shared<ix::HttpResponse>(code, code == 200 || code == 206 ? "OK" : "Error", ix::HttpErrorCode::Ok,
+                                              headers, std::move(body));
   }
   ix::HttpResponsePtr handle(const ix::HttpRequest& req) {
     if (req.method == "POST") {
       uploadPaths.push_back(req.uri);
+      uploadHeaders.clear();
+      for (const auto& [k, v] : req.headers) uploadHeaders[k] = v;
       if (req.uri.find("auth=MEDIA-AUTH") == std::string::npos) return respond(401, "{}");
       const std::string token = req.uri.substr(req.uri.rfind("token=") + 6);
       const std::string path = "/v/t62.7118-24/" + std::to_string(blobs.size()) + "_" + token;
       blobs[path] = req.body;
       std::string extra;  // business cover photos also get an fbid + token
-      if (req.uri.rfind("/pps/biz-cover-photo", 0) == 0) extra = R"(,"meta_hmac":"HMAC1","fbid":987654321,"ts":1700000500)";
-      return respond(200, "{\"url\":\"http://" + host() + path + "?ccb=1\",\"direct_path\":\"" + path + "\"" + extra + "}");
+      if (req.uri.rfind("/pps/biz-cover-photo", 0) == 0)
+        extra = R"(,"meta_hmac":"HMAC1","fbid":987654321,"ts":1700000500)";
+      return respond(200,
+                     "{\"url\":\"http://" + host() + path + "?ccb=1\",\"direct_path\":\"" + path + "\"" + extra + "}");
     }
     const std::string path = req.uri.substr(0, req.uri.find('?'));
     if (auto r = redirects.find(path); r != redirects.end()) {
@@ -1466,10 +869,10 @@ TEST(E2E, SendsDownloadsAndReuploadsMedia) {
                                              Bytes(id.begin(), id.end()));
       return BinaryNode{"notification",
                         {{"from", "@s.whatsapp.net"}, {"type", "mediaretry"}, {"id", id}, {"t", "1700000300"}},
-                        std::vector<BinaryNode>{
-                            binary::node("encrypt", {},
-                                         std::vector<BinaryNode>{binary::node("enc_p", {}, ct), binary::node("enc_iv", {}, iv)}),
-                            binary::node("rmr", {{"jid", peerJid}, {"from_me", "true"}})}};
+                        std::vector<BinaryNode>{binary::node("encrypt", {},
+                                                             std::vector<BinaryNode>{binary::node("enc_p", {}, ct),
+                                                                                     binary::node("enc_iv", {}, iv)}),
+                                                binary::node("rmr", {{"jid", peerJid}, {"from_me", "true"}})}};
     };
   }
   EXPECT_EQ(sock->downloadMediaMessage(incoming), photo);  // 404 -> re-upload -> new path
@@ -1601,10 +1004,10 @@ TEST(E2E, SyncsAppStateHistoryPresenceAndSettings) {
         return std::vector<BinaryNode>{};
       }
       if (xmlns == "privacy" && type == "get")
-        return std::vector<BinaryNode>{binary::node(
-            "privacy", {},
-            std::vector<BinaryNode>{binary::node("category", {{"name", "readreceipts"}, {"value", "all"}}),
-                                    binary::node("category", {{"name", "last"}, {"value", "contacts"}})})};
+        return std::vector<BinaryNode>{
+            binary::node("privacy", {},
+                         std::vector<BinaryNode>{binary::node("category", {{"name", "readreceipts"}, {"value", "all"}}),
+                                                 binary::node("category", {{"name", "last"}, {"value", "contacts"}})})};
       if (xmlns == "w:profile:picture" && type == "get")
         return std::vector<BinaryNode>{binary::node("picture", {{"url", "https://pps.example/p.jpg"}, {"id", "1"}})};
       return std::nullopt;
@@ -1655,9 +1058,11 @@ TEST(E2E, SyncsAppStateHistoryPresenceAndSettings) {
   };
 
   auto serverSync = [&](const std::string& collection, int version) {
-    server.deliver({"notification",
-                    {{"from", "s.whatsapp.net"}, {"type", "server_sync"}, {"id", "sync-" + collection}, {"t", "1700000200"}},
-                    std::vector<BinaryNode>{binary::node("collection", {{"name", collection}, {"version", std::to_string(version)}})}});
+    server.deliver(
+        {"notification",
+         {{"from", "s.whatsapp.net"}, {"type", "server_sync"}, {"id", "sync-" + collection}, {"t", "1700000200"}},
+         std::vector<BinaryNode>{
+             binary::node("collection", {{"name", collection}, {"version", std::to_string(version)}})}});
   };
   auto waitCreds = [&](auto pred) {
     for (int i = 0; i < 100; ++i) {
@@ -1684,7 +1089,8 @@ TEST(E2E, SyncsAppStateHistoryPresenceAndSettings) {
       return c && binary::attrOr(*c, "name") == collection;
     });
   };
-  ASSERT_TRUE(server.waitForNode([](const BinaryNode& n) { return isAckFor(n, "notification", "sync-critical_block"); }));
+  ASSERT_TRUE(
+      server.waitForNode([](const BinaryNode& n) { return isAckFor(n, "notification", "sync-critical_block"); }));
   EXPECT_EQ(syncQueries("critical_block"), 2);  // one retry (with a snapshot), then parked
   EXPECT_FALSE(sock->creds().me->name.has_value());
 
@@ -1697,7 +1103,8 @@ TEST(E2E, SyncsAppStateHistoryPresenceAndSettings) {
   fromPhone(share);
   ASSERT_TRUE(waitCreds([&](const auth::AuthCreds& c) { return c.myAppStateKeyId == appState.keyIdB64; }));
   // ... which re-syncs the parked collection
-  ASSERT_TRUE(waitCreds([](const auth::AuthCreds& c) { return c.me->name == std::optional<std::string>("Synced Name"); }));
+  ASSERT_TRUE(
+      waitCreds([](const auth::AuthCreds& c) { return c.me->name == std::optional<std::string>("Synced Name"); }));
   EXPECT_EQ(syncQueries("critical_block"), 3);
 
   // ---- another device mutes a chat / edits a contact; server_sync ----
@@ -1753,13 +1160,14 @@ TEST(E2E, SyncsAppStateHistoryPresenceAndSettings) {
     proto::SyncdPatch p;
     ASSERT_TRUE(p.ParseFromString(appState.patches["regular_low"][0]));
     bool sawArchive = false;
-    utils::decodeSyncdPatch(p, "regular_low", utils::LTHashState{}, appState.fetcher(),
-                            [&](const utils::ChatMutation& m) {
-                              EXPECT_EQ(m.index, (std::vector<std::string>{"archive", peerJid}));
-                              EXPECT_TRUE(m.syncAction.value().archivechataction().archived());
-                              sawArchive = true;
-                            },
-                            true);
+    (void)utils::decodeSyncdPatch(
+        p, "regular_low", utils::LTHashState{}, appState.fetcher(),
+        [&](const utils::ChatMutation& m) {
+          EXPECT_EQ(m.index, (std::vector<std::string>{"archive", peerJid}));
+          EXPECT_TRUE(m.syncAction.value().archivechataction().archived());
+          sawArchive = true;
+        },
+        true);
     EXPECT_TRUE(sawArchive);
   }
   ASSERT_TRUE(events.waitFor([&] {
@@ -1798,7 +1206,8 @@ TEST(E2E, SyncsAppStateHistoryPresenceAndSettings) {
   hn->set_type(proto::Message_ProtocolMessage_Type_HISTORY_SYNC_NOTIFICATION);
   hn->mutable_historysyncnotification()->set_synctype(proto::Message_HistorySyncType_INITIAL_BOOTSTRAP);
   hn->mutable_historysyncnotification()->set_progress(100);
-  hn->mutable_historysyncnotification()->set_initialhistbootstrapinlinepayload(toStr(zlibCompress(hs.SerializeAsString())));
+  hn->mutable_historysyncnotification()->set_initialhistbootstrapinlinepayload(
+      toStr(zlibCompress(hs.SerializeAsString())));
   fromPhone(histMsg);
   ASSERT_TRUE(events.waitFor([&] { return !history.empty(); })) << "no messaging-history.set";
   {
@@ -1820,12 +1229,13 @@ TEST(E2E, SyncsAppStateHistoryPresenceAndSettings) {
   }
   EXPECT_EQ(sock->signalRepository().lidMapping().getLIDForPN("15550002222@s.whatsapp.net"),
             std::optional<std::string>("88880002222@lid"));
-  ASSERT_TRUE(waitCreds([](const auth::AuthCreds& c) { return c.processedHistoryMessagesJson.find("SELF") != std::string::npos; }));
+  ASSERT_TRUE(waitCreds(
+      [](const auth::AuthCreds& c) { return c.processedHistoryMessagesJson.find("SELF") != std::string::npos; }));
 
   // ---- presence ----
   server.deliver({"presence", {{"from", peerJid}, {"type", "unavailable"}, {"last", "1700000500"}}, std::monostate{}});
-  server.deliver({"chatstate", {{"from", peerJid}},
-                  std::vector<BinaryNode>{binary::node("composing", {{"media", "audio"}})}});
+  server.deliver(
+      {"chatstate", {{"from", peerJid}}, std::vector<BinaryNode>{binary::node("composing", {{"media", "audio"}})}});
   ASSERT_TRUE(events.waitFor([&] { return presences.size() >= 2; }));
   {
     std::lock_guard<std::mutex> lk(events.m);
@@ -1874,13 +1284,15 @@ TEST(E2E, SyncsAppStateHistoryPresenceAndSettings) {
 
   // ---- dirty bits: the second account_sync cleans the first timestamp ----
   auto dirty = [&](const std::string& ts) {
-    server.deliver({"ib", {{"from", "s.whatsapp.net"}},
+    server.deliver({"ib",
+                    {{"from", "s.whatsapp.net"}},
                     std::vector<BinaryNode>{binary::node("dirty", {{"type", "account_sync"}, {"timestamp", ts}})}});
   };
   dirty("1700000600");
   ASSERT_TRUE(waitCreds([](const auth::AuthCreds& c) { return c.lastAccountSyncTimestamp == 1700000600; }));
   dirty("1700000700");
-  auto clean = server.waitForNode([](const BinaryNode& n) { return binary::attrOr(n, "xmlns") == "urn:xmpp:whatsapp:dirty"; });
+  auto clean =
+      server.waitForNode([](const BinaryNode& n) { return binary::attrOr(n, "xmlns") == "urn:xmpp:whatsapp:dirty"; });
   ASSERT_TRUE(clean);
   EXPECT_EQ(binary::attrOr(*binary::getChild(*clean, "clean"), "timestamp"), "1700000600");
 
@@ -1934,12 +1346,12 @@ TEST(E2E, ManagesGroupsAndCommunities) {
         return std::vector<BinaryNode>{groupNode(group)};
       }
       if (tag == "query" && to == group)
-        return std::vector<BinaryNode>{groupNode(
-            group, {BinaryNode{"description",
-                               {{"id", "DESC1"}, {"participant", alice}, {"t", "1700000001"}},
-                               std::vector<BinaryNode>{binary::node("body", {}, toBytes("old desc"))}},
-                    binary::node("ephemeral", {{"expiration", "86400"}}),
-                    binary::node("announcement"), binary::node("member_add_mode", {}, toBytes("all_member_add"))})};
+        return std::vector<BinaryNode>{
+            groupNode(group, {BinaryNode{"description",
+                                         {{"id", "DESC1"}, {"participant", alice}, {"t", "1700000001"}},
+                                         std::vector<BinaryNode>{binary::node("body", {}, toBytes("old desc"))}},
+                              binary::node("ephemeral", {{"expiration", "86400"}}), binary::node("announcement"),
+                              binary::node("member_add_mode", {}, toBytes("all_member_add"))})};
       if (tag == "query" && to == community)
         return std::vector<BinaryNode>{groupNode(community, {binary::node("parent")})};
       if (tag == "query" && to == subGroup)
@@ -1954,22 +1366,26 @@ TEST(E2E, ManagesGroupsAndCommunities) {
         return std::vector<BinaryNode>{binary::node(tag, {}, std::move(ps))};
       }
       if (tag == "membership_approval_requests")
-        return std::vector<BinaryNode>{binary::node(
-            "membership_approval_requests", {},
-            std::vector<BinaryNode>{binary::node("membership_approval_request",
-                                                 {{"jid", bob}, {"request_method", "invite_link"}, {"request_time", "1700000002"}})})};
+        return std::vector<BinaryNode>{
+            binary::node("membership_approval_requests", {},
+                         std::vector<BinaryNode>{binary::node(
+                             "membership_approval_request",
+                             {{"jid", bob}, {"request_method", "invite_link"}, {"request_time", "1700000002"}})})};
       if (tag == "membership_requests_action") {
         const BinaryNode& action = binary::getAllChildren(req).at(0);
-        return std::vector<BinaryNode>{binary::node(
-            "membership_requests_action", {},
-            std::vector<BinaryNode>{binary::node(action.tag, {}, std::vector<BinaryNode>{binary::node("participant", {{"jid", bob}})})})};
+        return std::vector<BinaryNode>{
+            binary::node("membership_requests_action", {},
+                         std::vector<BinaryNode>{binary::node(
+                             action.tag, {}, std::vector<BinaryNode>{binary::node("participant", {{"jid", bob}})})})};
       }
       if (tag == "invite" && type == "get" && binary::attr(req, "code"))
         return std::vector<BinaryNode>{groupNode(group)};
       if (tag == "invite" && binary::attr(req, "code"))
-        return std::vector<BinaryNode>{binary::node(to == "@g.us" && binary::attrOr(req, "code") == "COMM" ? "community" : "group",
-                                                    {{"jid", binary::attrOr(req, "code") == "COMM" ? community : group}})};
-      if (tag == "invite") return std::vector<BinaryNode>{binary::node("invite", {{"code", type == "get" ? "CODE1" : "CODE2"}})};
+        return std::vector<BinaryNode>{
+            binary::node(to == "@g.us" && binary::attrOr(req, "code") == "COMM" ? "community" : "group",
+                         {{"jid", binary::attrOr(req, "code") == "COMM" ? community : group}})};
+      if (tag == "invite")
+        return std::vector<BinaryNode>{binary::node("invite", {{"code", type == "get" ? "CODE1" : "CODE2"}})};
       if (tag == "participating" && binary::getChild(req, "participants")) {
         BinaryNode comm{"community",
                         {{"id", community.substr(0, 18)}, {"subject", "Comm"}, {"creation", "1700000000"}},
@@ -1981,7 +1397,8 @@ TEST(E2E, ManagesGroupsAndCommunities) {
       if (tag == "sub_groups")
         return std::vector<BinaryNode>{binary::node(
             "sub_groups", {},
-            std::vector<BinaryNode>{binary::node("group", {{"id", subGroup.substr(0, 18)}, {"subject", "Sub"}, {"creator", alice}, {"size", "3"}})})};
+            std::vector<BinaryNode>{binary::node(
+                "group", {{"id", subGroup.substr(0, 18)}, {"subject", "Sub"}, {"creator", alice}, {"size", "3"}})})};
       if (tag == "accept") return std::vector<BinaryNode>{};
       return std::vector<BinaryNode>{};  // settings etc.
     };
@@ -2084,8 +1501,10 @@ TEST(E2E, ManagesGroupsAndCommunities) {
         if (x.key.id == "INVITEMSG" && x.update.message().groupinvitemessage().inviteexpiration() == 0) expired = true;
     for (const auto& u : events.upserts)
       for (const auto& m : u.messages)
-        if (m.key.remoteJid == group && m.info.messagestubtype() == proto::WebMessageInfo_StubType_GROUP_PARTICIPANT_ADD &&
-            m.key.participant == alice && m.firstStubParameter().find("\"id\":\"15551234567:12@s.whatsapp.net\"") != std::string::npos)
+        if (m.key.remoteJid == group &&
+            m.info.messagestubtype() == proto::WebMessageInfo_StubType_GROUP_PARTICIPANT_ADD &&
+            m.key.participant == alice &&
+            m.firstStubParameter().find("\"id\":\"15551234567:12@s.whatsapp.net\"") != std::string::npos)
           stub = true;
     return expired && stub;
   }));
@@ -2098,7 +1517,7 @@ TEST(E2E, ManagesGroupsAndCommunities) {
   {
     const BinaryNode m = lastChild();  // string content: a token or raw bytes on the wire
     const std::string text = std::holds_alternative<std::string>(m.content) ? std::get<std::string>(m.content)
-                                                                           : toStr(std::get<Bytes>(m.content));
+                                                                            : toStr(std::get<Bytes>(m.content));
     EXPECT_EQ(text, "admin_add");
   }
   sock->groupJoinApprovalMode(group, "on");
@@ -2109,7 +1528,8 @@ TEST(E2E, ManagesGroupsAndCommunities) {
   EXPECT_EQ(binary::attrOr(*binary::getChild(lastChild(), "group"), "id"), group);
 
   // ---- dirty bits: groups -> refetch everything, emit, clean ----
-  server.deliver({"ib", {{"from", "s.whatsapp.net"}},
+  server.deliver({"ib",
+                  {{"from", "s.whatsapp.net"}},
                   std::vector<BinaryNode>{binary::node("dirty", {{"type", "groups"}, {"timestamp", "1700000800"}})}});
   ASSERT_TRUE(events.waitFor([&] {
     for (const auto& u : events.groups)
@@ -2136,7 +1556,8 @@ TEST(E2E, ManagesGroupsAndCommunities) {
     ASSERT_TRUE(desc);
     EXPECT_EQ(binary::attrOr(*desc, "id").size(), 12u);
     EXPECT_EQ(binary::getChildBuffer(*desc, "body"), std::optional<Bytes>(toBytes("about")));
-    EXPECT_EQ(binary::attrOr(*binary::getChild(create, "parent"), "default_membership_approval_mode"), "request_required");
+    EXPECT_EQ(binary::attrOr(*binary::getChild(create, "parent"), "default_membership_approval_mode"),
+              "request_required");
     EXPECT_TRUE(binary::getChild(create, "allow_non_admin_sub_group_creation"));
     EXPECT_TRUE(binary::getChild(create, "create_general_chat"));
   }
@@ -2210,8 +1631,8 @@ TEST(E2E, ManagesNewslettersOverMex) {
       if (xmlns == "newsletter") {
         if (binary::getChild(n, "live_updates"))
           return std::vector<BinaryNode>{binary::node("live_updates", {{"duration", "300"}})};
-        return std::vector<BinaryNode>{binary::node("message_updates", {},
-                                                    std::vector<BinaryNode>{binary::node("messages", {{"jid", channel}})})};
+        return std::vector<BinaryNode>{
+            binary::node("message_updates", {}, std::vector<BinaryNode>{binary::node("messages", {{"jid", channel}})})};
       }
       if (xmlns != "w:mex") return std::nullopt;
       const BinaryNode* q = binary::getChild(n, "query");
@@ -2219,22 +1640,27 @@ TEST(E2E, ManagesNewslettersOverMex) {
       const Bytes& body = std::get<Bytes>(q->content);
       mexCalls.emplace_back(id, toStr(body));
       std::string data;
-      if (id == socket::mex::QueryIds::CREATE) data = R"({"data":{"xwa2_newsletter_create":)" + channelJson + "}}";
-      else if (id == socket::mex::QueryIds::METADATA) data = R"({"data":{"xwa2_newsletter":)" + channelJson + "}}";
-      else if (id == socket::mex::QueryIds::UPDATE_METADATA) data = R"({"data":{"xwa2_newsletter_update":{"id":")" + channel + R"("}}})";
-      else if (id == socket::mex::QueryIds::ADMIN_COUNT) data = R"({"data":{"xwa2_newsletter_admin":{"admin_count":3}}})";
-      else if (id == socket::mex::QueryIds::FOLLOW) data = R"({"data":{"xwa2_newsletter_join_v2":{"id":")" + channel + R"("}}})";
-      else if (id == socket::mex::QueryIds::MUTE)
+      if (id == socket::mex::QueryIds::Create) data = R"({"data":{"xwa2_newsletter_create":)" + channelJson + "}}";
+      else if (id == socket::mex::QueryIds::Metadata) data = R"({"data":{"xwa2_newsletter":)" + channelJson + "}}";
+      else if (id == socket::mex::QueryIds::UpdateMetadata)
+        data = R"({"data":{"xwa2_newsletter_update":{"id":")" + channel + R"("}}})";
+      else if (id == socket::mex::QueryIds::AdminCount)
+        data = R"({"data":{"xwa2_newsletter_admin":{"admin_count":3}}})";
+      else if (id == socket::mex::QueryIds::Follow)
+        data = R"({"data":{"xwa2_newsletter_join_v2":{"id":")" + channel + R"("}}})";
+      else if (id == socket::mex::QueryIds::Mute)
         data = R"({"errors":[{"message":"Not allowed","extensions":{"error_code":403}}]})";
-      else if (id == socket::mex::QueryIds::REACHOUT_TIMELOCK)
-        data = R"({"data":{"xwa2_fetch_account_reachout_timelock":{"is_active":true,"time_enforcement_ends":"1700003600","enforcement_type":"SPAM"}}})";
+      else if (id == socket::mex::QueryIds::ReachoutTimelock)
+        data =
+            R"({"data":{"xwa2_fetch_account_reachout_timelock":{"is_active":true,"time_enforcement_ends":"1700003600","enforcement_type":"SPAM"}}})";
       else data = R"({"data":{}})";  // e.g. delete: no such path
       return std::vector<BinaryNode>{binary::node("result", {}, toBytes(data))};
     };
     // newsletter reactions are <message>s answered by an ack
     server.stanzaHook = [&](const BinaryNode& n) -> std::optional<BinaryNode> {
       if (n.tag != "message" || binary::attrOr(n, "type") != "reaction") return std::nullopt;
-      return binary::node("ack", {{"class", "message"}, {"id", binary::attrOr(n, "id")}, {"from", binary::attrOr(n, "to")}});
+      return binary::node("ack",
+                          {{"class", "message"}, {"id", binary::attrOr(n, "id")}, {"from", binary::attrOr(n, "to")}});
     };
   }
 
@@ -2273,24 +1699,27 @@ TEST(E2E, ManagesNewslettersOverMex) {
   ASSERT_TRUE(meta);
   EXPECT_EQ(meta->id, channel);
   EXPECT_EQ(meta->json, channelJson);
-  EXPECT_EQ(lastMex().second,
-            R"({"variables":{"fetch_creation_time":true,"fetch_full_image":true,"fetch_viewer_metadata":true,"input":{"key":"INVITE1","type":"INVITE"}}})");
+  EXPECT_EQ(
+      lastMex().second,
+      R"({"variables":{"fetch_creation_time":true,"fetch_full_image":true,"fetch_viewer_metadata":true,"input":{"key":"INVITE1","type":"INVITE"}}})");
 
   // ---- updates ----
   EXPECT_EQ(sock->newsletterUpdateName(channel, "Renamed"), R"({"id":")" + channel + R"("})");
-  EXPECT_EQ(lastMex().first, socket::mex::QueryIds::UPDATE_METADATA);
+  EXPECT_EQ(lastMex().first, socket::mex::QueryIds::UpdateMetadata);
   EXPECT_EQ(lastMex().second,
             R"({"variables":{"newsletter_id":")" + channel + R"(","updates":{"name":"Renamed","settings":null}}})");
   {
     // an 8x4 24-bit BMP: turned into a 640x640 JPEG
     Bytes bmp(54 + 8 * 3 * 4, 0x40);
-    const uint8_t hdr[] = {'B', 'M', 150, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0, 8, 0, 0, 0,
-                           4, 0, 0, 0, 1, 0, 24, 0, 0, 0, 0, 0, 96, 0, 0, 0};
+    const uint8_t hdr[] = {'B', 'M', 150, 0, 0, 0, 0, 0, 0, 0,  54, 0, 0, 0, 40, 0,  0, 0, 8,
+                           0,   0,   0,   4, 0, 0, 0, 1, 0, 24, 0,  0, 0, 0, 0,  96, 0, 0, 0};
     std::copy(std::begin(hdr), std::end(hdr), bmp.begin());
     std::fill(bmp.begin() + sizeof(hdr), bmp.begin() + 54, 0);
     sock->newsletterUpdatePicture(channel, utils::MediaInput::fromBytes(bmp));
   }
-  EXPECT_EQ(lastMex().second.rfind(R"({"variables":{"newsletter_id":")" + channel + R"(","updates":{"picture":"/9j/)", 0), 0u);
+  EXPECT_EQ(
+      lastMex().second.rfind(R"({"variables":{"newsletter_id":")" + channel + R"(","updates":{"picture":"/9j/)", 0),
+      0u);
   EXPECT_NE(lastMex().second.find(R"(","settings":null}}})"), std::string::npos);
   sock->newsletterRemovePicture(channel);
   EXPECT_NE(lastMex().second.find(R"("picture":"")"), std::string::npos);
@@ -2316,12 +1745,14 @@ TEST(E2E, ManagesNewslettersOverMex) {
 
   // ---- reactions, messages, live updates ----
   sock->newsletterReactMessage(channel, "105", "👍");
-  auto react = server.waitForNode([](const BinaryNode& n) { return n.tag == "message" && binary::attrOr(n, "server_id") == "105"; });
+  auto react = server.waitForNode(
+      [](const BinaryNode& n) { return n.tag == "message" && binary::attrOr(n, "server_id") == "105"; });
   ASSERT_TRUE(react);
   EXPECT_EQ(binary::attrOr(*binary::getChild(*react, "reaction"), "code"), "👍");
   EXPECT_FALSE(binary::attr(*react, "edit"));
   sock->newsletterReactMessage(channel, "106");
-  react = server.waitForNode([](const BinaryNode& n) { return n.tag == "message" && binary::attrOr(n, "server_id") == "106"; });
+  react = server.waitForNode(
+      [](const BinaryNode& n) { return n.tag == "message" && binary::attrOr(n, "server_id") == "106"; });
   ASSERT_TRUE(react);
   EXPECT_EQ(binary::attrOr(*react, "edit"), "7");
   EXPECT_TRUE(binary::getChild(*react, "reaction")->attrs.empty());
@@ -2354,8 +1785,8 @@ TEST(PairingCode, MatchesBaileysVectors) {
   // produced by baileys@7.0.0-rc14 (bytesToCrockford, derivePairingCodeKey,
   // aesEncryptCTR, hkdf 'adv_secret')
   const std::vector<std::pair<std::string, std::string>> crockford = {
-      {"Og==", "89"}, {"5JA=", "WK91"}, {"aLEP", "E3RHY"}, {"s2xG4Q==", "PEP5ER9"}, {"tQZE35s=", "PM45AQWV"},
-      {"++l+QZs=", "ZGMQWHDV"}, {"oVW+s1M=", "M6BVXDTL"}, {"tojXxu7FYQ==", "PT5EGJQFRNHH"}};
+      {"Og==", "89"},           {"5JA=", "WK91"},         {"aLEP", "E3RHY"},        {"s2xG4Q==", "PEP5ER9"},
+      {"tQZE35s=", "PM45AQWV"}, {"++l+QZs=", "ZGMQWHDV"}, {"oVW+s1M=", "M6BVXDTL"}, {"tojXxu7FYQ==", "PT5EGJQFRNHH"}};
   for (const auto& [in, out] : crockford) EXPECT_EQ(auth::bytesToCrockford(base64Decode(in)), out) << in;
   EXPECT_EQ(auth::derivePairingCodeKey("M6GS3S2J", base64Decode("5XibsY6H2t6zmPBSnYJfdP/zYrjl9YtdBNivhGbUZc0=")),
             base64Decode("reD87sEgUHPYV4chog2x+Bm87sIj0/YTrZCVAJulxT8="));
@@ -2370,8 +1801,10 @@ TEST(PairingCode, MatchesBaileysVectors) {
                            base64Decode("8I7J47fscA1ljURDDMP2qg==")),
             base64Decode("87zLSkJwCi3J/GjI0o7sgvVM26Qcj+eGr2m105XG5wI="));
   const std::string info = "adv_secret";
-  EXPECT_EQ(crypto::hkdf(base64Decode("DKyU+1Cp9JneXrzfFetR1TE5238yVnt9lW1lP0WzJC+wp2kaDLmRAwcByem5K7dTY5EomqEI4pPsN06plDjBD8ZRXNPJxpgLUfCpc3WpGa2s56AvoEw7VNnrfSnv/cxo"),
-                         32, {}, Bytes(info.begin(), info.end())),
+  EXPECT_EQ(crypto::hkdf(
+                base64Decode("DKyU+1Cp9JneXrzfFetR1TE5238yVnt9lW1lP0WzJC+"
+                             "wp2kaDLmRAwcByem5K7dTY5EomqEI4pPsN06plDjBD8ZRXNPJxpgLUfCpc3WpGa2s56AvoEw7VNnrfSnv/cxo"),
+                32, {}, Bytes(info.begin(), info.end())),
             base64Decode("qdXn2Zml2b8I2k3fmdm2fwLk1eykg5QnupxXU5FAliY="));
   // generated codes: 8 Crockford characters
   const std::string code = auth::bytesToCrockford(crypto::randomBytes(5));
@@ -2396,25 +1829,31 @@ TEST(E2E, PairsWithPairingCode) {
       EXPECT_EQ(binary::attrOr(*reg, "jid"), "15551234567@s.whatsapp.net");
       if (binary::attrOr(*reg, "stage") == "companion_hello") {
         EXPECT_EQ(binary::attrOr(*reg, "should_show_push_notification"), "true");
-        EXPECT_EQ(binary::getChildBuffer(*reg, "companion_server_auth_key_pub"), std::optional<Bytes>(state.creds.noiseKey.pub));
+        EXPECT_EQ(binary::getChildBuffer(*reg, "companion_server_auth_key_pub"),
+                  std::optional<Bytes>(state.creds.noiseKey.pub));
         EXPECT_EQ(binary::getChildBuffer(*reg, "companion_platform_id"), std::optional<Bytes>(toBytes("1")));
-        EXPECT_EQ(binary::getChildBuffer(*reg, "companion_platform_display"), std::optional<Bytes>(toBytes("Chrome (Ubuntu)")));
+        EXPECT_EQ(binary::getChildBuffer(*reg, "companion_platform_display"),
+                  std::optional<Bytes>(toBytes("Chrome (Ubuntu)")));
         EXPECT_EQ(binary::getChildBuffer(*reg, "link_code_pairing_nonce"), std::optional<Bytes>(toBytes("0")));
         // the phone unwraps the companion's ephemeral key with the typed code
         const Bytes wrapped = *binary::getChildBuffer(*reg, "link_code_pairing_wrapped_companion_ephemeral_pub");
         EXPECT_EQ(wrapped.size(), 80u);
         const Bytes salt(wrapped.begin(), wrapped.begin() + 32), iv(wrapped.begin() + 32, wrapped.begin() + 48);
-        companionEphPub = crypto::aesCtr(Bytes(wrapped.begin() + 48, wrapped.end()), auth::derivePairingCodeKey(code, salt), iv);
+        companionEphPub =
+            crypto::aesCtr(Bytes(wrapped.begin() + 48, wrapped.end()), auth::derivePairingCodeKey(code, salt), iv);
         // ... and answers with its own keys
         const Bytes pSalt = crypto::randomBytes(32), pIv = crypto::randomBytes(16);
         Bytes pWrapped = cat({pSalt, pIv, crypto::aesCtr(phoneEph.pub, auth::derivePairingCodeKey(code, pSalt), pIv)});
-        return BinaryNode{"notification",
-                          {{"from", "s.whatsapp.net"}, {"type", "link_code_companion_reg"}, {"id", "lc-1"}, {"t", "1700000000"}},
-                          std::vector<BinaryNode>{BinaryNode{
-                              "link_code_companion_reg", {},
-                              std::vector<BinaryNode>{binary::node("link_code_pairing_ref", {}, ref),
-                                                      binary::node("primary_identity_pub", {}, phoneIdentity.pub),
-                                                      binary::node("link_code_pairing_wrapped_primary_ephemeral_pub", {}, pWrapped)}}}};
+        return BinaryNode{
+            "notification",
+            {{"from", "s.whatsapp.net"}, {"type", "link_code_companion_reg"}, {"id", "lc-1"}, {"t", "1700000000"}},
+            std::vector<BinaryNode>{
+                BinaryNode{"link_code_companion_reg",
+                           {},
+                           std::vector<BinaryNode>{
+                               binary::node("link_code_pairing_ref", {}, ref),
+                               binary::node("primary_identity_pub", {}, phoneIdentity.pub),
+                               binary::node("link_code_pairing_wrapped_primary_ephemeral_pub", {}, pWrapped)}}}};
       }
       finish = n;
       return std::nullopt;
@@ -2429,10 +1868,12 @@ TEST(E2E, PairsWithPairingCode) {
     if (u.qr && !requested) requested = sock->requestPairingCode("15551234567", code);
   });
   sock->connect();
-  ASSERT_TRUE(server.waitForNode([](const BinaryNode& n) {
-    const BinaryNode* reg = binary::getChild(n, "link_code_companion_reg");
-    return reg && binary::attrOr(*reg, "stage") == "companion_finish";
-  }, 120s));  // three PBKDF2 runs (2^17 rounds): slow under sanitizers
+  ASSERT_TRUE(server.waitForNode(
+      [](const BinaryNode& n) {
+        const BinaryNode* reg = binary::getChild(n, "link_code_companion_reg");
+        return reg && binary::attrOr(*reg, "stage") == "companion_finish";
+      },
+      120s));  // three PBKDF2 runs (2^17 rounds): slow under sanitizers
   {
     std::lock_guard<std::mutex> lk(reqMtx);
     EXPECT_EQ(requested, std::optional<std::string>(code));
@@ -2450,15 +1891,17 @@ TEST(E2E, PairsWithPairingCode) {
     const Bytes salt(bundle.begin(), bundle.begin() + 32), iv(bundle.begin() + 32, bundle.begin() + 44);
     const Bytes companionShared = crypto::sharedKey(phoneEph.priv, companionEphPub);
     const std::string info = "link_code_pairing_key_bundle_encryption_key";
-    const Bytes plain = crypto::aesGcmDecrypt(Bytes(bundle.begin() + 44, bundle.end()),
-                                              crypto::hkdf(companionShared, 32, salt, Bytes(info.begin(), info.end())), iv, {});
+    const Bytes plain =
+        crypto::aesGcmDecrypt(Bytes(bundle.begin() + 44, bundle.end()),
+                              crypto::hkdf(companionShared, 32, salt, Bytes(info.begin(), info.end())), iv, {});
     ASSERT_EQ(plain.size(), 96u);
     EXPECT_EQ(Bytes(plain.begin(), plain.begin() + 32), companionIdentityPub);
     EXPECT_EQ(Bytes(plain.begin() + 32, plain.begin() + 64), phoneIdentity.pub);
     const Bytes random(plain.begin() + 64, plain.end());
     const std::string advInfo = "adv_secret";
-    advSecret = crypto::hkdf(cat({companionShared, crypto::sharedKey(phoneIdentity.priv, companionIdentityPub), random}), 32,
-                             {}, Bytes(advInfo.begin(), advInfo.end()));
+    advSecret =
+        crypto::hkdf(cat({companionShared, crypto::sharedKey(phoneIdentity.priv, companionIdentityPub), random}), 32,
+                     {}, Bytes(advInfo.begin(), advInfo.end()));
   }
   auto c = sock->creds();
   for (int i = 0; i < 500 && !c.registered; ++i) {  // set once the finish iq is answered
@@ -2493,7 +1936,8 @@ TEST(E2E, ManagesBusinessCatalogAndProfile) {
   }
   auto productNode = [](const std::string& id, const std::string& name, bool hidden) {
     return BinaryNode{
-        "product", {{"is_hidden", hidden ? "true" : "false"}},
+        "product",
+        {{"is_hidden", hidden ? "true" : "false"}},
         std::vector<BinaryNode>{
             binary::node("id", {}, toBytes(id)), binary::node("name", {}, toBytes(name)),
             binary::node("description", {}, toBytes("desc " + name)), binary::node("price", {}, toBytes("15000")),
@@ -2501,8 +1945,9 @@ TEST(E2E, ManagesBusinessCatalogAndProfile) {
             binary::node("media", {},
                          std::vector<BinaryNode>{binary::node(
                              "image", {},
-                             std::vector<BinaryNode>{binary::node("request_image_url", {}, toBytes("https://img/req/" + id)),
-                                                     binary::node("original_image_url", {}, toBytes("https://img/orig/" + id))})}),
+                             std::vector<BinaryNode>{
+                                 binary::node("request_image_url", {}, toBytes("https://img/req/" + id)),
+                                 binary::node("original_image_url", {}, toBytes("https://img/orig/" + id))})}),
             binary::node("status_info", {}, std::vector<BinaryNode>{binary::node("status", {}, toBytes("APPROVED"))})}};
   };
   std::vector<BinaryNode> biz;  // every business request
@@ -2517,31 +1962,38 @@ TEST(E2E, ManagesBusinessCatalogAndProfile) {
       if (req.tag == "product_catalog")
         return std::vector<BinaryNode>{binary::node(
             "product_catalog", {},
-            std::vector<BinaryNode>{productNode("1", "Mug", false), productNode("2", "Hat", true),
-                                    binary::node("paging", {}, std::vector<BinaryNode>{binary::node("after", {}, toBytes("CURSOR2"))})})};
+            std::vector<BinaryNode>{
+                productNode("1", "Mug", false), productNode("2", "Hat", true),
+                binary::node("paging", {}, std::vector<BinaryNode>{binary::node("after", {}, toBytes("CURSOR2"))})})};
       if (req.tag == "collections")
         return std::vector<BinaryNode>{binary::node(
             "collections", {},
             std::vector<BinaryNode>{binary::node(
                 "collection", {},
-                std::vector<BinaryNode>{binary::node("id", {}, toBytes("C1")), binary::node("name", {}, toBytes("Summer")),
-                                        productNode("1", "Mug", false),
-                                        binary::node("status_info", {},
-                                                     std::vector<BinaryNode>{binary::node("status", {}, toBytes("APPROVED")),
-                                                                             binary::node("can_appeal", {}, toBytes("true"))})})})};
+                std::vector<BinaryNode>{
+                    binary::node("id", {}, toBytes("C1")), binary::node("name", {}, toBytes("Summer")),
+                    productNode("1", "Mug", false),
+                    binary::node("status_info", {},
+                                 std::vector<BinaryNode>{binary::node("status", {}, toBytes("APPROVED")),
+                                                         binary::node("can_appeal", {}, toBytes("true"))})})})};
       if (req.tag == "order")
         return std::vector<BinaryNode>{binary::node(
             "order", {},
             std::vector<BinaryNode>{
-                binary::node("product", {},
-                             std::vector<BinaryNode>{binary::node("id", {}, toBytes("1")), binary::node("name", {}, toBytes("Mug")),
-                                                     binary::node("image", {}, std::vector<BinaryNode>{binary::node("url", {}, toBytes("https://img/1"))}),
-                                                     binary::node("price", {}, toBytes("15000")), binary::node("currency", {}, toBytes("USD")),
-                                                     binary::node("quantity", {}, toBytes("2"))}),
-                binary::node("price", {}, std::vector<BinaryNode>{binary::node("total", {}, toBytes("30000")),
-                                                                  binary::node("currency", {}, toBytes("USD"))})})};
+                binary::node(
+                    "product", {},
+                    std::vector<BinaryNode>{
+                        binary::node("id", {}, toBytes("1")), binary::node("name", {}, toBytes("Mug")),
+                        binary::node("image", {},
+                                     std::vector<BinaryNode>{binary::node("url", {}, toBytes("https://img/1"))}),
+                        binary::node("price", {}, toBytes("15000")), binary::node("currency", {}, toBytes("USD")),
+                        binary::node("quantity", {}, toBytes("2"))}),
+                binary::node("price", {},
+                             std::vector<BinaryNode>{binary::node("total", {}, toBytes("30000")),
+                                                     binary::node("currency", {}, toBytes("USD"))})})};
       if (req.tag == "product_catalog_add" || req.tag == "product_catalog_edit")
-        return std::vector<BinaryNode>{binary::node(req.tag, {}, std::vector<BinaryNode>{productNode("3", "Cap", false)})};
+        return std::vector<BinaryNode>{
+            binary::node(req.tag, {}, std::vector<BinaryNode>{productNode("3", "Cap", false)})};
       if (req.tag == "product_catalog_delete")
         return std::vector<BinaryNode>{binary::node("product_catalog_delete", {{"deleted_count", "2"}})};
       return std::vector<BinaryNode>{};
@@ -2622,8 +2074,10 @@ TEST(E2E, ManagesBusinessCatalogAndProfile) {
     EXPECT_EQ(binary::getChildString(*p, "price"), std::optional<std::string>("9990"));
     const auto images = binary::getChildren(*binary::getChild(*p, "media"), "image");
     ASSERT_EQ(images.size(), 2u);
-    EXPECT_EQ(binary::getChildString(*images[0], "url").value_or("").rfind("https://mmg.whatsapp.net/v/t62.7118-24/", 0), 0u);
-    EXPECT_EQ(binary::getChildString(*images[1], "url"), std::optional<std::string>("https://mmg.whatsapp.net/o1/v/existing.jpg"));
+    EXPECT_EQ(
+        binary::getChildString(*images[0], "url").value_or("").rfind("https://mmg.whatsapp.net/v/t62.7118-24/", 0), 0u);
+    EXPECT_EQ(binary::getChildString(*images[1], "url"),
+              std::optional<std::string>("https://mmg.whatsapp.net/o1/v/existing.jpg"));
     EXPECT_EQ(binary::getChildString(add, "width"), std::optional<std::string>("100"));
   }
   utils::ProductUpdate update;
@@ -2715,8 +2169,8 @@ TEST(E2E, SocketUtilities) {
     if (u.connection == "close") order.push_back("close");
   });
   sock->connect();
-  const auto open = sock->waitForConnectionUpdate([](const socket::ConnectionUpdate& u) { return u.connection == "open"; },
-                                                  std::chrono::seconds(10));
+  const auto open = sock->waitForConnectionUpdate(
+      [](const socket::ConnectionUpdate& u) { return u.connection == "open"; }, std::chrono::seconds(10));
   EXPECT_EQ(open.connection, std::optional<std::string>("open"));
   sock->waitForSocketOpen();
 
@@ -2755,16 +2209,17 @@ TEST(E2E, BuildsLinkPreviews) {
   FakeMediaServer web;
   // a 64x32 BMP as the page's og:image
   Bytes bmp(54 + 64 * 32 * 3, 0x80);
-  const uint8_t hdr[] = {'B', 'M', 0, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0, 64, 0, 0, 0,
-                         32, 0, 0, 0, 1, 0, 24, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+  const uint8_t hdr[] = {'B', 'M', 0, 0,  0, 0, 0, 0, 0, 0,  54, 0, 0, 0, 40, 0, 0, 0, 64,
+                         0,   0,   0, 32, 0, 0, 0, 1, 0, 24, 0,  0, 0, 0, 0,  0, 0, 0, 0};
   std::copy(std::begin(hdr), std::end(hdr), bmp.begin());
   std::fill(bmp.begin() + sizeof(hdr), bmp.begin() + 54, 0);
   {
     std::lock_guard<std::mutex> lk(web.mtx);
     web.blobs["/img/pic.bmp"] = toStr(bmp);
     web.contentTypes["/img/pic.bmp"] = "image/bmp";
-    web.blobs["/article"] = R"(<html><head><meta property="og:title" content="Big &amp; news">)"
-                            R"(<meta name="description" content="Short summary"><meta property="og:image" content="img/pic.bmp"></head></html>)";
+    web.blobs["/article"] =
+        R"(<html><head><meta property="og:title" content="Big &amp; news">)"
+        R"(<meta name="description" content="Short summary"><meta property="og:image" content="img/pic.bmp"></head></html>)";
     web.contentTypes["/article"] = "text/html; charset=utf-8";
     web.redirects["/short"] = "/article";
   }
@@ -2783,7 +2238,7 @@ TEST(E2E, BuildsLinkPreviews) {
   EXPECT_EQ(thumb.width, 192);
   EXPECT_EQ(thumb.height, 96);
   EXPECT_FALSE(utils::getUrlInfo("http://" + web.host() + "/img/pic.bmp", opts));  // not a page
-  EXPECT_FALSE(utils::getUrlInfo(link));  // private host refused by default
+  EXPECT_FALSE(utils::getUrlInfo(link));                                           // private host refused by default
 
   // high-quality thumbnail: the image is uploaded (thumbnail-link keys)
   opts.uploadImage = [&](const Bytes& data, const utils::MediaType& type, const std::string& sha) {
@@ -2825,8 +2280,8 @@ TEST(E2E, BuildsLinkPreviews) {
 TEST(E2E, MediaCacheUploadsUrlMediaOnce) {
   FakeMediaServer web;
   Bytes bmp(54 + 16 * 16 * 3, 0x30);
-  const uint8_t hdr[] = {'B', 'M', 0, 0, 0, 0, 0, 0, 0, 0, 54, 0, 0, 0, 40, 0, 0, 0, 16, 0, 0, 0,
-                         16, 0, 0, 0, 1, 0, 24, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+  const uint8_t hdr[] = {'B', 'M', 0, 0,  0, 0, 0, 0, 0, 0,  54, 0, 0, 0, 40, 0, 0, 0, 16,
+                         0,   0,   0, 16, 0, 0, 0, 1, 0, 24, 0,  0, 0, 0, 0,  0, 0, 0, 0};
   std::copy(std::begin(hdr), std::end(hdr), bmp.begin());
   std::fill(bmp.begin() + sizeof(hdr), bmp.begin() + 54, 0);
   {
@@ -2856,7 +2311,236 @@ TEST(E2E, MediaCacheUploadsUrlMediaOnce) {
   EXPECT_EQ(b.imagemessage().width(), 16u);
   utils::MediaMessageInput local;
   local.media = utils::MediaInput::fromBytes(bmp);  // not from a URL: not cached
-  utils::prepareWAMessageMedia(local, "image", opts);
-  utils::prepareWAMessageMedia(local, "image", opts);
+  (void)utils::prepareWAMessageMedia(local, "image", opts);
+  (void)utils::prepareWAMessageMedia(local, "image", opts);
   EXPECT_EQ(uploads, 3);
+}
+
+// Config::agent (WebSocket proxy), fetchAgent (HTTP proxy) and
+// options.headers: login through a SOCKS5 proxy, media up- and download
+// through an HTTP CONNECT proxy, both with credentials.
+TEST(E2E, ConnectsAndTransfersMediaThroughProxies) {
+  FakeWaServer server(Scenario::Normal);
+  FakeMediaServer media;
+  nettest::Proxy wsProxy(nettest::Proxy::Kind::Socks5, "wa", "pw");
+  nettest::Proxy httpProxy(nettest::Proxy::Kind::HttpConnect, "media", "pw2");
+  const auto folder = tempDir("wa_e2e_proxy");
+  {
+    auth::MultiFileAuthState pairingAuth(folder);
+    runPairing(server, pairingAuth);
+  }
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    server.mediaHost = media.host();
+  }
+  auth::MultiFileAuthState auth(folder);
+  auth::Config cfg = noHistoryConfig(server);
+  cfg.agent = wsProxy.url();
+  cfg.fetchAgent = httpProxy.url();
+  cfg.options.headers["X-Client"] = "baileys-cpp-test";
+  cfg.mediaUrlScheme = "http";
+  auto sock = socket::makeWASocket(cfg, auth.state());
+  Updates up;
+  sock->ev.on<socket::CredsUpdate>([&](const socket::CredsUpdate&) { auth.saveCreds(); });
+  sock->ev.on<socket::ConnectionUpdate>(std::ref(up));
+  sock->connect();
+  ASSERT_TRUE(up.waitFor([&] { return up.open; })) << "no open through the SOCKS5 proxy";
+  EXPECT_EQ(wsProxy.connections(), 1);
+  ASSERT_EQ(wsProxy.targets().size(), 1u);
+  EXPECT_EQ("ws://" + wsProxy.targets()[0] + "/ws/chat", server.url());
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    EXPECT_EQ(server.wsHeaders["Origin"], "https://web.whatsapp.com");
+    EXPECT_EQ(server.wsHeaders["X-Client"], "baileys-cpp-test");
+  }
+
+  // upload + download of an encrypted blob, both through the HTTP proxy
+  const Bytes plain = patterned(100'000, 3);
+  const utils::EncryptedMedia enc = utils::encryptMedia(plain, "document");
+  const utils::MediaUploadResult upl =
+      sock->waUploadToServer(enc.encrypted, "document", base64Encode(enc.fileEncSha256));
+  {
+    std::lock_guard<std::mutex> lk(media.mtx);
+    EXPECT_EQ(media.uploadHeaders["X-Client"], "baileys-cpp-test");
+    EXPECT_EQ(media.uploadHeaders["Origin"], "https://web.whatsapp.com");
+  }
+  WAMessage msg;
+  msg.key.remoteJid = "15550001111@s.whatsapp.net";
+  msg.key.id = "PROXYDOC";
+  auto* doc = msg.mutableMessage()->mutable_documentmessage();
+  doc->set_url(upl.mediaUrl);
+  doc->set_directpath(upl.directPath);
+  doc->set_mediakey(toStr(enc.mediaKey));
+  doc->set_fileencsha256(toStr(enc.fileEncSha256));
+  doc->set_filesha256(toStr(enc.fileSha256));
+  doc->set_filelength(enc.fileLength);
+  EXPECT_EQ(sock->downloadMediaMessage(msg), plain);
+  EXPECT_EQ(httpProxy.connections(), 2);
+  for (const auto& t : httpProxy.targets()) EXPECT_EQ(t, media.host());
+  sock.reset();
+  std::filesystem::remove_all(folder);
+}
+
+// Config::userDevicesCache / callOfferCache / msgRetryCounterCache /
+// placeholderResendCache, makeSignalRepository and logger replace the
+// socket's own.
+namespace {
+template <class V>
+struct CountingCache : utils::CacheStore<V> {
+  std::mutex m;
+  std::map<std::string, V> data;
+  int gets = 0, sets = 0, dels = 0;
+  std::optional<V> get(const std::string& k) override {
+    std::lock_guard<std::mutex> lk(m);
+    ++gets;
+    auto it = data.find(k);
+    return it == data.end() ? std::nullopt : std::optional<V>(it->second);
+  }
+  void set(const std::string& k, const V& v) override {
+    std::lock_guard<std::mutex> lk(m);
+    ++sets;
+    data[k] = v;
+  }
+  void del(const std::string& k) override {
+    std::lock_guard<std::mutex> lk(m);
+    ++dels;
+    data.erase(k);
+  }
+  void flushAll() override {
+    std::lock_guard<std::mutex> lk(m);
+    data.clear();
+  }
+};
+
+struct CountingRepository : signal::SignalRepository {
+  using SignalRepository::SignalRepository;
+  std::atomic<int> encrypts{0}, injects{0};
+  Encrypted encryptMessage(const std::string& jid, const Bytes& data) override {
+    ++encrypts;
+    return SignalRepository::encryptMessage(jid, data);
+  }
+  void injectE2ESession(const std::string& jid, const signal::PreKeyBundle& b) override {
+    ++injects;
+    SignalRepository::injectE2ESession(jid, b);
+  }
+};
+}  // namespace
+
+TEST(E2E, UsesConfiguredCachesRepositoryAndLogger) {
+  FakeWaServer server(Scenario::Normal);
+  FakeMediaServer media;
+  const auto folder = tempDir("wa_e2e_pluggable");
+  {
+    auth::MultiFileAuthState pairingAuth(folder);
+    runPairing(server, pairingAuth);
+  }
+  const std::string peerJid = "15550009999@s.whatsapp.net";
+  BundlePeer peer;
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    server.usyncDevices["15551234567@s.whatsapp.net"] = {12};
+    server.usyncDevices[peerJid] = {0};
+    server.usyncLids[peerJid] = "88880009999@lid";
+    server.keyBundles["88880009999@lid"] = peer.bundle();
+    server.mediaHost = media.host();
+  }
+  auto devices = std::make_shared<CountingCache<std::vector<JidWithDevice>>>();
+  auto calls = std::make_shared<CountingCache<WACallEvent>>();
+  auto retries = std::make_shared<CountingCache<int>>();
+  auto placeholders = std::make_shared<CountingCache<std::optional<WAMessage>>>();
+  CountingRepository* repo = nullptr;
+  std::mutex logMtx;
+  std::vector<std::string> logged;
+
+  auth::MultiFileAuthState auth(folder);
+  auth::Config cfg = noHistoryConfig(server);
+  cfg.userDevicesCache = devices;
+  cfg.callOfferCache = calls;
+  cfg.msgRetryCounterCache = retries;
+  cfg.placeholderResendCache = placeholders;
+  cfg.makeSignalRepository = [&](signal::SignalRepository::CredsProvider creds, auth::TransactionalKeyStore& keys,
+                                 signal::LIDMappingStore::PnToLidFn pnToLid) {
+    auto r = std::make_unique<CountingRepository>(std::move(creds), keys, std::move(pnToLid));
+    repo = r.get();
+    return r;
+  };
+  cfg.mediaUrlScheme = "http";
+  const Bytes thumbJpeg{0xFF, 0xD8, 0xFF, 0xD9};
+  std::atomic<int> thumbCalls{0};
+  cfg.videoThumbnailer =
+      utils::makeVideoThumbnailer([&](const utils::VideoSource& v, int width) -> std::optional<Bytes> {
+        ++thumbCalls;
+        EXPECT_EQ(width, 32);
+        EXPECT_FALSE(v.data.empty());
+        return thumbJpeg;
+      });
+  cfg.logger = [&](log::Level, const std::string& msg) {
+    std::lock_guard<std::mutex> lk(logMtx);
+    logged.push_back(msg);
+  };
+  const log::Level oldLevel = log::level();
+  log::setLevel(log::Level::Debug);
+  MessageEvents events;
+  auto sock = socket::makeWASocket(cfg, auth.state());
+  sock->ev.on<socket::CredsUpdate>([&](const socket::CredsUpdate&) { auth.saveCreds(); });
+  events.attach(*sock);
+  sock->connect();
+  ASSERT_TRUE(events.waitFor([&] { return events.open; }));
+  ASSERT_TRUE(repo);
+  EXPECT_EQ(&sock->signalRepository(), repo);
+
+  utils::AnyMessageContent text;
+  text.text = "through my repository";
+  const WAMessage sent = sock->sendMessage(peerJid, text);
+  auto stanza = server.waitForNode(
+      [&](const BinaryNode& n) { return n.tag == "message" && binary::attrOr(n, "id") == sent.key.id; });
+  ASSERT_TRUE(stanza);
+  EXPECT_EQ(peer.open(*stanza, peerJid, FakeWaServer::kJid).extendedtextmessage().text(), "through my repository");
+  // a video: the thumbnail comes from Config::videoThumbnailer
+  utils::AnyMessageContent clip;
+  utils::MediaMessageInput videoIn;
+  videoIn.media = utils::MediaInput::fromBytes(patterned(5000, 5));
+  clip.video = videoIn;
+  const WAMessage sentVideo = sock->sendMessage(peerJid, clip);
+  auto videoStanza = server.waitForNode(
+      [&](const BinaryNode& n) { return n.tag == "message" && binary::attrOr(n, "id") == sentVideo.key.id; });
+  ASSERT_TRUE(videoStanza);
+  const proto::Message gotVideo = peer.open(*videoStanza, peerJid, FakeWaServer::kJid);
+  EXPECT_EQ(gotVideo.videomessage().jpegthumbnail(), std::string(thumbJpeg.begin(), thumbJpeg.end()));
+  EXPECT_EQ(thumbCalls.load(), 1);
+  EXPECT_GE(repo->encrypts.load(), 1);
+  EXPECT_EQ(repo->injects.load(), 1);  // the peer's pre-key bundle
+  {
+    std::lock_guard<std::mutex> lk(devices->m);
+    EXPECT_GE(devices->sets, 1);
+    EXPECT_TRUE(devices->data.count("15550009999"));
+  }
+
+  server.deliver(
+      {"call",
+       {{"from", peerJid}, {"id", "CALLX"}, {"t", "1700000107"}},
+       std::vector<BinaryNode>{BinaryNode{
+           "offer", {{"call-id", "c-9"}, {"call-creator", peerJid}}, std::vector<BinaryNode>{binary::node("audio")}}}});
+  ASSERT_TRUE(events.waitFor([&] { return !events.calls.empty(); }));
+  {
+    std::lock_guard<std::mutex> lk(calls->m);
+    EXPECT_TRUE(calls->data.count("c-9"));
+  }
+  // an undecryptable message: a retry receipt is counted in our cache
+  server.deliver({"message",
+                  {{"from", "15550008888@s.whatsapp.net"}, {"id", "BADX"}, {"t", "1700000108"}, {"type", "text"}},
+                  std::vector<BinaryNode>{binary::node("enc", {{"v", "2"}, {"type", "msg"}}, Bytes{1, 2, 3})}});
+  ASSERT_TRUE(server.waitForNode(
+      [&](const BinaryNode& n) { return n.tag == "receipt" && binary::attrOr(n, "type") == "retry"; }));
+  {
+    std::lock_guard<std::mutex> lk(retries->m);
+    EXPECT_GE(retries->sets, 1);
+  }
+  sock.reset();
+  log::setLevel(oldLevel);
+  {
+    std::lock_guard<std::mutex> lk(logMtx);
+    EXPECT_FALSE(logged.empty());  // the socket's threads logged into Config::logger
+  }
+  std::filesystem::remove_all(folder);
 }

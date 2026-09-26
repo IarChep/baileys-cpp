@@ -136,8 +136,7 @@ TEST(AppState, ChatModificationsMatchBaileys) {
   mods["removeChatLabel"].second = group;
   mods["addMessageLabel"].first.addMessageLabel = std::make_pair(std::string("M9"), std::string("5"));
   for (auto& [name, m] : mods)
-    if (m.second.empty() && name != "disableLinkPreviews" && name != "pushName" && name != "quickReply")
-      m.second = jid;
+    if (m.second.empty() && name != "disableLinkPreviews" && name != "pushName" && name != "quickReply") m.second = jid;
 
   int checked = 0;
   json::forEachElement(V("mods"), [&](yyjson_val* c) {
@@ -192,8 +191,8 @@ TEST(AppState, DecodesBaileysPatchesToTheSameState) {
   // no key -> MissingAppStateKeyError (the collection waits for the key)
   yyjson_val* any = json::get(json::get(V("collections"), "regular"), "patches");
   std::vector<proto::SyncdPatch> one{parse<proto::SyncdPatch>(str(yyjson_arr_get(any, 0), "bytes"))};
-  EXPECT_THROW(utils::decodePatches("regular", one, {}, [](const std::string&) { return std::nullopt; }, {},
-                                    std::nullopt, true),
+  EXPECT_THROW((void)utils::decodePatches(
+                   "regular", one, {}, [](const std::string&) { return std::nullopt; }, {}, std::nullopt, true),
                utils::MissingAppStateKeyError);
 }
 
@@ -223,8 +222,9 @@ TEST(AppState, EncodeThenDecodeRoundTrips) {
   EXPECT_EQ(back.hash, state.hash);
   EXPECT_EQ(back.version, state.version);
   EXPECT_EQ(back.indexValueMap, state.indexValueMap);
-  EXPECT_THROW(utils::encodeSyncdPatch(utils::chatModificationToAppPatch(pin, "x@s.whatsapp.net"), "", state, getKey),
-               utils::MissingAppStateKeyError);
+  EXPECT_THROW(
+      (void)utils::encodeSyncdPatch(utils::chatModificationToAppPatch(pin, "x@s.whatsapp.net"), "", state, getKey),
+      utils::MissingAppStateKeyError);
 }
 
 TEST(AppState, SnapshotMatchesBaileys) {
@@ -274,25 +274,49 @@ TEST(AppState, SyncActionsEmitTheSameEvents) {
     std::vector<LabelsAssociation> assoc;
     std::vector<SettingsUpdate> settings;
     std::optional<std::string> newName;
-    ev.on<ChatsUpdate>([&](const ChatsUpdate& e) { names.push_back("chats.update"); chats.push_back(e.updates.at(0)); });
+    ev.on<ChatsUpdate>([&](const ChatsUpdate& e) {
+      names.push_back("chats.update");
+      chats.push_back(e.updates.at(0));
+    });
     ev.on<ChatsDelete>([&](const ChatsDelete&) { names.push_back("chats.delete"); });
-    ev.on<MessagesDelete>([&](const MessagesDelete& e) { names.push_back("messages.delete"); deleted = e.keys; });
-    ev.on<ContactsUpsert>([&](const ContactsUpsert& e) { names.push_back("contacts.upsert"); contacts = e.contacts; });
-    ev.on<LidMappingUpdate>([&](const LidMappingUpdate& e) { names.push_back("lid-mapping.update"); lids.push_back(e); });
-    ev.on<MessagesUpdate>([&](const MessagesUpdate& e) { names.push_back("messages.update"); updates = e.updates; });
-    ev.on<LabelsEdit>([&](const LabelsEdit& e) { names.push_back("labels.edit"); labels.push_back(e); });
-    ev.on<LabelsAssociation>([&](const LabelsAssociation& e) { names.push_back("labels.association"); assoc.push_back(e); });
-    ev.on<SettingsUpdate>([&](const SettingsUpdate& e) { names.push_back("settings.update"); settings.push_back(e); });
+    ev.on<MessagesDelete>([&](const MessagesDelete& e) {
+      names.push_back("messages.delete");
+      deleted = e.keys;
+    });
+    ev.on<ContactsUpsert>([&](const ContactsUpsert& e) {
+      names.push_back("contacts.upsert");
+      contacts = e.contacts;
+    });
+    ev.on<LidMappingUpdate>([&](const LidMappingUpdate& e) {
+      names.push_back("lid-mapping.update");
+      lids.push_back(e);
+    });
+    ev.on<MessagesUpdate>([&](const MessagesUpdate& e) {
+      names.push_back("messages.update");
+      updates = e.updates;
+    });
+    ev.on<LabelsEdit>([&](const LabelsEdit& e) {
+      names.push_back("labels.edit");
+      labels.push_back(e);
+    });
+    ev.on<LabelsAssociation>([&](const LabelsAssociation& e) {
+      names.push_back("labels.association");
+      assoc.push_back(e);
+    });
+    ev.on<SettingsUpdate>([&](const SettingsUpdate& e) {
+      names.push_back("settings.update");
+      settings.push_back(e);
+    });
     utils::SyncActionContext ctx;
     ctx.ev = &ev;
     ctx.meName = "Old Name";
     ctx.isInitialSync = initial;
     ctx.updateCreds = [&](const std::function<void(auth::AuthCreds&)>& f) {
-      auth::AuthCreds c;
-      c.me = auth::Me{"15550001111:7@s.whatsapp.net", {}, "Old Name", {}, {}};
-      f(c);
+      auth::AuthCreds creds;
+      creds.me = auth::Me{"15550001111:7@s.whatsapp.net", {}, "Old Name", {}, {}};
+      f(creds);
       names.push_back("creds.update");
-      newName = c.me->name;
+      newName = creds.me->name;
     };
     utils::processSyncAction(mutations[key], ctx);
 
@@ -310,14 +334,19 @@ TEST(AppState, SyncActionsEmitTheSameEvents) {
         const Chat& chat = chats[ci++];
         yyjson_val* e = yyjson_arr_get(d, 0);
         EXPECT_EQ(chat.id(), str(e, "id"));
-        if (yyjson_val* v = json::get(e, "muteEndTime"))
+        if (yyjson_val* v = json::get(e, "muteEndTime")) {
           EXPECT_EQ(chat.muteendtime(), yyjson_is_null(v) ? 0u : static_cast<uint64_t>(json::getInt(v)));
-        if (yyjson_val* v = json::get(e, "archived")) EXPECT_EQ(chat.archived(), json::getBool(v));
-        if (yyjson_val* v = json::get(e, "pinned"))
+        }
+        if (yyjson_val* v = json::get(e, "archived")) {
+          EXPECT_EQ(chat.archived(), json::getBool(v));
+        }
+        if (yyjson_val* v = json::get(e, "pinned")) {
           EXPECT_EQ(chat.pinned(), yyjson_is_null(v) ? 0u : static_cast<uint32_t>(json::getInt(v)));
+        }
         if (yyjson_val* v = json::get(e, "unreadCount")) {
-          if (yyjson_is_null(v)) EXPECT_FALSE(chat.has_unreadcount());
-          else EXPECT_EQ(static_cast<int32_t>(chat.unreadcount()), json::getInt(v));  // -1 = marked unread
+          if (yyjson_is_null(v)) {
+            EXPECT_FALSE(chat.has_unreadcount());
+          } else EXPECT_EQ(static_cast<int32_t>(chat.unreadcount()), json::getInt(v));  // -1 = marked unread
         }
       } else if (names[i] == "messages.delete") {
         yyjson_val* k = yyjson_arr_get(json::get(d, "keys"), 0);
@@ -376,9 +405,10 @@ TEST(History, ProcessHistoryMessageMatchesBaileys) {
     const Chat& chat = got.chats.at(i++);
     yyjson_val* msgs = json::get(c, "messages");
     ASSERT_EQ(chat.messages_size(), msgs ? static_cast<int>(yyjson_arr_size(msgs)) : 0);
-    if (chat.messages_size())
+    if (chat.messages_size()) {
       EXPECT_EQ(chat.messages(0).message().key().id(),
                 str(json::get(json::get(yyjson_arr_get(msgs, 0), "message"), "key"), "id"));
+    }
   });
 
   std::vector<std::string> contacts, expectedContacts;
@@ -386,8 +416,8 @@ TEST(History, ProcessHistoryMessageMatchesBaileys) {
     contacts.push_back(c.id + "|" + c.name.value_or("") + "|" + c.lid.value_or("") + "|" + c.verifiedName.value_or("") +
                        "|" + c.phoneNumber.value_or(""));
   json::forEachElement(json::get(r, "contacts"), [&](yyjson_val* c) {
-    expectedContacts.push_back(str(c, "id") + "|" + str(c, "name") + "|" + str(c, "lid") + "|" + str(c, "verifiedName") +
-                               "|" + str(c, "phoneNumber"));
+    expectedContacts.push_back(str(c, "id") + "|" + str(c, "name") + "|" + str(c, "lid") + "|" +
+                               str(c, "verifiedName") + "|" + str(c, "phoneNumber"));
   });
   EXPECT_EQ(contacts, expectedContacts);
 

@@ -15,8 +15,7 @@ class NoiseHandler {
  public:
   // certRootKey: pinned key that must sign the intermediate cert; defaults to
   // WA_CERT_DETAILS.PUBLIC_KEY (tests pass their own).
-  NoiseHandler(crypto::KeyPair ephemeral, Bytes noiseHeader,
-               std::optional<Bytes> routingInfo = std::nullopt,
+  NoiseHandler(crypto::KeyPair ephemeral, Bytes noiseHeader, std::optional<Bytes> routingInfo = std::nullopt,
                std::optional<Bytes> certRootKey = std::nullopt);
 
   Bytes processHandshake(const proto::HandshakeMessage& serverHello,

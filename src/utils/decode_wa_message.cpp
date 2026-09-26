@@ -2,6 +2,7 @@
 
 #include "binary/jid.h"
 #include "binary/node_utils.h"
+#include "common.h"
 #include "logger.h"
 #include "utils/generics.h"
 #include "wa_error.h"
@@ -19,8 +20,8 @@ std::string getDecryptionJid(const std::string& sender, signal::SignalRepository
 }
 
 namespace {
-void storeMappingFromEnvelope(const BinaryNode& stanza, const std::string& sender,
-                              signal::SignalRepository& repository, const std::string& decryptionJid) {
+void storeMappingFromEnvelope(const BinaryNode& stanza, const std::string& sender, signal::SignalRepository& repository,
+                              const std::string& decryptionJid) {
   const AddressingContext ctx = extractAddressingContext(stanza);
   if (!ctx.senderAlt.empty() && isLidUser(ctx.senderAlt) && isPnUser(sender) && decryptionJid == sender) {
     try {
@@ -126,10 +127,7 @@ DecodedMessage decodeMessageNode(const BinaryNode& stanza, const std::string& me
   if (msgType == "newsletter") key.serverId = attrOr(stanza, "server_id");
 
   m.category = attrOr(stanza, "category");
-  try {
-    m.info.set_messagetimestamp(std::stoull(attrOr(stanza, "t", "0")));
-  } catch (...) {
-  }
+  if (const auto t = parseUint(attrOr(stanza, "t", "0"))) m.info.set_messagetimestamp(*t);
   if (auto notify = attr(stanza, "notify")) m.info.set_pushname(*notify);
   m.info.set_broadcast(isJidBroadcast(from));
   if (fromMe) m.info.set_status(proto::WebMessageInfo_Status_SERVER_ACK);
@@ -163,10 +161,7 @@ void decryptMessageNode(const BinaryNode& stanza, DecodedMessage& decoded, signa
     if (tag == "unavailable" && attrOr(child, "type") == "view_once") full.key.isViewOnce = true;
     if (tag == "enc") {
       if (auto count = attr(child, "count"); count && !count->empty()) {
-        try {
-          full.retryCount = std::stoi(*count);
-        } catch (...) {
-        }
+        if (const auto n = parseInt(*count)) full.retryCount = static_cast<int>(*n);
       }
     }
     if (tag != "enc" && tag != "plaintext") continue;
@@ -214,7 +209,7 @@ void decryptMessageNode(const BinaryNode& stanza, DecodedMessage& decoded, signa
     }
   }
 
-  if (!decryptables && !full.key.isViewOnce) setStub(NO_MESSAGE_FOUND_ERROR_TEXT);
+  if (!decryptables && !full.key.isViewOnce) setStub(kNoMessageFoundErrorText);
 }
 
 BinaryNode buildAckStanza(const BinaryNode& n, int errorCode, const std::string& meId) {

@@ -35,7 +35,8 @@ add_test(NAME validate COMMAND test_validate_connection)
 # Offline end-to-end: fake WA server (server-side Noise XX + test cert root)
 # drives connect -> QR -> pair-success -> 515 -> relogin -> success.
 add_executable(test_e2e test_e2e.cpp)
-target_link_libraries(test_e2e PRIVATE baileys-cpp ixwebsocket ZLIB::ZLIB GTest::gtest_main)  # fake server
+target_link_libraries(test_e2e PRIVATE baileys-cpp ixwebsocket mbedtls mbedx509 mbedcrypto ZLIB::ZLIB
+  GTest::gtest_main)  # fake server, test proxies
 add_test(NAME e2e COMMAND test_e2e)
 set_tests_properties(e2e PROPERTIES TIMEOUT 120)
 
@@ -73,7 +74,7 @@ add_test(NAME messages COMMAND test_messages)
 
 # M3: media keys, encryption, ranged decryption, media retry vs Baileys vectors.
 add_executable(test_media test_media.cpp)
-target_link_libraries(test_media PRIVATE baileys-cpp GTest::gtest_main)
+target_link_libraries(test_media PRIVATE baileys-cpp stb GTest::gtest_main)  # stb: decodes thumbnails
 target_compile_definitions(test_media PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
 if(BAILEYS_WITH_OPUS)  # encodes a test voice note
   target_link_libraries(test_media PRIVATE opus)
@@ -87,3 +88,16 @@ add_executable(test_appstate test_appstate.cpp)
 target_link_libraries(test_appstate PRIVATE baileys-cpp GTest::gtest_main)
 target_compile_definitions(test_appstate PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
 add_test(NAME appstate COMMAND test_appstate)
+
+# Networking: HTTP/WebSocket clients, TLS verification, HTTP CONNECT / SOCKS
+# proxies, against local servers (IXWebSocket's WebSocket server + test ones).
+add_executable(test_net test_net.cpp)
+target_link_libraries(test_net PRIVATE baileys-cpp ixwebsocket mbedtls mbedx509 mbedcrypto ZLIB::ZLIB GTest::gtest_main)
+add_test(NAME net COMMAND test_net)
+set_tests_properties(net PROPERTIES TIMEOUT 120)
+
+# Warnings on every target of this directory
+get_property(_baileys_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(_t IN LISTS _baileys_targets)
+  baileys_set_warnings(${_t})
+endforeach()

@@ -32,8 +32,8 @@ enum class RetryReason : int {
 };
 
 struct RetryStatistics {
-  uint64_t totalRetries = 0, successfulRetries = 0, failedRetries = 0, mediaRetries = 0,
-           sessionRecreations = 0, phoneRequests = 0;
+  uint64_t totalRetries = 0, successfulRetries = 0, failedRetries = 0, mediaRetries = 0, sessionRecreations = 0,
+           phoneRequests = 0;
 };
 
 // Runs `task` after `delay` (on the socket's worker); returns an id for cancel.
@@ -44,9 +44,9 @@ struct Scheduler {
 
 class MessageRetryManager {
  public:
-  static constexpr size_t RECENT_MESSAGES_SIZE = 512;
-  static constexpr auto RECREATE_SESSION_TIMEOUT = std::chrono::hours(1);
-  static constexpr auto PHONE_REQUEST_DELAY = std::chrono::milliseconds(3000);
+  static constexpr size_t kRecentMessagesSize = 512;
+  static constexpr auto kRecreateSessionTimeout = std::chrono::hours(1);
+  static constexpr auto kPhoneRequestDelay = std::chrono::milliseconds(3000);
 
   struct RecentMessage {
     proto::Message message;
@@ -59,6 +59,8 @@ class MessageRetryManager {
 
   MessageRetryManager(int maxMsgRetryCount, Scheduler scheduler = {});
   ~MessageRetryManager();
+  MessageRetryManager(const MessageRetryManager&) = delete;
+  MessageRetryManager& operator=(const MessageRetryManager&) = delete;
 
   void addRecentMessage(const std::string& to, const std::string& id, const proto::Message& message);
   std::optional<RecentMessage> getRecentMessage(const std::string& to, const std::string& id);
@@ -75,7 +77,7 @@ class MessageRetryManager {
   void markRetryFailed(const std::string& messageId);
 
   void schedulePhoneRequest(const std::string& messageId, std::function<void()> callback,
-                            std::chrono::milliseconds delay = PHONE_REQUEST_DELAY);
+                            std::chrono::milliseconds delay = kPhoneRequestDelay);
   void cancelPendingPhoneRequest(const std::string& messageId);
 
   void saveBaseKey(const std::string& addr, const std::string& msgId, const Bytes& baseKey);

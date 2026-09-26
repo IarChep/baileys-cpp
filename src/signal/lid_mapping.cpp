@@ -34,8 +34,8 @@ void LIDMappingStore::storeLIDPNMappings(const std::vector<LIDMapping>& pairs) {
   };
   std::vector<Pair> validated;
   for (const LIDMapping& p : pairs) {
-    const bool ok = (binary::isLidUser(p.lid) && binary::isPnUser(p.pn)) ||
-                    (binary::isPnUser(p.lid) && binary::isLidUser(p.pn));
+    const bool ok =
+        (binary::isLidUser(p.lid) && binary::isPnUser(p.pn)) || (binary::isPnUser(p.lid) && binary::isLidUser(p.pn));
     if (!ok) continue;  // "Invalid LID-PN mapping"
     auto l = jidDecode(p.lid), n = jidDecode(p.pn);
     if (l.server.empty() || n.server.empty()) continue;
@@ -91,8 +91,8 @@ std::vector<LIDMapping> LIDMappingStore::getLIDsForPNs(const std::vector<std::st
   auto resolved = [&](const std::string& pn, const binary::FullJid& d, const std::string& lidUser) {
     if (lidUser.empty()) return;
     const int device = d.device;
-    const std::string lid = lidUser + (device ? ":" + std::to_string(device) : "") + "@" +
-                            (d.server == "hosted" ? "hosted.lid" : "lid");
+    const std::string lid =
+        lidUser + (device ? ":" + std::to_string(device) : "") + "@" + (d.server == "hosted" ? "hosted.lid" : "lid");
     add(pn, {pn, lid});
   };
 
@@ -165,7 +165,7 @@ std::vector<LIDMapping> LIDMappingStore::getPNsForLIDs(const std::vector<std::st
     if (pnUser.empty() || !seen.insert(lid).second) return;
     // Baileys always writes the device here, ":0" included.
     const std::string pn = pnUser + ":" + std::to_string(d.device) + "@" +
-                           (d.domainType == binary::HOSTED_LID ? "hosted" : "s.whatsapp.net");
+                           (d.domainType == binary::kHostedLid ? "hosted" : "s.whatsapp.net");
     out.push_back({pn, lid});
   };
   struct Pending {

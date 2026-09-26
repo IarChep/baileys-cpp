@@ -16,8 +16,7 @@ const Bytes kNoiseMode = [] {
 }();
 
 constexpr uint32_t kWaCertSerial = 0;
-const Bytes kWaCertPublicKey =
-    fromHex("142375574d0a587166aae71ebe516437c4a28b73e3695c6ce1f7f9545da8ee6b");
+const Bytes kWaCertPublicKey = fromHex("142375574d0a587166aae71ebe516437c4a28b73e3695c6ce1f7f9545da8ee6b");
 
 constexpr int kIvLen = 12;
 
@@ -37,11 +36,9 @@ std::string toStr(const Bytes& b) { return std::string(b.begin(), b.end()); }
 
 }  // namespace
 
-NoiseHandler::NoiseHandler(crypto::KeyPair ephemeral, Bytes noiseHeader,
-                           std::optional<Bytes> routingInfo,
+NoiseHandler::NoiseHandler(crypto::KeyPair ephemeral, Bytes noiseHeader, std::optional<Bytes> routingInfo,
                            std::optional<Bytes> certRootKey)
-    : ephemeral_(std::move(ephemeral)),
-      certRootKey_(certRootKey ? std::move(*certRootKey) : kWaCertPublicKey) {
+    : ephemeral_(std::move(ephemeral)), certRootKey_(std::move(certRootKey).value_or(kWaCertPublicKey)) {
   // NOISE_MODE is exactly 32 bytes -> used directly (no extra sha256).
   hash_ = kNoiseMode;
   salt_ = encKey_ = decKey_ = hash_;
@@ -71,8 +68,7 @@ void NoiseHandler::authenticate(const Bytes& data) {
 
 Bytes NoiseHandler::encrypt(const Bytes& plaintext) {
   if (transport_) {
-    Bytes out =
-        crypto::aesGcmEncrypt(plaintext, txEncKey_, generateIV(writeCounter_++), {});
+    Bytes out = crypto::aesGcmEncrypt(plaintext, txEncKey_, generateIV(writeCounter_++), {});
     return out;
   }
   Bytes result = crypto::aesGcmEncrypt(plaintext, encKey_, generateIV(counter_++), hash_);
@@ -84,8 +80,7 @@ Bytes NoiseHandler::decrypt(const Bytes& ciphertext) {
   if (transport_) {
     return crypto::aesGcmDecrypt(ciphertext, txDecKey_, generateIV(readCounter_++), {});
   }
-  Bytes result =
-      crypto::aesGcmDecrypt(ciphertext, decKey_, generateIV(counter_++), hash_);
+  Bytes result = crypto::aesGcmDecrypt(ciphertext, decKey_, generateIV(counter_++), hash_);
   authenticate(ciphertext);
   return result;
 }
@@ -106,8 +101,7 @@ void NoiseHandler::finishInit() {
   transport_ = true;
 }
 
-Bytes NoiseHandler::processHandshake(const proto::HandshakeMessage& serverHello,
-                                     const crypto::KeyPair& noiseKey) {
+Bytes NoiseHandler::processHandshake(const proto::HandshakeMessage& serverHello, const crypto::KeyPair& noiseKey) {
   const auto& sh = serverHello.serverhello();
   const Bytes serverEph = toBytes(sh.ephemeral());
 
@@ -120,31 +114,24 @@ Bytes NoiseHandler::processHandshake(const proto::HandshakeMessage& serverHello,
   Bytes certDecoded = decrypt(toBytes(sh.payload()));
 
   proto::CertChain cert;
-  if (!cert.ParseFromString(toStr(certDecoded)))
-    throw std::runtime_error("invalid noise certificate chain");
+  if (!cert.ParseFromString(toStr(certDecoded))) throw std::runtime_error("invalid noise certificate chain");
 
   const auto& leaf = cert.leaf();
   const auto& intermediate = cert.intermediate();
-  if (!leaf.has_details() || !leaf.has_signature())
-    throw std::runtime_error("invalid noise leaf certificate");
+  if (!leaf.has_details() || !leaf.has_signature()) throw std::runtime_error("invalid noise leaf certificate");
   if (!intermediate.has_details() || !intermediate.has_signature())
     throw std::runtime_error("invalid noise intermediate certificate");
 
   proto::CertChain_NoiseCertificate_Details details;
-  if (!details.ParseFromString(intermediate.details()))
-    throw std::runtime_error("invalid noise intermediate details");
+  if (!details.ParseFromString(intermediate.details())) throw std::runtime_error("invalid noise intermediate details");
 
-  bool verify = crypto::verify(toBytes(details.key()), toBytes(leaf.details()),
-                               toBytes(leaf.signature()));
+  bool verify = crypto::verify(toBytes(details.key()), toBytes(leaf.details()), toBytes(leaf.signature()));
   bool verifyIntermediate =
-      crypto::verify(certRootKey_, toBytes(intermediate.details()),
-                     toBytes(intermediate.signature()));
+      crypto::verify(certRootKey_, toBytes(intermediate.details()), toBytes(intermediate.signature()));
 
   if (!verify) throw std::runtime_error("noise certificate signature invalid");
-  if (!verifyIntermediate)
-    throw std::runtime_error("noise intermediate certificate signature invalid");
-  if (details.issuerserial() != kWaCertSerial)
-    throw std::runtime_error("certification match failed");
+  if (!verifyIntermediate) throw std::runtime_error("noise intermediate certificate signature invalid");
+  if (details.issuerserial() != kWaCertSerial) throw std::runtime_error("certification match failed");
 
   Bytes keyEnc = encrypt(noiseKey.pub);
   mixIntoKey(crypto::sharedKey(noiseKey.priv, serverEph));
@@ -181,8 +168,7 @@ void NoiseHandler::processData(const std::function<void(Bytes)>& onFrame) {
   }
 }
 
-void NoiseHandler::decodeFrame(const Bytes& newData,
-                               const std::function<void(Bytes)>& onFrame) {
+void NoiseHandler::decodeFrame(const Bytes& newData, const std::function<void(Bytes)>& onFrame) {
   inBytes_.insert(inBytes_.end(), newData.begin(), newData.end());
   processData(onFrame);
 }

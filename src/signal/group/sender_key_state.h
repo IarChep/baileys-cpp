@@ -2,6 +2,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "json.h"
@@ -26,11 +27,12 @@ class SenderMessageKey {
 
 class SenderChainKey {
  public:
-  SenderChainKey(uint32_t iteration, Bytes chainKey)
-      : iteration_(iteration), chainKey_(std::move(chainKey)) {}
+  SenderChainKey(uint32_t iteration, Bytes chainKey) : iteration_(iteration), chainKey_(std::move(chainKey)) {}
   uint32_t getIteration() const { return iteration_; }
   SenderMessageKey getSenderMessageKey() const;  // HMAC(chainKey, 0x01)
   SenderChainKey getNext() const;                // HMAC(chainKey, 0x02)
+  // Both of the above, with the HMAC key set up once.
+  std::pair<SenderMessageKey, SenderChainKey> advance() const;
   const Bytes& getSeed() const { return chainKey_; }
 
  private:
@@ -43,16 +45,15 @@ struct SenderKeyStateStructure {
   uint32_t chainIteration = 0;
   Bytes chainSeed;
   Bytes signingPublic;
-  Bytes signingPrivate;  // empty for states learned from someone else's SKDM
+  Bytes signingPrivate;                                       // empty for states learned from someone else's SKDM
   std::vector<std::pair<uint32_t, Bytes>> senderMessageKeys;  // (iteration, seed), oldest first
 };
 
 class SenderKeyState {
  public:
-  static constexpr size_t MAX_MESSAGE_KEYS = 2000;
+  static constexpr size_t kMaxMessageKeys = 2000;
 
-  SenderKeyState(uint32_t id, uint32_t iteration, Bytes chainKey, Bytes signingPublic,
-                 Bytes signingPrivate);
+  SenderKeyState(uint32_t id, uint32_t iteration, Bytes chainKey, Bytes signingPublic, Bytes signingPrivate);
   explicit SenderKeyState(SenderKeyStateStructure s) : s_(std::move(s)) {}
 
   uint32_t getKeyId() const { return s_.senderKeyId; }
@@ -71,21 +72,19 @@ class SenderKeyState {
 
 class SenderKeyRecord {
  public:
-  static constexpr size_t MAX_STATES = 5;
+  static constexpr size_t kMaxStates = 5;
 
   bool isEmpty() const { return states_.empty(); }
   // Latest state when keyId is omitted; nullptr when none matches.
   SenderKeyState* getSenderKeyState(std::optional<uint32_t> keyId = std::nullopt);
-  void addSenderKeyState(uint32_t id, uint32_t iteration, const Bytes& chainKey,
-                         const Bytes& signatureKey);
-  void setSenderKeyState(uint32_t id, uint32_t iteration, const Bytes& chainKey,
-                         const KeyPair& signingKey);
+  void addSenderKeyState(uint32_t id, uint32_t iteration, const Bytes& chainKey, const Bytes& signatureKey);
+  void setSenderKeyState(uint32_t id, uint32_t iteration, const Bytes& chainKey, const KeyPair& signingKey);
 
   // JSON array of state structures, buffers in Baileys BufferJSON form
   // ({"type":"Buffer","data":"<base64>"}). deserialize() also accepts what
   // Baileys itself writes (JSON.stringify: {"type":"Buffer","data":[...]}).
   std::string serialize() const;
-  static SenderKeyRecord deserialize(std::string_view json);
+  static SenderKeyRecord deserialize(std::string_view text);
 
  private:
   std::vector<SenderKeyState> states_;

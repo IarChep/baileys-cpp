@@ -1,7 +1,8 @@
 #include <gtest/gtest.h>
 
-#include "crypto/curve.h"
 #include "common.h"
+#include "crypto/cipher.h"
+#include "crypto/curve.h"
 using namespace wa;
 using namespace wa::crypto;
 
@@ -31,4 +32,22 @@ TEST(Curve, SignalPubKeyPrefix) {
   Bytes prefixed = signalPubKey(pub);
   EXPECT_EQ(prefixed.size(), 33u);
   EXPECT_EQ(prefixed[0], 0x05);
+}
+
+// keyPairFromPrivate takes the Edwards fixed-base route; it must give the
+// X25519 ladder's public key for every scalar, clamped or not.
+TEST(Curve, PublicKeyMatchesX25519Ladder) {
+  const Bytes basePoint = [] {
+    Bytes b(32, 0);
+    b[0] = 9;
+    return b;
+  }();
+  for (int i = 0; i < 200; ++i) {
+    Bytes priv = randomBytes(32);
+    if (i % 2) priv[31] |= 0x80;  // unclamped, as Node may store it
+    if (i == 0) priv.assign(32, 0);
+    if (i == 1) priv.assign(32, 0xff);
+    const KeyPair kp = keyPairFromPrivate(priv);
+    EXPECT_EQ(kp.pub, sharedKey(priv, basePoint)) << toHex(priv);
+  }
 }

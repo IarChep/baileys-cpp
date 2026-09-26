@@ -17,19 +17,20 @@
 #include "binary/node.h"
 #include "config.h"
 #include "crypto/curve.h"
-#include "wa_error.h"
 #include "events.h"
-#include "utils/event_buffer.h"
 #include "noise/noise_handler.h"
 #include "signal/repository.h"
 #include "socket/usync.h"
 #include "socket/ws_client.h"
+#include "utils/event_buffer.h"
+#include "utils/http.h"
+#include "wa_error.h"
 
 namespace wa::socket {
 
 // ---- events (Types/Events.ts) ----
 
-struct ConnectionUpdate {  // 'connection.update'
+struct ConnectionUpdate {                 // 'connection.update'
   std::optional<std::string> connection;  // "connecting"|"open"|"close"
   std::optional<std::string> qr;
   std::optional<int> lastDisconnectReason;
@@ -64,9 +65,9 @@ enum DisconnectReason {
 };
 
 // Defaults/index.ts
-constexpr uint32_t MIN_PREKEY_COUNT = 5;
-constexpr uint32_t INITIAL_PREKEY_COUNT = 812;
-constexpr int UPLOAD_TIMEOUT_MS = 30'000;
+constexpr uint32_t kMinPreKeyCount = 5;
+constexpr uint32_t kInitialPreKeyCount = 812;
+constexpr int kUploadTimeoutMs = 30'000;
 
 // What the MAIN thread should do once a WASocket finishes.
 enum class NextAction { None, Reconnect, Exit };
@@ -106,14 +107,12 @@ class WASocket {
   // Sends `node` (an id is generated if missing) and waits for the stanza with
   // the same id. Throws WaError on timeout (408), connection loss (428) or an
   // <error/> child in the reply.
-  binary::BinaryNode query(binary::BinaryNode node,
-                           std::optional<std::chrono::milliseconds> timeout = std::nullopt);
-  void end(int statusCode, const std::string& error,
-           std::optional<NextAction> action = std::nullopt);
+  binary::BinaryNode query(binary::BinaryNode node, std::optional<std::chrono::milliseconds> timeout = std::nullopt);
+  void end(int statusCode, const std::string& error, std::optional<NextAction> action = std::nullopt);
   void logout(const std::string& msg = "");
 
   int getAvailablePreKeysOnServer();
-  void uploadPreKeys(uint32_t count = MIN_PREKEY_COUNT);
+  void uploadPreKeys(uint32_t count = kMinPreKeyCount);
   void uploadPreKeysToServerIfRequired();
   void digestKeyBundle();
   void rotateSignedPreKey();
@@ -122,6 +121,9 @@ class WASocket {
   // Snapshot of the credentials / our account.
   auth::AuthCreds creds() const;
   std::optional<auth::Me> user() const;
+  // The current creds without copying them (replaced, never mutated, by
+  // updateCreds): for the per-message paths.
+  std::shared_ptr<const auth::AuthCreds> credsView() const;
   auth::TransactionalKeyStore& keys() { return *keys_; }
   signal::SignalRepository& signalRepository() { return *signalRepository_; }
 
@@ -190,6 +192,8 @@ class WASocket {
 
   bool isOpen() const;  // the WebSocket is open
   const auth::Config& config() const { return cfg_; }
+  // HTTP settings from the config: CA bundle, fetchAgent proxy, options.headers.
+  utils::HttpOptions httpOptions() const;
 
   // Runs `task` on the worker after `delay` (setTimeout). Returns an id for
   // cancelScheduled(); tasks still pending when the socket ends are dropped.
@@ -208,11 +212,11 @@ class WASocket {
 
  private:
   // --- transport (noiseMtx_ guards noise_ and the order of sent frames) ---
-  void sendFrame(const Bytes& data);          // encrypt + frame + ws send
-  void sendFrameLocked(const Bytes& data);    // caller holds noiseMtx_
-  void onWsBytes(const Bytes& data);          // IX thread
-  void onFrameLocked(Bytes frame);            // IX thread, holds noiseMtx_
-  void validateConnectionLocked();            // clientHello
+  void sendFrame(const Bytes& data);        // encrypt + frame + ws send
+  void sendFrameLocked(const Bytes& data);  // caller holds noiseMtx_
+  void onWsBytes(const Bytes& data);        // IX thread
+  void onFrameLocked(Bytes frame);          // IX thread, holds noiseMtx_
+  void validateConnectionLocked();          // clientHello
 
   // --- worker ---
   void workerLoop();
@@ -237,8 +241,10 @@ class WASocket {
 
   auth::Config cfg_;
   auth::AuthState& auth_;
+  std::shared_ptr<const auth::AuthCreds> credsView_;  // snapshot of auth_.creds (under stateMtx_)
   std::shared_ptr<auth::TransactionalKeyStore> keys_;
   std::unique_ptr<signal::SignalRepository> signalRepository_;
+  log::Sink logSink_;  // Config::logger, serialized; installed on the socket's threads
   std::unique_ptr<EventBuffer> evBuffer_;
   std::atomic<bool> didStartBuffer_{false};
   crypto::KeyPair ephemeral_;
@@ -258,7 +264,7 @@ class WASocket {
   std::chrono::steady_clock::time_point lastRecv_;
   int64_t serverTimeOffsetMs_ = 0;
   std::vector<SocketEndHandler> endHandlers_;  // guarded by stateMtx_
-  std::condition_variable stateCv_;  // finished_, handshake, registration, stop
+  std::condition_variable stateCv_;            // finished_, handshake, registration, stop
 
   // pending query() calls by stanza id
   std::mutex pendingMtx_;

@@ -1,6 +1,7 @@
 #include "utils/business.h"
 
 #include "binary/node_utils.h"
+#include "common.h"
 
 namespace wa::utils {
 
@@ -12,11 +13,7 @@ using binary::getChildString;
 namespace {
 Bytes bytes(const std::string& s) { return Bytes(s.begin(), s.end()); }
 int64_t number(const std::optional<std::string>& s) {  // +str (NaN -> 0)
-  try {
-    if (s) return std::stoll(*s);
-  } catch (...) {
-  }
-  return 0;
+  return s ? parseInt(*s).value_or(0) : 0;
 }
 std::optional<std::string> childString(const BinaryNode* n, std::string_view tag) {
   return n ? getChildString(*n, tag) : std::nullopt;
@@ -27,21 +24,21 @@ CatalogStatus parseStatusInfo(const BinaryNode& n) {
 }
 }  // namespace
 
-Product parseProductNode(const BinaryNode& n) {
+Product parseProductNode(const BinaryNode& node) {
   Product p;
-  p.isHidden = binary::attrOr(n, "is_hidden") == "true";
-  p.id = getChildString(n, "id").value_or("");
-  const BinaryNode* media = getChild(n, "media");
+  p.isHidden = binary::attrOr(node, "is_hidden") == "true";
+  p.id = getChildString(node, "id").value_or("");
+  const BinaryNode* media = getChild(node, "media");
   const BinaryNode* img = media ? getChild(*media, "image") : nullptr;
   if (auto r = childString(img, "request_image_url")) p.imageUrls["requested"] = *r;
   if (auto o = childString(img, "original_image_url")) p.imageUrls["original"] = *o;
-  if (auto s = childString(getChild(n, "status_info"), "status")) p.reviewStatus["whatsapp"] = *s;
-  p.name = getChildString(n, "name").value_or("");
-  p.retailerId = getChildString(n, "retailer_id");
-  p.url = getChildString(n, "url");
-  p.description = getChildString(n, "description").value_or("");
-  p.price = number(getChildString(n, "price"));
-  p.currency = getChildString(n, "currency").value_or("");
+  if (auto s = childString(getChild(node, "status_info"), "status")) p.reviewStatus["whatsapp"] = *s;
+  p.name = getChildString(node, "name").value_or("");
+  p.retailerId = getChildString(node, "retailer_id");
+  p.url = getChildString(node, "url");
+  p.description = getChildString(node, "description").value_or("");
+  p.price = number(getChildString(node, "price"));
+  p.currency = getChildString(node, "currency").value_or("");
   return p;
 }
 
@@ -90,7 +87,8 @@ OrderDetails parseOrderDetailsNode(const BinaryNode& node) {
 }
 
 BinaryNode toProductNode(const std::optional<std::string>& productId, const ProductUpdate& product,
-                         const std::vector<std::string>& imageUrls, const std::optional<std::string>* originCountryCode) {
+                         const std::vector<std::string>& imageUrls,
+                         const std::optional<std::string>* originCountryCode) {
   std::map<std::string, std::string> attrs;
   std::vector<BinaryNode> content;
   if (productId) content.push_back(binary::node("id", {}, bytes(*productId)));
@@ -109,9 +107,9 @@ BinaryNode toProductNode(const std::optional<std::string>& productId, const Prod
     if (!*originCountryCode) {
       attrs["compliance_category"] = "COUNTRY_ORIGIN_EXEMPT";
     } else {
-      content.push_back(binary::node(
-          "compliance_info", {},
-          std::vector<BinaryNode>{binary::node("country_code_origin", {}, bytes(**originCountryCode))}));
+      content.push_back(
+          binary::node("compliance_info", {},
+                       std::vector<BinaryNode>{binary::node("country_code_origin", {}, bytes(**originCountryCode))}));
     }
   }
   if (product.isHidden) attrs["is_hidden"] = *product.isHidden ? "true" : "false";

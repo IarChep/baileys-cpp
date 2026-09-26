@@ -23,6 +23,10 @@ std::string extractPnFromMessages(const proto::Conversation& chat) {
 }  // namespace
 
 HistoryData processHistoryMessage(const proto::HistorySync& item) {
+  return processHistoryMessage(proto::HistorySync(item));
+}
+
+HistoryData processHistoryMessage(proto::HistorySync&& item) {
   HistoryData out;
   for (const auto& m : item.phonenumbertolidmappings())
     if (!m.lidjid().empty() && !m.pnjid().empty()) out.lidPnMappings.emplace_back(m.lidjid(), m.pnjid());
@@ -32,20 +36,20 @@ HistoryData processHistoryMessage(const proto::HistorySync& item) {
     case proto::HistorySync_HistorySyncType_RECENT:
     case proto::HistorySync_HistorySyncType_FULL:
     case proto::HistorySync_HistorySyncType_ON_DEMAND:
-      for (const proto::Conversation& conv : item.conversations()) {
+      for (proto::Conversation& conv : *item.mutable_conversations()) {
         Contact contact;
         contact.id = conv.id();
         const std::string name = !conv.displayname().empty() ? conv.displayname()
-                                 : !conv.name().empty()       ? conv.name()
-                                                              : conv.username();
+                                 : !conv.name().empty()      ? conv.name()
+                                                             : conv.username();
         if (!name.empty()) contact.name = name;
         if (!conv.username().empty()) contact.username = conv.username();
         const std::string lid = !conv.lidjid().empty() ? conv.lidjid() : conv.accountlid();
         if (!lid.empty()) contact.lid = lid;
         if (!conv.pnjid().empty()) contact.phoneNumber = conv.pnjid();
-        out.contacts.push_back(contact);
+        out.contacts.push_back(std::move(contact));
 
-        const std::string& chatId = conv.id();
+        const std::string chatId = conv.id();
         const bool isLid = isLidUser(chatId) || isHostedLidUser(chatId);
         const bool isPn = isPnUser(chatId) || isHostedPnUser(chatId);
         if (isLid && !conv.pnjid().empty()) out.lidPnMappings.emplace_back(chatId, conv.pnjid());
@@ -55,13 +59,14 @@ HistoryData processHistoryMessage(const proto::HistorySync& item) {
           if (!pn.empty()) out.lidPnMappings.emplace_back(chatId, pn);
         }
 
-        Chat chat = conv;
-        chat.clear_messages();
+        // the chat keeps its first message only; the others move to out.messages
+        google::protobuf::RepeatedPtrField<proto::HistorySyncMsg> messages;
+        messages.Swap(conv.mutable_messages());
+        Chat chat = std::move(conv);
         bool haveRecv = false;
-        for (const auto& msgItem : conv.messages()) {
-          const WAMessage message = WAMessage::fromProto(msgItem.message());
-          out.messages.push_back(message);
+        for (proto::HistorySyncMsg& msgItem : messages) {
           if (chat.messages_size() == 0) *chat.add_messages()->mutable_message() = msgItem.message();
+          WAMessage message = WAMessage::fromProto(std::move(*msgItem.mutable_message()));
           if (!message.key.fromMe && !haveRecv) {
             out.lastMessageRecvTimestamps[chatId] = static_cast<int64_t>(message.info.messagetimestamp());
             haveRecv = true;
@@ -75,6 +80,7 @@ HistoryData processHistoryMessage(const proto::HistorySync& item) {
             biz.verifiedName = message.info.messagestubparameters(0);
             out.contacts.push_back(biz);
           }
+          out.messages.push_back(std::move(message));
         }
         out.chats.push_back(std::move(chat));
       }
@@ -87,8 +93,7 @@ HistoryData processHistoryMessage(const proto::HistorySync& item) {
         out.contacts.push_back(c);
       }
       break;
-    default:
-      break;
+    default: break;
   }
   out.pastParticipants.assign(item.pastparticipants().begin(), item.pastparticipants().end());
   if (item.has_synctype()) out.syncType = item.synctype();
@@ -128,7 +133,8 @@ proto::HistorySync decodeHistory(const Bytes& compressed) {
 }
 }  // namespace
 
-proto::HistorySync downloadHistory(const proto::Message_HistorySyncNotification& msg, const MediaDownloadOptions& opts) {
+proto::HistorySync downloadHistory(const proto::Message_HistorySyncNotification& msg,
+                                   const MediaDownloadOptions& opts) {
   DownloadableMessage d;
   d.mediaKey = Bytes(msg.mediakey().begin(), msg.mediakey().end());
   d.directPath = msg.directpath();

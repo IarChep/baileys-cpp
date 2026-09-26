@@ -12,16 +12,16 @@ struct PreKeyUpdate {
   uint32_t firstUnuploadedPreKeyId;
 };
 
-binary::BinaryNode xmppSignedPreKey(const SignedPreKey& key);
-binary::BinaryNode xmppPreKey(const crypto::KeyPair& pair, uint32_t id);
+[[nodiscard]] binary::BinaryNode xmppSignedPreKey(const SignedPreKey& key);
+[[nodiscard]] binary::BinaryNode xmppPreKey(const crypto::KeyPair& pair, uint32_t id);
 
 // generateOrGetPreKeys + getNextPreKeys: generates what is missing to have
 // `count` unuploaded pre-keys, stores them, and returns them with the creds
 // counters to apply.
-std::map<uint32_t, crypto::KeyPair> getNextPreKeys(AuthState& state, uint32_t count,
-                                                   PreKeyUpdate& update);
+[[nodiscard]] std::map<uint32_t, crypto::KeyPair> getNextPreKeys(AuthState& state, uint32_t count,
+                                                                 PreKeyUpdate& update);
 
 // getNextPreKeysNode: the <iq xmlns="encrypt" type="set"> upload stanza.
-binary::BinaryNode getNextPreKeysNode(AuthState& state, uint32_t count, PreKeyUpdate& update);
+[[nodiscard]] binary::BinaryNode getNextPreKeysNode(AuthState& state, uint32_t count, PreKeyUpdate& update);
 
 }  // namespace wa::auth

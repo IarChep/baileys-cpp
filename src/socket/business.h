@@ -14,6 +14,8 @@ class BusinessSocket : public MessagesRecvSocket {
  public:
   BusinessSocket(auth::Config cfg, auth::AuthState& auth);
   ~BusinessSocket() override;
+  BusinessSocket(const BusinessSocket&) = delete;
+  BusinessSocket& operator=(const BusinessSocket&) = delete;
 
   // jid defaults to our own; limit defaults to 10
   utils::CatalogResult getCatalog(const std::string& jid = "", std::optional<int> limit = std::nullopt,
@@ -30,7 +32,9 @@ class BusinessSocket : public MessagesRecvSocket {
   // The raw <iq> result.
   binary::BinaryNode updateBusinessProfile(const utils::UpdateBusinessProfile& args);
   // Baileys' spelling
-  binary::BinaryNode updateBussinesProfile(const utils::UpdateBusinessProfile& args) { return updateBusinessProfile(args); }
+  binary::BinaryNode updateBussinesProfile(const utils::UpdateBusinessProfile& args) {
+    return updateBusinessProfile(args);
+  }
   // Uploads the photo and sets it; returns its id (fbid).
   std::string updateCoverPhoto(const utils::MediaInput& photo);
   binary::BinaryNode removeCoverPhoto(const std::string& id);

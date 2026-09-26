@@ -100,8 +100,8 @@ TEST(SignalCurve, RejectsTamperingAndBadKeys) {
     EXPECT_FALSE(verifySignature(kp.pubKey, msg, bad)) << "byte " << i;
   }
   EXPECT_FALSE(verifySignature(kp.pubKey, b("whatsapq"), sig));
-  EXPECT_THROW(calculateAgreement(Bytes(32, 0), kp.privKey), std::exception);  // low order
-  EXPECT_THROW(calculateAgreement(Bytes(31, 9), kp.privKey), std::exception);  // bad length
+  EXPECT_THROW((void)calculateAgreement(Bytes(32, 0), kp.privKey), std::exception);  // low order
+  EXPECT_THROW((void)calculateAgreement(Bytes(31, 9), kp.privKey), std::exception);  // bad length
 }
 
 TEST(SignalCrypto, DeriveSecretsIsHkdf) {
@@ -110,7 +110,7 @@ TEST(SignalCrypto, DeriveSecretsIsHkdf) {
   std::vector<Bytes> d = deriveSecrets(ikm, salt, info, 3);
   Bytes all = crypto::hkdf(ikm, 96, salt, info);
   for (int i = 0; i < 3; ++i) EXPECT_EQ(d[i], Bytes(all.begin() + 32 * i, all.begin() + 32 * (i + 1)));
-  EXPECT_THROW(deriveSecrets(ikm, Bytes(16, 0), info), SignalError);
+  EXPECT_THROW((void)deriveSecrets(ikm, Bytes(16, 0), info), SignalError);
 }
 
 // ------------------------------------------------- sessions vs libsignal-node

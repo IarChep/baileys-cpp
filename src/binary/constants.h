@@ -6,30 +6,30 @@
 namespace wa::binary {
 
 // Ported verbatim from Baileys/src/WABinary/constants.ts (TAGS).
-namespace TAGS {
+namespace Tags {
 enum : uint8_t {
-  LIST_EMPTY = 0,
-  DICTIONARY_0 = 236,
-  DICTIONARY_1 = 237,
-  DICTIONARY_2 = 238,
-  DICTIONARY_3 = 239,
-  INTEROP_JID = 245,
-  FB_JID = 246,
-  AD_JID = 247,
-  LIST_8 = 248,
-  LIST_16 = 249,
-  JID_PAIR = 250,
-  HEX_8 = 251,
-  BINARY_8 = 252,
-  BINARY_20 = 253,
-  BINARY_32 = 254,
-  NIBBLE_8 = 255,
-  PACKED_MAX = 127,
+  ListEmpty = 0,
+  Dictionary0 = 236,
+  Dictionary1 = 237,
+  Dictionary2 = 238,
+  Dictionary3 = 239,
+  InteropJid = 245,
+  FbJid = 246,
+  AdJid = 247,
+  List8 = 248,
+  List16 = 249,
+  JidPair = 250,
+  Hex8 = 251,
+  Binary8 = 252,
+  Binary20 = 253,
+  Binary32 = 254,
+  Nibble8 = 255,
+  PackedMax = 127,
 };
-}  // namespace TAGS
+}  // namespace Tags
 
 // Wire-order token dictionaries; decoder indexes into these by byte value.
-extern const std::vector<std::string> SINGLE_BYTE_TOKENS;                 // 236 entries
-extern const std::vector<std::vector<std::string>> DOUBLE_BYTE_TOKENS;    // 4 dicts of 256
+extern const std::vector<std::string> kSingleByteTokens;               // 236 entries
+extern const std::vector<std::vector<std::string>> kDoubleByteTokens;  // 4 dicts of 256
 
 }  // namespace wa::binary

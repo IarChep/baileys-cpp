@@ -24,16 +24,16 @@ namespace wa::auth {
 
 // SignalDataTypeMap keys.
 namespace KeyType {
-inline constexpr const char* PreKey = "pre-key";                // {private, public}
-inline constexpr const char* Session = "session";               // SessionRecord JSON
-inline constexpr const char* SenderKey = "sender-key";          // Buffer(JSON of SenderKeyRecord)
+inline constexpr const char* PreKey = "pre-key";                     // {private, public}
+inline constexpr const char* Session = "session";                    // SessionRecord JSON
+inline constexpr const char* SenderKey = "sender-key";               // Buffer(JSON of SenderKeyRecord)
 inline constexpr const char* SenderKeyMemory = "sender-key-memory";  // {jid: bool}
 inline constexpr const char* AppStateSyncKey = "app-state-sync-key";
 inline constexpr const char* AppStateSyncVersion = "app-state-sync-version";
-inline constexpr const char* LidMapping = "lid-mapping";        // "string"
-inline constexpr const char* DeviceList = "device-list";        // ["0","12"]
+inline constexpr const char* LidMapping = "lid-mapping";  // "string"
+inline constexpr const char* DeviceList = "device-list";  // ["0","12"]
 inline constexpr const char* TcToken = "tctoken";
-inline constexpr const char* IdentityKey = "identity-key";      // Buffer
+inline constexpr const char* IdentityKey = "identity-key";  // Buffer
 }  // namespace KeyType
 
 using KeyValues = std::map<std::string, std::string>;  // id -> JSON text (missing ids absent)
@@ -63,17 +63,26 @@ class MemoryKeyStore : public SignalKeyStore {
   std::map<std::string, std::map<std::string, std::string>> data_;
 };
 
+struct FileKeyStoreOptions {
+  // fsync each file before it replaces the old one, so a key written (and
+  // the message it belongs to acked) survives a power cut. Off, the OS writes
+  // it back within seconds, as with Baileys; the rename stays atomic. A sync
+  // is ~0.5 ms on an SSD and several ms on SD cards/eMMC, once per message.
+  bool fsync = true;
+};
+
 // useMultiFileAuthState's key half: one file per key, "<type>-<id>.json" with
 // '/' -> "__" and ':' -> "-". Files are written atomically with mode 0600.
 class FileKeyStore : public SignalKeyStore {
  public:
-  explicit FileKeyStore(std::filesystem::path folder);
+  explicit FileKeyStore(std::filesystem::path folder, FileKeyStoreOptions opts = {});
   KeyValues get(const std::string& type, const std::vector<std::string>& ids) override;
   void set(const KeyDataSet& data) override;
-  static std::string fixFileName(std::string file);
+  static std::string fixFileName(const std::string& file);
 
  private:
   std::filesystem::path folder_;
+  FileKeyStoreOptions opts_;
   std::mutex mtx_;
 };
 
@@ -91,7 +100,7 @@ class CacheableKeyStore : public SignalKeyStore {
  private:
   std::shared_ptr<SignalKeyStore> inner_;
   utils::TtlCache<std::string, std::optional<std::string>> cache_;  // "type.id" -> value (nullopt = deleted)
-  std::mutex mtx_;  // cacheMutex
+  std::mutex mtx_;                                                  // cacheMutex
 };
 
 // addTransactionCapability: inside transaction(work, key) reads are cached and
@@ -103,6 +112,8 @@ class TransactionalKeyStore : public SignalKeyStore {
   explicit TransactionalKeyStore(std::shared_ptr<SignalKeyStore> inner, int maxCommitRetries = 10,
                                  int delayBetweenTriesMs = 3000);
   ~TransactionalKeyStore() override;
+  TransactionalKeyStore(const TransactionalKeyStore&) = delete;
+  TransactionalKeyStore& operator=(const TransactionalKeyStore&) = delete;
 
   KeyValues get(const std::string& type, const std::vector<std::string>& ids) override;
   void set(const KeyDataSet& data) override;
@@ -135,6 +146,8 @@ class TransactionalKeyStore : public SignalKeyStore {
    public:
     explicit Scope(TransactionalKeyStore& s);
     ~Scope();
+    Scope(const Scope&) = delete;
+    Scope& operator=(const Scope&) = delete;
     Context& ctx() { return ctx_; }
 
    private:
@@ -157,16 +170,16 @@ class TransactionalKeyStore : public SignalKeyStore {
 
 // ---- value codecs (Baileys JSON shapes) ----
 std::string encodeKeyPair(const crypto::KeyPair& kp);  // {"private":Buffer,"public":Buffer}
-crypto::KeyPair decodeKeyPair(std::string_view json);
+crypto::KeyPair decodeKeyPair(std::string_view text);
 std::string encodeBuffer(const Bytes& b);  // {"type":"Buffer","data":"<b64>"}
-Bytes decodeBuffer(std::string_view json);
+Bytes decodeBuffer(std::string_view text);
 std::string encodeString(std::string_view s);  // JSON string literal
-std::string decodeString(std::string_view json);
+std::string decodeString(std::string_view text);
 std::string encodeStringArray(const std::vector<std::string>& v);
-std::vector<std::string> decodeStringArray(std::string_view json);
+std::vector<std::string> decodeStringArray(std::string_view text);
 
 // Atomic write-and-rename with the given mode (default owner-only).
-void writeFileAtomic(const std::filesystem::path& path, std::string_view data, unsigned mode = 0600);
+void writeFileAtomic(const std::filesystem::path& path, std::string_view data, unsigned mode = 0600, bool sync = true);
 std::optional<std::string> readFile(const std::filesystem::path& path);
 
 }  // namespace wa::auth

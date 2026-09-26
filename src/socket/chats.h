@@ -22,6 +22,8 @@ class ChatsSocket : public WASocket {
  public:
   ChatsSocket(auth::Config cfg, auth::AuthState& auth);
   ~ChatsSocket() override;
+  ChatsSocket(const ChatsSocket&) = delete;
+  ChatsSocket& operator=(const ChatsSocket&) = delete;
 
   // Emits messages.upsert, updates contacts / our push name, then runs
   // processMessage (protocol messages, history sync, reactions, stubs, ...).
@@ -36,13 +38,13 @@ class ChatsSocket : public WASocket {
   // ---- privacy ----
   // category -> value, e.g. readreceipts -> all
   std::map<std::string, std::string> fetchPrivacySettings(bool force = false);
-  void updateMessagesPrivacy(const std::string& value);       // all | contacts
-  void updateCallPrivacy(const std::string& value);           // all | known
-  void updateLastSeenPrivacy(const std::string& value);       // all | contacts | contact_blacklist | none
-  void updateOnlinePrivacy(const std::string& value);         // all | match_last_seen
+  void updateMessagesPrivacy(const std::string& value);  // all | contacts
+  void updateCallPrivacy(const std::string& value);      // all | known
+  void updateLastSeenPrivacy(const std::string& value);  // all | contacts | contact_blacklist | none
+  void updateOnlinePrivacy(const std::string& value);    // all | match_last_seen
   void updateProfilePicturePrivacy(const std::string& value);
   void updateStatusPrivacy(const std::string& value);
-  void updateReadReceiptsPrivacy(const std::string& value);   // all | none
+  void updateReadReceiptsPrivacy(const std::string& value);  // all | none
   void updateGroupsAddPrivacy(const std::string& value);
   void updateDefaultDisappearingMode(uint32_t duration);
   void updateDisableLinkPreviewsPrivacy(bool disabled);
@@ -87,12 +89,12 @@ class ChatsSocket : public WASocket {
   std::map<std::string, std::string> fetchProps();  // AB props (also fills serverProps)
   void cleanDirtyBits(const std::string& type, std::optional<int64_t> fromTimestamp = std::nullopt);
 
-  utils::PlaceholderResendCache& placeholderResendCache() { return placeholderResendCache_; }
+  utils::PlaceholderResendCache& placeholderResendCache() { return *placeholderResendCache_; }
 
   // AB props from fetchProps; Baileys' defaults until fetched.
   struct ServerProps {
-    bool privacyTokenOn1to1 = true;         // 10518: attach tctoken to 1:1 messages
-    bool profilePicPrivacyToken = true;     // 9666
+    bool privacyTokenOn1to1 = true;          // 10518: attach tctoken to 1:1 messages
+    bool profilePicPrivacyToken = true;      // 9666
     bool lidTrustedTokenIssueToLid = false;  // 14303: issue tctokens to the LID
   };
   ServerProps serverProps() const {
@@ -120,7 +122,7 @@ class ChatsSocket : public WASocket {
   mutable std::mutex privacyMtx_;  // privacy settings, server props, sync state
   std::optional<std::map<std::string, std::string>> privacySettings_;
   ServerProps serverProps_;
-  utils::PlaceholderResendCache placeholderResendCache_;
+  std::shared_ptr<utils::PlaceholderResendCache> placeholderResendCache_;  // Config::placeholderResendCache
 
   SyncState syncState_ = SyncState::Connecting;
   bool initialBootstrapComplete_ = false, recentSyncComplete_ = false;

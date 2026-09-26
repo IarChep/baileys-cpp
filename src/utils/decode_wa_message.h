@@ -8,9 +8,9 @@
 // Port of Baileys/src/Utils/decode-wa-message.ts and Utils/stanza-ack.ts.
 namespace wa::utils {
 
-inline constexpr const char* NO_MESSAGE_FOUND_ERROR_TEXT = "Message absent from node";
-inline constexpr const char* MISSING_KEYS_ERROR_TEXT = "Key used already or never filled";
-inline constexpr const char* ACCOUNT_RESTRICTED_TEXT = "Your account has been restricted";
+inline constexpr const char* kNoMessageFoundErrorText = "Message absent from node";
+inline constexpr const char* kMissingKeysErrorText = "Key used already or never filled";
+inline constexpr const char* kAccountRestrictedText = "Your account has been restricted";
 
 // NACK reason codes we send to the server (client -> server).
 namespace NackReason {
@@ -41,7 +41,7 @@ struct AddressingContext {
   std::string senderAlt;
   std::string recipientAlt;
 };
-AddressingContext extractAddressingContext(const binary::BinaryNode& stanza);
+[[nodiscard]] AddressingContext extractAddressingContext(const binary::BinaryNode& stanza);
 
 struct DecodedMessage {
   WAMessage fullMessage;
@@ -50,10 +50,10 @@ struct DecodedMessage {
 };
 // decodeMessageNode: parses (does not decrypt) a <message> stanza. Throws
 // WaError on malformed stanzas.
-DecodedMessage decodeMessageNode(const binary::BinaryNode& stanza, const std::string& meId,
-                                 const std::string& meLid);
+[[nodiscard]] DecodedMessage decodeMessageNode(const binary::BinaryNode& stanza, const std::string& meId,
+                                               const std::string& meLid);
 
-std::string getDecryptionJid(const std::string& sender, signal::SignalRepository& repository);
+[[nodiscard]] std::string getDecryptionJid(const std::string& sender, signal::SignalRepository& repository);
 
 // The `decrypt()` half of decryptMessageNode: decrypts every <enc>/<plaintext>
 // child into decoded.fullMessage (message, or a CIPHERTEXT stub with the error
@@ -62,7 +62,7 @@ void decryptMessageNode(const binary::BinaryNode& stanza, DecodedMessage& decode
                         signal::SignalRepository& repository);
 
 // stanza-ack.ts buildAckStanza.
-binary::BinaryNode buildAckStanza(const binary::BinaryNode& node, int errorCode = 0,
-                                  const std::string& meId = "");
+[[nodiscard]] binary::BinaryNode buildAckStanza(const binary::BinaryNode& node, int errorCode = 0,
+                                                const std::string& meId = "");
 
 }  // namespace wa::utils

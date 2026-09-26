@@ -71,9 +71,9 @@ void handle(example::Socket& sock, const wa::WAMessage& m, const std::string& bo
     sock.sendMessage(chat, c, quote);
   } else if (cmd == "!contact") {
     wa::utils::AnyMessageContent c;
-    c.contacts = std::vector<wa::utils::ContactCard>{
-        {"WhatsApp Support", "BEGIN:VCARD\nVERSION:3.0\nFN:WhatsApp Support\n"
-                             "TEL;type=CELL;waid=16505361212:+1 650 536 1212\nEND:VCARD"}};
+    c.contacts = std::vector<wa::utils::ContactCard>{{"WhatsApp Support",
+                                                      "BEGIN:VCARD\nVERSION:3.0\nFN:WhatsApp Support\n"
+                                                      "TEL;type=CELL;waid=16505361212:+1 650 536 1212\nEND:VCARD"}};
     sock.sendMessage(chat, c);
   } else if (cmd == "!typing") {
     sock.presenceSubscribe(chat);

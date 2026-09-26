@@ -2,6 +2,8 @@
 #include "wam/wam.h"
 
 namespace wa::wam {
+// Data tables, laid out several entries per line.
+// clang-format off
 
 const std::vector<EventDef>& webEvents() {
   static const std::vector<EventDef> events = {
@@ -376,4 +378,5 @@ const std::vector<GlobalDef>& webGlobals() {
   return globals;
 }
 
+// clang-format on
 }  // namespace wa::wam

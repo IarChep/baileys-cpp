@@ -18,47 +18,15 @@ std::string stringifyMessageKey(const WAMessageKey& k) {
 }
 
 // Object.assign(dst, src) for protos: every field set in src replaces dst's.
+// MergeFrom does that for scalars and strings; repeated and message fields
+// it would append/merge, so those are cleared in dst first.
 void assignSet(google::protobuf::Message& dst, const google::protobuf::Message& src) {
   std::vector<const FieldDescriptor*> fields;
   src.GetReflection()->ListFields(src, &fields);
   const auto* r = dst.GetReflection();
-  for (const FieldDescriptor* f : fields) {
-    if (f->is_repeated()) {
-      r->ClearField(&dst, f);
-      const int n = src.GetReflection()->FieldSize(src, f);
-      for (int i = 0; i < n; ++i) {
-        switch (f->cpp_type()) {
-          case FieldDescriptor::CPPTYPE_MESSAGE:
-            r->AddMessage(&dst, f)->CopyFrom(src.GetReflection()->GetRepeatedMessage(src, f, i));
-            break;
-          case FieldDescriptor::CPPTYPE_STRING:
-            r->AddString(&dst, f, src.GetReflection()->GetRepeatedString(src, f, i));
-            break;
-          case FieldDescriptor::CPPTYPE_INT32: r->AddInt32(&dst, f, src.GetReflection()->GetRepeatedInt32(src, f, i)); break;
-          case FieldDescriptor::CPPTYPE_INT64: r->AddInt64(&dst, f, src.GetReflection()->GetRepeatedInt64(src, f, i)); break;
-          case FieldDescriptor::CPPTYPE_UINT32: r->AddUInt32(&dst, f, src.GetReflection()->GetRepeatedUInt32(src, f, i)); break;
-          case FieldDescriptor::CPPTYPE_UINT64: r->AddUInt64(&dst, f, src.GetReflection()->GetRepeatedUInt64(src, f, i)); break;
-          case FieldDescriptor::CPPTYPE_BOOL: r->AddBool(&dst, f, src.GetReflection()->GetRepeatedBool(src, f, i)); break;
-          case FieldDescriptor::CPPTYPE_ENUM: r->AddEnumValue(&dst, f, src.GetReflection()->GetRepeatedEnumValue(src, f, i)); break;
-          case FieldDescriptor::CPPTYPE_FLOAT: r->AddFloat(&dst, f, src.GetReflection()->GetRepeatedFloat(src, f, i)); break;
-          case FieldDescriptor::CPPTYPE_DOUBLE: r->AddDouble(&dst, f, src.GetReflection()->GetRepeatedDouble(src, f, i)); break;
-        }
-      }
-      continue;
-    }
-    switch (f->cpp_type()) {
-      case FieldDescriptor::CPPTYPE_MESSAGE: r->MutableMessage(&dst, f)->CopyFrom(src.GetReflection()->GetMessage(src, f)); break;
-      case FieldDescriptor::CPPTYPE_STRING: r->SetString(&dst, f, src.GetReflection()->GetString(src, f)); break;
-      case FieldDescriptor::CPPTYPE_INT32: r->SetInt32(&dst, f, src.GetReflection()->GetInt32(src, f)); break;
-      case FieldDescriptor::CPPTYPE_INT64: r->SetInt64(&dst, f, src.GetReflection()->GetInt64(src, f)); break;
-      case FieldDescriptor::CPPTYPE_UINT32: r->SetUInt32(&dst, f, src.GetReflection()->GetUInt32(src, f)); break;
-      case FieldDescriptor::CPPTYPE_UINT64: r->SetUInt64(&dst, f, src.GetReflection()->GetUInt64(src, f)); break;
-      case FieldDescriptor::CPPTYPE_BOOL: r->SetBool(&dst, f, src.GetReflection()->GetBool(src, f)); break;
-      case FieldDescriptor::CPPTYPE_ENUM: r->SetEnumValue(&dst, f, src.GetReflection()->GetEnumValue(src, f)); break;
-      case FieldDescriptor::CPPTYPE_FLOAT: r->SetFloat(&dst, f, src.GetReflection()->GetFloat(src, f)); break;
-      case FieldDescriptor::CPPTYPE_DOUBLE: r->SetDouble(&dst, f, src.GetReflection()->GetDouble(src, f)); break;
-    }
-  }
+  for (const FieldDescriptor* f : fields)
+    if (f->is_repeated() || f->cpp_type() == FieldDescriptor::CPPTYPE_MESSAGE) r->ClearField(&dst, f);
+  dst.MergeFrom(src);
 }
 
 // Object.assign(message, update) for a messages.update entry
@@ -79,9 +47,14 @@ void assignUpdate(WAMessageUpdate& pending, const WAMessageUpdate& u) {
 // Object.assign(contact, trimUndefined(update))
 void assignContact(Contact& dst, const Contact& src) {
   if (!src.id.empty()) dst.id = src.id;
-  for (auto [d, s] : {std::pair{&dst.lid, &src.lid}, {&dst.phoneNumber, &src.phoneNumber}, {&dst.name, &src.name},
-                      {&dst.notify, &src.notify}, {&dst.username, &src.username}, {&dst.verifiedName, &src.verifiedName},
-                      {&dst.imgUrl, &src.imgUrl}, {&dst.status, &src.status}})
+  for (auto [d, s] : {std::pair{&dst.lid, &src.lid},
+                      {&dst.phoneNumber, &src.phoneNumber},
+                      {&dst.name, &src.name},
+                      {&dst.notify, &src.notify},
+                      {&dst.username, &src.username},
+                      {&dst.verifiedName, &src.verifiedName},
+                      {&dst.imgUrl, &src.imgUrl},
+                      {&dst.status, &src.status}})
     if (*s) *d = *s;
 }
 
@@ -108,7 +81,8 @@ BufferedChat& concatChats(BufferedChat& a, BufferedChat b) {
   if (!a.unreadCountNull && au && bu && *bu >= 0) bu = std::max<int64_t>(*bu, 0) + std::max<int64_t>(*au, 0);
   const bool bNull = b.unreadCountNull;
   b.chat.clear_unreadcount();
-  assignSet(a.chat, b.chat);
+  if (a.chat.ByteSizeLong() == 0) a.chat = std::move(b.chat);  // nothing to keep: take it whole
+  else assignSet(a.chat, b.chat);
   if (bHasKey) {
     setUnread(a, bu);
     a.unreadCountNull = bNull;
@@ -143,7 +117,7 @@ void EventBuffer::buffer() {
     bufferCount_ = 0;
     const uint64_t gen = ++bufferGen_;
     if (schedule_)
-      schedule_(BUFFER_TIMEOUT, [this, gen]() {
+      schedule_(kBufferTimeout, [this, gen]() {
         {
           std::lock_guard<std::mutex> lk2(mtx_);
           if (gen != bufferGen_ || !buffering_) return;
@@ -182,7 +156,7 @@ bool EventBuffer::flush() {
     ++bufferGen_;
     flushPending_ = false;
     ++flushPendingGen_;
-    if (historyCache_.size() > MAX_HISTORY_CACHE_SIZE) historyCache_.clear();
+    if (historyCache_.size() > kMaxHistoryCacheSize) historyCache_.clear();
     // undecided conditional chat updates wait for the next buffer
     BufferedEventData next;
     data_.chatUpdates.forEach([&](const std::string& id, const BufferedEventData::PendingChatUpdate& u) {
@@ -229,10 +203,15 @@ void EventBuffer::deliver(const EventBatch& b) {
   for (const auto& h : handlers) h(b);
 }
 
-bool EventBuffer::intercept(std::type_index type, const void* event) {
+bool EventBuffer::intercept(std::type_index type, const void* event) { return interceptImpl(type, event, nullptr); }
+
+bool EventBuffer::interceptOwned(std::type_index type, void* event) { return interceptImpl(type, event, event); }
+
+bool EventBuffer::interceptImpl(std::type_index type, const void* event, void* owned) {
   EventBatch early;  // messages.upsert of another type: released first
   bool buffered = false;
   bool bufferable = false;
+  bool anyProcessHandler = false;
   {
     std::lock_guard<std::mutex> lk(mtx_);
     if (type == typeid(MessagesUpsert)) {
@@ -246,24 +225,25 @@ bool EventBuffer::intercept(std::type_index type, const void* event) {
           log::debug("messages.upsert type mismatch, emitting buffered messages");
           MessagesUpsert up;
           up.type = bufferedType;
-          for (auto& u : data_.messageUpserts.values()) up.messages.push_back(u.message);
+          for (auto& u : data_.messageUpserts.takeValues()) up.messages.push_back(std::move(u.message));
           early.messagesUpsert = std::move(up);
-          data_.messageUpserts = {};
         }
       }
     }
-    if (buffering_) buffered = appendLocked(type, event);
+    if (buffering_) buffered = appendLocked(type, event, owned);
     else {
       static const std::set<std::type_index> kBufferable = {
-          typeid(MessagingHistorySet), typeid(ChatsUpsert),     typeid(ChatsUpdate),   typeid(ChatsDelete),
-          typeid(ContactsUpsert),      typeid(ContactsUpdate),  typeid(MessagesUpsert), typeid(MessagesUpdate),
+          typeid(MessagingHistorySet), typeid(ChatsUpsert),      typeid(ChatsUpdate),          typeid(ChatsDelete),
+          typeid(ContactsUpsert),      typeid(ContactsUpdate),   typeid(MessagesUpsert),       typeid(MessagesUpdate),
           typeid(MessagesDelete),      typeid(MessagesReaction), typeid(MessageReceiptUpdate), typeid(GroupsUpdate)};
       bufferable = kBufferable.count(type) > 0;
+      anyProcessHandler = !processHandlers_.empty();
     }
   }
   if (!early.empty()) deliver(early);
   if (buffered) return true;
-  if (!bufferable) return false;
+  // without process() handlers the emitter delivers the event itself (no copy)
+  if (!bufferable || !anyProcessHandler) return false;
   // not buffering: deliver now, and to process() handlers as a one-event batch
   EventBatch single;
   if (type == typeid(MessagingHistorySet)) single.historySet = *static_cast<const MessagingHistorySet*>(event);
@@ -276,13 +256,14 @@ bool EventBuffer::intercept(std::type_index type, const void* event) {
   else if (type == typeid(MessagesUpdate)) single.messagesUpdate = *static_cast<const MessagesUpdate*>(event);
   else if (type == typeid(MessagesDelete)) single.messagesDelete = *static_cast<const MessagesDelete*>(event);
   else if (type == typeid(MessagesReaction)) single.messagesReaction = *static_cast<const MessagesReaction*>(event);
-  else if (type == typeid(MessageReceiptUpdate)) single.messageReceiptUpdate = *static_cast<const MessageReceiptUpdate*>(event);
+  else if (type == typeid(MessageReceiptUpdate))
+    single.messageReceiptUpdate = *static_cast<const MessageReceiptUpdate*>(event);
   else if (type == typeid(GroupsUpdate)) single.groupsUpdate = *static_cast<const GroupsUpdate*>(event);
   deliver(single);
   return true;
 }
 
-bool EventBuffer::appendLocked(std::type_index type, const void* event) {
+bool EventBuffer::appendLocked(std::type_index type, const void* event, void* owned) {
   BufferedEventData& data = data_;
 
   auto absorbingChatUpdate = [&](BufferedChat& existing) {
@@ -292,28 +273,31 @@ bool EventBuffer::appendLocked(std::type_index type, const void* event) {
     const std::optional<bool> matches = update->conditional ? update->conditional(data) : std::optional<bool>(true);
     if (matches == true) {
       log::debug("absorbed chat update in existing chat");
-      BufferedChat merged = update->update;
-      concatChats(merged, existing);
-      existing = merged;
+      BufferedChat merged = std::move(update->update);
+      concatChats(merged, std::move(existing));
+      existing = std::move(merged);
       data.chatUpdates.erase(id);
     } else if (matches == false) {
       log::debug("chat update condition fail, removing");
       data.chatUpdates.erase(id);
     }
   };
-  auto eraseDelete = [&](const std::string& id) {
-    std::erase(data.chatDeletes, id);
-  };
+  auto eraseDelete = [&](const std::string& id) { std::erase(data.chatDeletes, id); };
 
   if (type == typeid(MessagingHistorySet)) {
     const auto& e = *static_cast<const MessagingHistorySet*>(event);
+    auto* movable = static_cast<MessagingHistorySet*>(owned);
     auto& hs = data.historySets;
-    for (const Chat& chat : e.chats) {
-      const std::string& id = chat.id();
+    for (size_t i = 0; i < e.chats.size(); ++i) {
+      const Chat& chat = e.chats[i];
+      const std::string id = chat.id();
       BufferedChat* existing = hs.chats.find(id);
       if (existing) existing->chat.set_endofhistorytransfertype(chat.endofhistorytransfertype());
       if (!existing && !historyCache_.count(id)) {
-        BufferedChat& c = hs.chats.set(id, BufferedChat{chat, false});
+        BufferedChat taken;
+        if (movable) taken.chat = std::move(movable->chats[i]);
+        else taken.chat = chat;
+        BufferedChat& c = hs.chats.set(id, std::move(taken));
         historyCache_.insert(id);
         if (auto it = e.lastMessageRecvTimestamps.find(id); it != e.lastMessageRecvTimestamps.end())
           hs.lastMessageRecvTimestamps[id] = it->second;
@@ -332,10 +316,11 @@ bool EventBuffer::appendLocked(std::type_index type, const void* event) {
         }
       }
     }
-    for (const WAMessage& m : e.messages) {
-      const std::string key = stringifyMessageKey(m.key);
+    for (size_t i = 0; i < e.messages.size(); ++i) {
+      const std::string key = stringifyMessageKey(e.messages[i].key);
       if (!hs.messages.find(key) && !historyCache_.count(key)) {
-        hs.messages.set(key, m);
+        if (movable) hs.messages.set(key, std::move(movable->messages[i]));
+        else hs.messages.set(key, e.messages[i]);
         historyCache_.insert(key);
       }
     }
@@ -391,22 +376,23 @@ bool EventBuffer::appendLocked(std::type_index type, const void* event) {
       const Chat& chat = e.updates[i];
       const ChatUpdateExtras extras = i < e.extras.size() ? e.extras[i] : ChatUpdateExtras{};
       const std::string& id = chat.id();
-      const BufferedChat update{chat, extras.unreadCountNull};
+      BufferedChat update{chat, extras.unreadCountNull};
       const std::optional<bool> matches = extras.conditional ? extras.conditional(data) : std::optional<bool>(true);
       if (matches == true) {
         BufferedChat* upsert = data.historySets.chats.find(id);
         if (!upsert) upsert = data.chatUpserts.find(id);
         if (upsert) {
-          concatChats(*upsert, update);
-        } else {
-          BufferedEventData::PendingChatUpdate* pending = data.chatUpdates.find(id);
-          BufferedChat base = pending ? pending->update : BufferedChat{};
-          concatChats(base, update);
+          concatChats(*upsert, std::move(update));
+        } else if (BufferedEventData::PendingChatUpdate* pending = data.chatUpdates.find(id)) {
           // a pending update keeps its own condition (Object.assign leaves it)
-          data.chatUpdates.set(id, {base, pending ? pending->conditional : nullptr});
+          concatChats(pending->update, std::move(update));
+        } else {
+          BufferedChat base;
+          concatChats(base, std::move(update));
+          data.chatUpdates.set(id, {std::move(base), nullptr});
         }
       } else if (!matches) {
-        data.chatUpdates.set(id, {update, extras.conditional});  // condition yet to be fulfilled
+        data.chatUpdates.set(id, {std::move(update), extras.conditional});  // condition yet to be fulfilled
       }
       eraseDelete(id);
     }
@@ -440,16 +426,24 @@ bool EventBuffer::appendLocked(std::type_index type, const void* event) {
       if (upsert) {
         assignContact(*upsert, update);
       } else {
-        Contact merged = data.contactUpdates.find(update.id) ? *data.contactUpdates.find(update.id) : Contact{};
-        assignContact(merged, update);
-        data.contactUpdates.set(update.id, merged);
+        if (Contact* pending = data.contactUpdates.find(update.id)) {
+          assignContact(*pending, update);
+        } else {
+          Contact merged;
+          assignContact(merged, update);
+          data.contactUpdates.set(update.id, std::move(merged));
+        }
       }
     }
     return true;
   }
   if (type == typeid(MessagesUpsert)) {
     const auto& e = *static_cast<const MessagesUpsert*>(event);
-    for (WAMessage message : e.messages) {
+    auto* movable = static_cast<MessagesUpsert*>(owned);
+    for (size_t i = 0; i < e.messages.size(); ++i) {
+      WAMessage message;
+      if (movable) message = std::move(movable->messages[i]);
+      else message = e.messages[i];
       const std::string key = stringifyMessageKey(message.key);
       const WAMessage* existing = nullptr;
       if (auto* u = data.messageUpserts.find(key)) existing = &u->message;
@@ -464,11 +458,11 @@ bool EventBuffer::appendLocked(std::type_index type, const void* event) {
         data.messageUpdates.erase(key);
       }
       if (data.historySets.messages.find(key)) {
-        data.historySets.messages.set(key, message);
+        data.historySets.messages.set(key, std::move(message));
       } else {
         const auto* prior = data.messageUpserts.find(key);
         const MessageUpsertType t = e.type == "notify" || (prior && prior->type == "notify") ? "notify" : e.type;
-        data.messageUpserts.set(key, {message, t});
+        data.messageUpserts.set(key, {std::move(message), t});
       }
     }
     return true;
@@ -495,9 +489,13 @@ bool EventBuffer::appendLocked(std::type_index type, const void* event) {
           }
         }
       } else {
-        WAMessageUpdate pending = data.messageUpdates.find(key) ? *data.messageUpdates.find(key) : WAMessageUpdate{u.key, {}, false};
-        assignUpdate(pending, u);
-        data.messageUpdates.set(key, pending);
+        if (WAMessageUpdate* pending = data.messageUpdates.find(key)) {
+          assignUpdate(*pending, u);
+        } else {
+          WAMessageUpdate fresh{u.key, {}, false};
+          assignUpdate(fresh, u);
+          data.messageUpdates.set(key, std::move(fresh));
+        }
       }
     }
     return true;
@@ -547,51 +545,53 @@ bool EventBuffer::appendLocked(std::type_index type, const void* event) {
   return false;
 }
 
+// Moves everything out of data_ (flush() replaces it right after).
 EventBatch EventBuffer::consolidateLocked() {
   EventBatch b;
-  const BufferedEventData& data = data_;
+  BufferedEventData& data = data_;
   if (!data.historySets.empty) {
     MessagingHistorySet h;
-    for (const auto& c : data.historySets.chats.values()) h.chats.push_back(c.chat);
-    h.messages = data.historySets.messages.values();
-    h.contacts = data.historySets.contacts.values();
-    if (data.historySets.pastParticipants) h.pastParticipants = *data.historySets.pastParticipants;
+    for (auto& c : data.historySets.chats.takeValues()) h.chats.push_back(std::move(c.chat));
+    h.messages = data.historySets.messages.takeValues();
+    h.contacts = data.historySets.contacts.takeValues();
+    if (data.historySets.pastParticipants) h.pastParticipants = std::move(*data.historySets.pastParticipants);
     h.syncType = data.historySets.syncType;
     h.progress = data.historySets.progress;
     h.isLatest = data.historySets.isLatest;
     h.chunkOrder = data.historySets.chunkOrder;
-    h.peerDataRequestSessionId = data.historySets.peerDataRequestSessionId;
-    h.lidPnMappings = data.historySets.lidPnMappings;
-    h.lastMessageRecvTimestamps = data.historySets.lastMessageRecvTimestamps;
+    h.peerDataRequestSessionId = std::move(data.historySets.peerDataRequestSessionId);
+    h.lidPnMappings = std::move(data.historySets.lidPnMappings);
+    h.lastMessageRecvTimestamps = std::move(data.historySets.lastMessageRecvTimestamps);
     b.historySet = std::move(h);
   }
   if (!data.chatUpserts.empty()) {
     ChatsUpsert u;
-    for (const auto& c : data.chatUpserts.values()) u.chats.push_back(c.chat);
+    for (auto& c : data.chatUpserts.takeValues()) u.chats.push_back(std::move(c.chat));
     b.chatsUpsert = std::move(u);
   }
   if (!data.chatUpdates.empty()) {
     ChatsUpdate u;
     bool anyExtras = false;
-    data.chatUpdates.forEach([&](const std::string&, const BufferedEventData::PendingChatUpdate& p) {
-      u.updates.push_back(p.update.chat);
-      u.extras.push_back({p.update.unreadCountNull, p.conditional});
+    for (auto& p : data.chatUpdates.takeValues()) {
       anyExtras = anyExtras || p.update.unreadCountNull || p.conditional;
-    });
+      u.extras.push_back({p.update.unreadCountNull, std::move(p.conditional)});
+      u.updates.push_back(std::move(p.update.chat));
+    }
     if (!anyExtras) u.extras.clear();
     b.chatsUpdate = std::move(u);
   }
-  if (!data.chatDeletes.empty()) b.chatsDelete = ChatsDelete{data.chatDeletes};
+  if (!data.chatDeletes.empty()) b.chatsDelete = ChatsDelete{std::move(data.chatDeletes)};
   if (!data.messageUpserts.empty()) {
     MessagesUpsert u;
-    data.messageUpserts.forEach([&](const std::string&, const BufferedEventData::MessageUpsert& m) {
+    for (auto& m : data.messageUpserts.takeValues()) {
       if (u.messages.empty()) u.type = m.type;
-      u.messages.push_back(m.message);
-    });
+      u.messages.push_back(std::move(m.message));
+    }
     b.messagesUpsert = std::move(u);
   }
-  if (!data.messageUpdates.empty()) b.messagesUpdate = MessagesUpdate{data.messageUpdates.values()};
-  if (!data.messageDeletes.empty()) b.messagesDelete = MessagesDelete{data.messageDeletes.values(), std::nullopt, false};
+  if (!data.messageUpdates.empty()) b.messagesUpdate = MessagesUpdate{data.messageUpdates.takeValues()};
+  if (!data.messageDeletes.empty())
+    b.messagesDelete = MessagesDelete{data.messageDeletes.takeValues(), std::nullopt, false};
   MessagesReaction reactions;
   data.messageReactions.forEach([&](const std::string&, const BufferedEventData::KeyedInfo& k) {
     for (const auto& r : k.info.reactions()) reactions.reactions.push_back({k.key, r});
@@ -602,9 +602,9 @@ EventBatch EventBuffer::consolidateLocked() {
     for (const auto& r : k.info.userreceipt()) receipts.updates.push_back({k.key, r});
   });
   if (!receipts.updates.empty()) b.messageReceiptUpdate = std::move(receipts);
-  if (!data.contactUpserts.empty()) b.contactsUpsert = ContactsUpsert{data.contactUpserts.values()};
-  if (!data.contactUpdates.empty()) b.contactsUpdate = ContactsUpdate{data.contactUpdates.values()};
-  if (!data.groupUpdates.empty()) b.groupsUpdate = GroupsUpdate{data.groupUpdates.values()};
+  if (!data.contactUpserts.empty()) b.contactsUpsert = ContactsUpsert{data.contactUpserts.takeValues()};
+  if (!data.contactUpdates.empty()) b.contactsUpdate = ContactsUpdate{data.contactUpdates.takeValues()};
+  if (!data.groupUpdates.empty()) b.groupsUpdate = GroupsUpdate{data.groupUpdates.takeValues()};
   return b;
 }
 

@@ -1,57 +1,252 @@
 #include "utils/http.h"
 
-#include <ixwebsocket/IXHttpClient.h>
+#include <zlib.h>
 
-#include <filesystem>
+#include <cctype>
+#include <cstring>
+#include <memory>
 #include <stdexcept>
+
+#include "common.h"
+#include "net/net.h"
 
 namespace wa::utils {
 
-std::string resolveTlsCaFile(const std::string& configured) {
-  if (!configured.empty()) return configured;
-  static const char* kBundles[] = {
-      "/etc/ssl/certs/ca-certificates.crt",                 // Debian/Ubuntu/Alpine/Arch
-      "/etc/pki/tls/certs/ca-bundle.crt",                   // Fedora/RHEL
-      "/etc/ssl/ca-bundle.pem",                             // openSUSE
-      "/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",  // CentOS/RHEL 7+
-      "/etc/ssl/cert.pem",                                  // macOS/BSD/Alpine
-  };
-  for (const char* path : kBundles) {
-    if (std::filesystem::exists(path)) return path;
-  }
-  throw std::runtime_error("no TLS CA bundle found: set Config::tlsCaFile to a PEM file or PEM text");
+namespace {
+
+std::string lower(std::string s) {
+  for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return s;
 }
+
+std::string trim(const std::string& s) {
+  const size_t b = s.find_first_not_of(" \t");
+  if (b == std::string::npos) return "";
+  return s.substr(b, s.find_last_not_of(" \t") - b + 1);
+}
+
+// Buffered reads with an inactivity timeout per read.
+class Reader {
+ public:
+  Reader(net::Stream& s, int timeoutMs) : s_(s), timeoutMs_(timeoutMs) {}
+
+  // false at end of stream
+  bool fill() {
+    uint8_t tmp[16 * 1024];
+    const size_t n = net::readSome(s_, tmp, net::deadlineIn(timeoutMs_));
+    if (n == 0) return false;
+    buf_.append(reinterpret_cast<const char*>(tmp), n);
+    return true;
+  }
+  std::string line() {
+    for (;;) {
+      if (const size_t nl = buf_.find("\r\n", pos_); nl != std::string::npos) {
+        std::string l = buf_.substr(pos_, nl - pos_);
+        pos_ = nl + 2;
+        compact();
+        return l;
+      }
+      if (buf_.size() - pos_ > 64 * 1024) throw net::NetError("HTTP header line too long");
+      if (!fill()) throw net::NetError("connection closed in the HTTP response head");
+    }
+  }
+  // Up to `max` bytes (at least 1); empty at end of stream.
+  std::string some(size_t max) {
+    if (pos_ == buf_.size() && !fill()) return {};
+    const size_t n = std::min(max, buf_.size() - pos_);
+    std::string out = buf_.substr(pos_, n);
+    pos_ += n;
+    compact();
+    return out;
+  }
+
+ private:
+  void compact() {
+    if (pos_ == buf_.size()) {
+      buf_.clear();
+      pos_ = 0;
+    } else if (pos_ > 64 * 1024) {
+      buf_.erase(0, pos_);
+      pos_ = 0;
+    }
+  }
+  net::Stream& s_;
+  int timeoutMs_;
+  std::string buf_;
+  size_t pos_ = 0;
+};
+
+// gzip / zlib / raw deflate, fed piece by piece.
+class Inflater {
+ public:
+  explicit Inflater(bool raw) {
+    std::memset(&z_, 0, sizeof z_);
+    if (inflateInit2(&z_, raw ? -15 : 15 + 32) != Z_OK) throw std::runtime_error("inflateInit2 failed");
+  }
+  ~Inflater() { inflateEnd(&z_); }
+  Inflater(const Inflater&) = delete;
+  Inflater& operator=(const Inflater&) = delete;
+  std::string feed(const std::string& in) {
+    std::string out;
+    z_.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(in.data()));
+    z_.avail_in = static_cast<uInt>(in.size());
+    char tmp[32 * 1024];
+    while (z_.avail_in > 0 && !done_) {
+      z_.next_out = reinterpret_cast<Bytef*>(tmp);
+      z_.avail_out = sizeof tmp;
+      const int rc = inflate(&z_, Z_NO_FLUSH);
+      if (rc != Z_OK && rc != Z_STREAM_END && rc != Z_BUF_ERROR) throw net::NetError("bad compressed HTTP body");
+      out.append(tmp, sizeof tmp - z_.avail_out);
+      if (rc == Z_STREAM_END) done_ = true;
+      if (rc == Z_BUF_ERROR) break;
+    }
+    return out;
+  }
+
+ private:
+  z_stream z_;
+  bool done_ = false;
+};
+
+std::string resolveLocation(const net::Url& base, const std::string& loc) {
+  if (loc.find("://") != std::string::npos) return loc;
+  const std::string origin = base.scheme + "://" + net::hostHeader(base);
+  if (loc.rfind("//", 0) == 0) return base.scheme + ":" + loc;
+  if (!loc.empty() && loc[0] == '/') return origin + loc;
+  std::string dir = base.target.substr(0, base.target.find('?'));
+  dir = dir.substr(0, dir.rfind('/') + 1);
+  return origin + dir + loc;
+}
+
+bool isRedirect(int status) {
+  return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+}
+
+}  // namespace
+
+std::string resolveTlsCaFile(const std::string& configured) { return net::resolveTlsCaFile(configured); }
 
 HttpResult httpRequest(const std::string& method, const std::string& url, const std::string& body,
                        const HttpOptions& opts, const std::function<void(const std::string&)>& onChunk) {
-  ix::HttpClient client;
-  if (url.rfind("https://", 0) == 0) {
-    ix::SocketTLSOptions tls;
-    tls.caFile = resolveTlsCaFile(opts.tlsCaFile);
-    client.setTLSOptions(tls);
-  }
-  ix::HttpRequestArgsPtr args = client.createRequest(url, method);
-  for (const auto& [k, v] : opts.headers) args->extraHeaders[k] = v;
-  args->connectTimeout = opts.timeoutSecs;
-  args->transferTimeout = opts.timeoutSecs;
-  args->followRedirects = opts.followRedirects;
-  args->compress = false;  // media is already compressed; keeps byte ranges exact
-  if (onChunk) args->onChunkCallback = onChunk;
-  args->body = body;
-  // IXWebSocket only sends a body for POST/PUT/PATCH and needs an explicit type
-  if (!body.empty() && !opts.headers.count("Content-Type"))
-    args->extraHeaders["Content-Type"] = "application/octet-stream";
-
-  ix::HttpResponsePtr res = client.request(url, method, body, args);
   HttpResult out;
-  if (!res) {
-    out.error = "no response";
-    return out;
+  std::string curMethod = method, curUrl = url, curBody = body;
+  const int timeoutMs = opts.timeoutSecs * 1000;
+  try {
+    for (int redirects = 0;; ++redirects) {
+      const net::Url u = net::parseUrl(curUrl);
+      if (u.scheme != "http" && u.scheme != "https") throw net::NetError("unsupported URL scheme: " + u.scheme);
+      net::ConnectOptions co;
+      co.proxy = opts.proxy;
+      co.tlsCaFile = opts.tlsCaFile;
+      auto s = net::connect(u.host, u.port, u.scheme == "https", co, net::deadlineIn(timeoutMs));
+
+      std::string req = curMethod + " " + u.target + " HTTP/1.1\r\n";
+      std::map<std::string, std::string> lowerNames;
+      for (const auto& [k, v] : opts.headers) lowerNames[lower(k)] = v;
+      if (!lowerNames.count("host")) req += "Host: " + net::hostHeader(u) + "\r\n";
+      req += "Connection: close\r\n";
+      if (opts.decompress && !lowerNames.count("accept-encoding")) req += "Accept-Encoding: gzip, deflate\r\n";
+      if (!lowerNames.count("accept")) req += "Accept: */*\r\n";  // as fetch sends
+      if (!lowerNames.count("user-agent")) req += "User-Agent: baileys-cpp\r\n";
+      for (const auto& [k, v] : opts.headers) {
+        if (lower(k) == "content-length") continue;
+        if (curMethod == "GET" && curBody.empty() && lower(k) == "content-type") continue;
+        req += k + ": " + v + "\r\n";
+      }
+      const bool sendsBody = !curBody.empty() || curMethod == "POST" || curMethod == "PUT" || curMethod == "PATCH";
+      if (sendsBody) {
+        req += "Content-Length: " + std::to_string(curBody.size()) + "\r\n";
+        if (!curBody.empty() && !lowerNames.count("content-type")) req += "Content-Type: application/octet-stream\r\n";
+      }
+      req += "\r\n";
+      net::writeAll(*s, req, net::deadlineIn(timeoutMs));
+      if (!curBody.empty()) net::writeAll(*s, curBody, net::deadlineIn(timeoutMs));
+
+      Reader r(*s, timeoutMs);
+      int status = 0;
+      HttpHeaders headers;
+      std::map<std::string, std::string> lowerHeaders;
+      do {  // skip interim 1xx responses
+        headers.clear();
+        lowerHeaders.clear();
+        const std::string statusLine = r.line();
+        const size_t sp = statusLine.find(' ');
+        if (statusLine.rfind("HTTP/", 0) != 0 || sp == std::string::npos)
+          throw net::NetError("bad HTTP status line: " + statusLine.substr(0, 80));
+        status = std::atoi(statusLine.c_str() + sp + 1);
+        for (std::string l = r.line(); !l.empty(); l = r.line()) {
+          const size_t colon = l.find(':');
+          if (colon == std::string::npos) continue;
+          const std::string name = trim(l.substr(0, colon)), value = trim(l.substr(colon + 1));
+          auto& slot = headers[name];
+          slot = slot.empty() ? value : slot + ", " + value;
+          lowerHeaders[lower(name)] = slot;
+        }
+      } while (status >= 100 && status < 200);
+
+      if (opts.followRedirects && isRedirect(status) && lowerHeaders.count("location")) {
+        if (redirects >= 10) throw net::NetError("too many redirects");
+        curUrl = resolveLocation(u, lowerHeaders["location"]);
+        if (status == 303 || ((status == 301 || status == 302) && curMethod == "POST")) {
+          curMethod = "GET";
+          curBody.clear();
+        }
+        continue;
+      }
+
+      out.status = status;
+      out.headers = headers;
+      const bool stream = onChunk && status >= 200 && status < 300;
+      std::unique_ptr<Inflater> inflater;
+      const std::string encoding = lower(lowerHeaders["content-encoding"]);
+      if (opts.decompress && (encoding == "gzip" || encoding == "x-gzip" || encoding == "deflate"))
+        inflater = std::make_unique<Inflater>(false);
+      auto deliver = [&](const std::string& piece) {
+        const std::string data = inflater ? inflater->feed(piece) : piece;
+        if (data.empty()) return;
+        if (stream) onChunk(data);
+        else out.body += data;
+      };
+
+      if (curMethod == "HEAD" || status == 204 || status == 304) return out;
+      if (lower(lowerHeaders["transfer-encoding"]).find("chunked") != std::string::npos) {
+        for (;;) {
+          const std::string sizeLine = r.line();
+          const auto chunk = parseUint(std::string_view(sizeLine).substr(0, sizeLine.find(';')), 16);
+          if (!chunk) throw net::NetError("bad chunk size: " + sizeLine.substr(0, 40));
+          const size_t size = *chunk;
+          if (size == 0) {
+            while (!r.line().empty()) {  // trailers
+            }
+            break;
+          }
+          size_t left = size;
+          while (left > 0) {
+            const std::string piece = r.some(left);
+            if (piece.empty()) throw net::NetError("connection closed in a chunked body");
+            left -= piece.size();
+            deliver(piece);
+          }
+          if (!r.line().empty()) throw net::NetError("bad chunked encoding");
+        }
+      } else if (lowerHeaders.count("content-length")) {
+        const auto length = parseUint(lowerHeaders["content-length"]);
+        if (!length) throw net::NetError("bad Content-Length: " + lowerHeaders["content-length"]);
+        size_t left = *length;
+        while (left > 0) {
+          const std::string piece = r.some(std::min<size_t>(left, 64 * 1024));
+          if (piece.empty()) throw net::NetError("connection closed before the end of the body");
+          left -= piece.size();
+          deliver(piece);
+        }
+      } else {
+        for (std::string piece = r.some(64 * 1024); !piece.empty(); piece = r.some(64 * 1024)) deliver(piece);
+      }
+      return out;
+    }
+  } catch (const std::exception& e) {
+    out.error = e.what();
   }
-  out.status = res->statusCode;
-  out.body = std::move(res->body);
-  for (const auto& [k, v] : res->headers) out.headers[k] = v;
-  if (res->errorCode != ix::HttpErrorCode::Ok) out.error = res->errorMsg.empty() ? "http error" : res->errorMsg;
   return out;
 }
 

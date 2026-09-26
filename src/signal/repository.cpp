@@ -5,10 +5,12 @@
 #include "WAProto.pb.h"
 #include "binary/jid.h"
 #include "binary/node_utils.h"
+#include "common.h"
 #include "crypto/curve.h"
-#include "wa_error.h"
+#include "logger.h"
 #include "signal/errors.h"
 #include "signal/session_cipher.h"
+#include "wa_error.h"
 
 namespace wa::signal {
 
@@ -32,10 +34,9 @@ std::optional<Bytes> extractIdentityFromPkmsg(const Bytes& ciphertext) {
 
 ProtocolAddress jidToSignalProtocolAddress(const std::string& jid) {
   binary::FullJid d = jidDecode(jid);
-  if (d.user.empty())
-    throw std::runtime_error("JID decoded but user is empty: \"" + jid + "\"");
+  if (d.user.empty()) throw std::runtime_error("JID decoded but user is empty: \"" + jid + "\"");
   const std::string signalUser =
-      d.domainType != binary::WHATSAPP ? d.user + "_" + std::to_string(d.domainType) : d.user;
+      d.domainType != binary::kWhatsApp ? d.user + "_" + std::to_string(d.domainType) : d.user;
   if (d.device == 99 && d.server != "hosted" && d.server != "hosted.lid")
     throw std::runtime_error("Unexpected non-hosted device JID with device 99. This ID seems invalid. ID:" + jid);
   return ProtocolAddress(signalUser, static_cast<uint32_t>(d.device));
@@ -63,25 +64,21 @@ class SignalRepository::Storage : public SignalStorage, public SenderKeyStore {
     int domainType = 0;
     if (auto us = deviceId.find('_'); us != std::string::npos) {
       user = deviceId.substr(0, us);
-      try {
-        domainType = std::stoi(deviceId.substr(us + 1));
-      } catch (...) {
-        domainType = 0;
-      }
+      domainType = static_cast<int>(parseInt(deviceId.substr(us + 1)).value_or(0));
     }
-    if (domainType == binary::LID || domainType == binary::HOSTED_LID) return id;
+    if (domainType == binary::kLid || domainType == binary::kHostedLid) return id;
     const std::string pnJid = user + (device != "0" ? ":" + device : "") + "@" +
-                              (domainType == binary::HOSTED ? "hosted" : "s.whatsapp.net");
+                              (domainType == binary::kHosted ? "hosted" : "s.whatsapp.net");
     if (auto lid = repo_.lidMapping_.getLIDForPN(pnJid)) return jidToSignalProtocolAddress(*lid).toString();
     return id;
   }
 
   // ---- SignalStorage ----
   KeyPair getOurIdentity() override {
-    const auth::AuthCreds c = repo_.creds_();
-    return KeyPair{crypto::signalPubKey(c.signedIdentityKey.pub), c.signedIdentityKey.priv};
+    const auto c = repo_.creds_();
+    return KeyPair{crypto::signalPubKey(c->signedIdentityKey.pub), c->signedIdentityKey.priv};
   }
-  uint32_t getOurRegistrationId() override { return repo_.creds_().registrationId; }
+  uint32_t getOurRegistrationId() override { return repo_.creds_()->registrationId; }
   bool isTrustedIdentity(const std::string&, const Bytes&) override {
     return true;  // TOFU (same as WhatsApp Web); changes are handled by saveIdentity
   }
@@ -89,7 +86,8 @@ class SignalRepository::Storage : public SignalStorage, public SenderKeyStore {
     try {
       const std::string wire = resolveLIDSignalAddress(address);
       if (auto text = repo_.keys_.getOne(auth::KeyType::Session, wire)) return SessionRecord::deserialize(*text);
-    } catch (...) {
+    } catch (const std::exception& e) {  // unreadable record = no session (libsignal)
+      log::debug("loadSession " + address + ": " + e.what());
     }
     return std::nullopt;
   }
@@ -106,8 +104,8 @@ class SignalRepository::Storage : public SignalStorage, public SenderKeyStore {
     repo_.keys_.setOne(auth::KeyType::PreKey, std::to_string(keyId), std::nullopt);
   }
   std::optional<KeyPair> loadSignedPreKey(uint32_t) override {
-    const auth::AuthCreds c = repo_.creds_();  // Baileys ignores the id: current key only
-    return KeyPair{c.signedPreKey.keyPair.pub, c.signedPreKey.keyPair.priv};
+    const auto c = repo_.creds_();  // Baileys ignores the id: current key only
+    return KeyPair{c->signedPreKey.keyPair.pub, c->signedPreKey.keyPair.priv};
   }
 
   // ---- identity keys (TOFU) ----
@@ -145,8 +143,7 @@ class SignalRepository::Storage : public SignalStorage, public SenderKeyStore {
   }
   void storeSenderKey(const SenderKeyName& name, const SenderKeyRecord& record) override {
     const std::string json = record.serialize();
-    repo_.keys_.setOne(auth::KeyType::SenderKey, name.toString(),
-                       auth::encodeBuffer(Bytes(json.begin(), json.end())));
+    repo_.keys_.setOne(auth::KeyType::SenderKey, name.toString(), auth::encodeBuffer(Bytes(json.begin(), json.end())));
   }
 
  private:
@@ -161,6 +158,11 @@ SignalRepository::SignalRepository(CredsProvider creds, auth::TransactionalKeySt
       keys_(keys),
       lidMapping_(keys, std::move(pnToLid)),
       storage_(std::make_unique<Storage>(*this)) {}
+
+SignalRepository::SignalRepository(std::function<auth::AuthCreds()> creds, auth::TransactionalKeyStore& keys,
+                                   LIDMappingStore::PnToLidFn pnToLid)
+    : SignalRepository([creds = std::move(creds)]() { return std::make_shared<const auth::AuthCreds>(creds()); }, keys,
+                       std::move(pnToLid)) {}
 
 SignalRepository::~SignalRepository() = default;
 
@@ -198,8 +200,7 @@ std::pair<SenderKeyName, SenderKeyDistributionMessage> SignalRepository::ensureS
 }
 
 SignalRepository::GroupEncrypted SignalRepository::encryptGroupMessage(const std::string& group,
-                                                                       const std::string& meId,
-                                                                       const Bytes& data) {
+                                                                       const std::string& meId, const Bytes& data) {
   return keys_.transaction(
       [&]() {
         auto [name, skdm] = ensureSenderKeyAndCreateSkdm(group, meId);
@@ -221,19 +222,14 @@ void SignalRepository::processSenderKeyDistributionMessage(const std::string& gr
   const SenderKeyDistributionMessage skdm = SenderKeyDistributionMessage::parse(skdmBytes);
   keys_.transaction(
       [&]() {
-        if (!keys_.getOne(auth::KeyType::SenderKey, name.toString()))
-          storage_->storeSenderKey(name, SenderKeyRecord());
+        if (!keys_.getOne(auth::KeyType::SenderKey, name.toString())) storage_->storeSenderKey(name, SenderKeyRecord());
         GroupSessionBuilder(*storage_).process(name, skdm);
       },
       groupId);
 }
 
 Bytes SignalRepository::getSenderKeyDistributionMessage(const std::string& group, const std::string& meId) {
-  return keys_.transaction(
-      [&]() {
-        return ensureSenderKeyAndCreateSkdm(group, meId).second.serialize();
-      },
-      group);
+  return keys_.transaction([&]() { return ensureSenderKeyAndCreateSkdm(group, meId).second.serialize(); }, group);
 }
 
 bool SignalRepository::hasSenderKey(const std::string& group, const std::string& meId) {
@@ -295,8 +291,11 @@ SignalRepository::Migration SignalRepository::migrateSession(const std::string& 
   for (const auto& [sessionKey, data] : keys_.get(auth::KeyType::Session, sessionKeys)) {
     const auto dot = sessionKey.find('.');
     if (dot == std::string::npos) continue;
-    const int deviceNum = std::stoi(sessionKey.substr(dot + 1));
-    std::string jid = deviceNum == 0 ? user + "@s.whatsapp.net" : user + ":" + std::to_string(deviceNum) + "@s.whatsapp.net";
+    const auto device = parseInt(sessionKey.substr(dot + 1));
+    if (!device) continue;
+    const int deviceNum = static_cast<int>(*device);
+    std::string jid =
+        deviceNum == 0 ? user + "@s.whatsapp.net" : user + ":" + std::to_string(deviceNum) + "@s.whatsapp.net";
     if (deviceNum == 99) jid = user + ":99@hosted";
     deviceJids.push_back(jid);
   }

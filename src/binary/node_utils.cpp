@@ -1,5 +1,6 @@
 #include "binary/node_utils.h"
 
+#include "common.h"
 #include "wa_error.h"
 
 namespace wa::binary {
@@ -39,11 +40,7 @@ std::optional<uint64_t> getChildUInt(const BinaryNode& node, std::string_view ta
 
 void assertNodeErrorFree(const BinaryNode& n) {
   if (const BinaryNode* err = getChild(n, "error")) {
-    int code = 0;
-    try {
-      code = std::stoi(attrOr(*err, "code", "0"));
-    } catch (...) {
-    }
+    const int code = static_cast<int>(parseInt(attrOr(*err, "code", "0")).value_or(0));
     throw WaError(attrOr(*err, "text", "Unknown error"), code, toString(*err));
   }
 }
@@ -79,8 +76,7 @@ BinaryNode node(std::string tag, std::map<std::string, std::string> attrs) {
 BinaryNode node(std::string tag, std::map<std::string, std::string> attrs, Bytes content) {
   return BinaryNode{std::move(tag), std::move(attrs), std::move(content)};
 }
-BinaryNode node(std::string tag, std::map<std::string, std::string> attrs,
-                std::vector<BinaryNode> children) {
+BinaryNode node(std::string tag, std::map<std::string, std::string> attrs, std::vector<BinaryNode> children) {
   return BinaryNode{std::move(tag), std::move(attrs), std::move(children)};
 }
 
@@ -91,6 +87,17 @@ Bytes encodeBigEndian(uint64_t value, size_t t) {
     value >>= 8;
   }
   return a;
+}
+
+std::vector<proto::WebMessageInfo> getBinaryNodeMessages(const BinaryNode& node) {
+  std::vector<proto::WebMessageInfo> msgs;
+  for (const auto& item : getAllChildren(node)) {
+    if (item.tag != "message") continue;
+    const auto* bytes = std::get_if<Bytes>(&item.content);
+    proto::WebMessageInfo m;
+    if (bytes && m.ParseFromArray(bytes->data(), static_cast<int>(bytes->size()))) msgs.push_back(std::move(m));
+  }
+  return msgs;
 }
 
 }  // namespace wa::binary

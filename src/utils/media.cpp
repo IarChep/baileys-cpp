@@ -5,6 +5,7 @@
 
 #include "binary/jid.h"
 #include "binary/node_utils.h"
+#include "common.h"
 #include "utils/generics.h"
 #include "utils/http.h"
 #include "wa_error.h"
@@ -16,12 +17,11 @@ using binary::node;
 using google::protobuf::FieldDescriptor;
 
 namespace {
-constexpr size_t AES_CHUNK_SIZE = 16;
-constexpr size_t MAC_LENGTH = 10;
+constexpr size_t kAesChunkSize = 16;
+constexpr size_t kMacLength = 10;
 
-uint64_t toSmallestChunkSize(uint64_t n) { return n / AES_CHUNK_SIZE * AES_CHUNK_SIZE; }
+uint64_t toSmallestChunkSize(uint64_t n) { return n / kAesChunkSize * kAesChunkSize; }
 Bytes toBytes(const std::string& s) { return Bytes(s.begin(), s.end()); }
-std::string toStr(const Bytes& b) { return std::string(b.begin(), b.end()); }
 
 const std::map<std::string, std::string>& hkdfMapping() {
   static const std::map<std::string, std::string> m = {
@@ -90,15 +90,19 @@ MediaKeys getMediaKeys(const Bytes& mediaKey, const MediaType& type) {
 }
 
 Bytes readMediaInput(const MediaInput& input, const std::string& tlsCaFile) {
+  HttpOptions http;
+  http.tlsCaFile = tlsCaFile;
+  return readMediaInput(input, http);
+}
+
+Bytes readMediaInput(const MediaInput& input, const HttpOptions& http) {
   if (!input.filePath.empty()) {
     std::ifstream f(input.filePath, std::ios::binary);
     if (!f) throw WaError("cannot read media file: " + input.filePath, 400);
     return Bytes(std::istreambuf_iterator<char>(f), {});
   }
   if (!input.url.empty()) {
-    HttpOptions opts;
-    opts.tlsCaFile = tlsCaFile;
-    const HttpResult r = httpRequest("GET", input.url, "", opts);
+    const HttpResult r = httpRequest("GET", input.url, "", http);
     if (r.status < 200 || r.status >= 300)
       throw WaError("failed to fetch media from " + input.url + ": " +
                         (r.error.empty() ? "HTTP " + std::to_string(r.status) : r.error),
@@ -112,15 +116,30 @@ EncryptedMedia encryptMedia(const Bytes& plain, const MediaType& type, std::opti
   EncryptedMedia out;
   out.mediaKey = mediaKey ? *mediaKey : crypto::randomBytes(32);
   const MediaKeys keys = getMediaKeys(out.mediaKey, type);
-  out.encrypted = crypto::aesCbcEncrypt(plain, keys.cipherKey, keys.iv);
-  crypto::Sha256Stream hmac(&keys.macKey);
+  // One pass in cache-sized pieces: AES and the three hashes (plain,
+  // ciphertext MAC, ciphertext + MAC) see each piece while it is hot.
+  crypto::AesCbcStream aes(keys.cipherKey, keys.iv, true);
+  crypto::Sha256Stream plainSha, encSha, hmac(&keys.macKey);
   hmac.update(keys.iv);
-  hmac.update(out.encrypted);
+  out.encrypted.reserve(plain.size() + 16 + kMacLength);
+  auto emit = [&](const Bytes& ct) {
+    hmac.update(ct);
+    encSha.update(ct);
+    out.encrypted.insert(out.encrypted.end(), ct.begin(), ct.end());
+  };
+  constexpr size_t kPiece = 64 * 1024;
+  for (size_t off = 0; off < plain.size(); off += kPiece) {
+    const std::span<const uint8_t> piece(plain.data() + off, std::min(kPiece, plain.size() - off));
+    plainSha.update(piece);
+    emit(aes.update(piece));
+  }
+  emit(aes.finish());
   const Bytes mac = hmac.digest();
-  out.mac = Bytes(mac.begin(), mac.begin() + MAC_LENGTH);
+  out.mac = Bytes(mac.begin(), mac.begin() + kMacLength);
   out.encrypted.insert(out.encrypted.end(), out.mac.begin(), out.mac.end());
-  out.fileSha256 = crypto::sha256(plain);
-  out.fileEncSha256 = crypto::sha256(out.encrypted);
+  encSha.update(out.mac);
+  out.fileSha256 = plainSha.digest();
+  out.fileEncSha256 = encSha.digest();
   out.fileLength = plain.size();
   return out;
 }
@@ -133,7 +152,7 @@ MediaDecryptor::MediaDecryptor(const MediaKeys& keys, Sink sink, uint64_t startB
   if (startByte_) {
     const uint64_t chunk = toSmallestChunkSize(startByte_);
     if (chunk) {
-      startChunk_ = chunk - AES_CHUNK_SIZE;
+      startChunk_ = chunk - kAesChunkSize;
       bytesFetched_ = chunk;
       firstBlockIsIV_ = true;
     }
@@ -147,28 +166,28 @@ MediaDecryptor::MediaDecryptor(const MediaKeys& keys, Sink sink, uint64_t startB
 MediaDecryptor::~MediaDecryptor() = default;
 
 std::string MediaDecryptor::rangeHeader() const {
-  const uint64_t endChunk = endByte_ ? toSmallestChunkSize(endByte_) + AES_CHUNK_SIZE : 0;
+  const uint64_t endChunk = endByte_ ? toSmallestChunkSize(endByte_) + kAesChunkSize : 0;
   if (!startChunk_ && !endChunk) return "";
   return "bytes=" + std::to_string(startChunk_) + "-" + (endChunk ? std::to_string(endChunk) : "");
 }
 
-void MediaDecryptor::push(const Bytes& bytes) {
-  if (bytes.empty()) return;
+void MediaDecryptor::push(const Bytes& plain) {
+  if (plain.empty()) return;
   if (!ranged_) {
-    sink_(bytes.data(), bytes.size());
+    sink_(plain.data(), plain.size());
     return;
   }
-  const uint64_t len = bytes.size();
+  const uint64_t len = plain.size();
   const uint64_t start = bytesFetched_ >= startByte_ ? 0 : std::min<uint64_t>(startByte_ - bytesFetched_, len);
   uint64_t end = len;
   if (endByte_ && bytesFetched_ + len >= endByte_) end = endByte_ > bytesFetched_ ? endByte_ - bytesFetched_ : 0;
-  if (end > start) sink_(bytes.data() + start, end - start);
+  if (end > start) sink_(plain.data() + start, end - start);
   bytesFetched_ += len;
 }
 
-void MediaDecryptor::update(const uint8_t* chunk, size_t len) {
+void MediaDecryptor::update(std::span<const uint8_t> chunk) {
   Bytes data = std::move(remaining_);
-  data.insert(data.end(), chunk, chunk + len);
+  data.insert(data.end(), chunk.begin(), chunk.end());
   const size_t decryptLength = toSmallestChunkSize(data.size());
   remaining_.assign(data.begin() + decryptLength, data.end());
   data.resize(decryptLength);
@@ -176,30 +195,30 @@ void MediaDecryptor::update(const uint8_t* chunk, size_t len) {
   if (!aes_) {
     Bytes iv = keys_.iv;
     if (firstBlockIsIV_) {
-      iv.assign(data.begin(), data.begin() + AES_CHUNK_SIZE);
-      data.erase(data.begin(), data.begin() + AES_CHUNK_SIZE);
+      iv.assign(data.begin(), data.begin() + kAesChunkSize);
+      data.erase(data.begin(), data.begin() + kAesChunkSize);
     }
     // a ranged download that stops before EOF has no padding to strip
     aes_ = std::make_unique<crypto::AesCbcStream>(keys_.cipherKey, iv, false, endByte_ == 0);
   }
   if (hmac_) hmac_->update(data);
-  push(aes_->update(data.data(), data.size()));
+  push(aes_->update(data));
 }
 
 void MediaDecryptor::finish() {
   if (!aes_) throw WaError("media download returned no data", 404);
   if (hmac_) {
     // the file is ciphertext || mac(10): the MAC is what is left over
-    if (remaining_.size() != MAC_LENGTH) throw WaError("invalid media file: bad length", 500);
+    if (remaining_.size() != kMacLength) throw WaError("invalid media file: bad length", 500);
     const Bytes mac = hmac_->digest();
-    if (!crypto::constantTimeEqual(Bytes(mac.begin(), mac.begin() + MAC_LENGTH), remaining_))
+    if (!crypto::constantTimeEqual(Bytes(mac.begin(), mac.begin() + kMacLength), remaining_))
       throw WaError("media MAC mismatch", 500);
   }
   push(aes_->finish());
 }
 
 std::string getUrlFromDirectPath(const std::string& directPath, const std::string& host, const std::string& scheme) {
-  return scheme + "://" + (host.empty() ? DEF_MEDIA_HOST : host) + directPath;
+  return scheme + "://" + (host.empty() ? kDefaultMediaHost : host) + directPath;
 }
 
 namespace {
@@ -215,7 +234,8 @@ std::string hostOfUrl(const std::string& url) {
 void downloadContentFromMessage(const DownloadableMessage& media, const MediaType& type,
                                 const MediaDecryptor::Sink& sink, const MediaDownloadOptions& opts) {
   const std::string host = !opts.host.empty() ? opts.host : hostOfUrl(media.url);
-  const std::string url = !media.directPath.empty() ? getUrlFromDirectPath(media.directPath, host, opts.scheme) : media.url;
+  const std::string url =
+      !media.directPath.empty() ? getUrlFromDirectPath(media.directPath, host, opts.scheme) : media.url;
   if (url.empty()) throw WaError("No valid media URL or directPath present in message", 400);
 
   // IXWebSocket streams the body before the status is known, so an error
@@ -237,9 +257,10 @@ void downloadContentFromMessage(const DownloadableMessage& media, const MediaTyp
   MediaDecryptor dec(getMediaKeys(media.mediaKey, type), gated, opts.startByte, opts.endByte);
   HttpOptions http;
   http.tlsCaFile = opts.tlsCaFile;
+  http.proxy = opts.proxy;
   http.timeoutSecs = opts.timeoutSecs;
   http.headers = opts.headers;
-  http.headers["Origin"] = DEFAULT_ORIGIN;
+  http.headers["Origin"] = kDefaultOrigin;
   if (const std::string range = dec.rangeHeader(); !range.empty()) http.headers["Range"] = range;
 
   bool decrypting = true;
@@ -247,7 +268,7 @@ void downloadContentFromMessage(const DownloadableMessage& media, const MediaTyp
   const HttpResult r = httpRequest("GET", url, "", http, [&](const std::string& chunk) {
     if (!decrypting) return;
     try {
-      dec.update(reinterpret_cast<const uint8_t*>(chunk.data()), chunk.size());
+      dec.update({reinterpret_cast<const uint8_t*>(chunk.data()), chunk.size()});
     } catch (...) {
       failure = std::current_exception();
       decrypting = false;
@@ -264,8 +285,7 @@ void downloadContentFromMessage(const DownloadableMessage& media, const MediaTyp
 Bytes downloadContentFromMessage(const DownloadableMessage& media, const MediaType& type,
                                  const MediaDownloadOptions& opts) {
   Bytes out;
-  downloadContentFromMessage(
-      media, type, [&](const uint8_t* d, size_t n) { out.insert(out.end(), d, d + n); }, opts);
+  downloadContentFromMessage(media, type, [&](const uint8_t* d, size_t n) { out.insert(out.end(), d, d + n); }, opts);
   return out;
 }
 
@@ -382,8 +402,8 @@ BinaryNode encryptMediaRetryRequest(const WAMessageKey& key, const Bytes& mediaK
   proto::ServerErrorReceipt recp;
   recp.set_stanzaid(key.id);
   const Bytes iv = crypto::randomBytes(12);
-  const Bytes ciphertext = crypto::aesGcmEncrypt(toBytes(recp.SerializeAsString()), getMediaRetryKey(mediaKey), iv,
-                                                 toBytes(key.id));
+  const Bytes ciphertext =
+      crypto::aesGcmEncrypt(toBytes(recp.SerializeAsString()), getMediaRetryKey(mediaKey), iv, toBytes(key.id));
   BinaryNode rmr = node("rmr", {{"jid", key.remoteJid}, {"from_me", key.fromMe ? "true" : "false"}});
   if (!key.participant.empty()) rmr.attrs["participant"] = key.participant;
   return node("receipt", {{"id", key.id}, {"to", binary::jidNormalizedUser(meId)}, {"type", "server-error"}},
@@ -413,11 +433,7 @@ MediaRetryUpdate decodeMediaRetryNode(const BinaryNode& n) {
     ev.key.participant = binary::attrOr(*rmr, "participant");
   }
   if (const BinaryNode* err = binary::getChild(n, "error")) {
-    int code = 0;
-    try {
-      code = std::stoi(binary::attrOr(*err, "code", "0"));
-    } catch (...) {
-    }
+    const int code = static_cast<int>(parseInt(binary::attrOr(*err, "code", "0")).value_or(0));
     ev.error = "Failed to re-upload media (" + std::to_string(code) + ")";
     ev.errorCode = getStatusCodeForMediaRetry(code);
   } else {

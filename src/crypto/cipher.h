@@ -1,28 +1,49 @@
 #pragma once
+#include <initializer_list>
+#include <span>
+
 #include "common.h"
 
 // Symmetric primitives over mbedTLS. Every function throws std::runtime_error
 // on failure (including authentication/padding failures on decrypt).
 namespace wa::crypto {
-Bytes randomBytes(size_t n);  // CSPRNG (mbedTLS CTR-DRBG, thread-safe)
-Bytes sha256(const Bytes& data);
-Bytes sha512(const Bytes& data);
-Bytes md5(const Bytes& data);
-Bytes hmacSha256(const Bytes& key, const Bytes& data);
-Bytes hmacSha512(const Bytes& key, const Bytes& data);
-Bytes hkdf(const Bytes& ikm, size_t length, const Bytes& salt, const Bytes& info);
+[[nodiscard]] Bytes randomBytes(size_t n);  // CSPRNG (mbedTLS CTR-DRBG, thread-safe)
+[[nodiscard]] Bytes sha256(const Bytes& data);
+[[nodiscard]] Bytes sha512(const Bytes& data);
+[[nodiscard]] Bytes md5(const Bytes& data);
+[[nodiscard]] Bytes hmacSha256(const Bytes& key, const Bytes& data);
+[[nodiscard]] Bytes hmacSha512(const Bytes& key, const Bytes& data);
+[[nodiscard]] Bytes hkdf(const Bytes& ikm, size_t length, const Bytes& salt, const Bytes& info);
 // AES-256-GCM; 16-byte tag appended to ciphertext (matches Baileys aesEncryptGCM)
-Bytes aesGcmEncrypt(const Bytes& plaintext, const Bytes& key, const Bytes& iv, const Bytes& aad);
-Bytes aesGcmDecrypt(const Bytes& ciphertext, const Bytes& key, const Bytes& iv, const Bytes& aad);
+[[nodiscard]] Bytes aesGcmEncrypt(const Bytes& plaintext, const Bytes& key, const Bytes& iv, const Bytes& aad);
+[[nodiscard]] Bytes aesGcmDecrypt(const Bytes& ciphertext, const Bytes& key, const Bytes& iv, const Bytes& aad);
 // AES-256-CBC with PKCS#7 padding (Node's 'aes-256-cbc' default; Signal messages)
-Bytes aesCbcEncrypt(const Bytes& plaintext, const Bytes& key, const Bytes& iv);
-Bytes aesCbcDecrypt(const Bytes& ciphertext, const Bytes& key, const Bytes& iv);
+[[nodiscard]] Bytes aesCbcEncrypt(const Bytes& plaintext, const Bytes& key, const Bytes& iv);
+[[nodiscard]] Bytes aesCbcDecrypt(const Bytes& ciphertext, const Bytes& key, const Bytes& iv);
 // AES-256-CTR (encrypt == decrypt; Baileys aesEncryptCTR / aesDecryptCTR)
-Bytes aesCtr(const Bytes& data, const Bytes& key, const Bytes& iv);
+[[nodiscard]] Bytes aesCtr(const Bytes& data, const Bytes& key, const Bytes& iv);
 // PBKDF2-HMAC-SHA256
-Bytes pbkdf2Sha256(const Bytes& password, const Bytes& salt, uint32_t iterations, size_t length);
+[[nodiscard]] Bytes pbkdf2Sha256(const Bytes& password, const Bytes& salt, uint32_t iterations, size_t length);
 // Constant-time equality (MAC checks).
-bool constantTimeEqual(const Bytes& a, const Bytes& b);
+[[nodiscard]] bool constantTimeEqual(const Bytes& a, const Bytes& b);
+
+// HMAC-SHA256 with the key absorbed once: every further MAC under the same
+// key (HKDF expand blocks, Signal chain keys) costs two compressions less.
+class HmacSha256 {
+ public:
+  explicit HmacSha256(std::span<const uint8_t> key);
+  ~HmacSha256();  // wipes the key state
+  HmacSha256(const HmacSha256&) = delete;
+  HmacSha256& operator=(const HmacSha256&) = delete;
+  [[nodiscard]] Bytes mac(std::span<const uint8_t> data) const { return mac({data}); }
+  // over the concatenation of `parts`
+  [[nodiscard]] Bytes mac(std::initializer_list<std::span<const uint8_t>> parts) const;
+
+ private:
+  // mbedtls_sha256_context after the ipad / opad block (not exposed here)
+  alignas(16) unsigned char inner_[128];
+  alignas(16) unsigned char outer_[128];
+};
 
 // ---- streaming (media files) ----
 
@@ -34,7 +55,7 @@ class AesCbcStream {
   ~AesCbcStream();
   AesCbcStream(const AesCbcStream&) = delete;
   AesCbcStream& operator=(const AesCbcStream&) = delete;
-  Bytes update(const uint8_t* data, size_t len);
+  [[nodiscard]] Bytes update(std::span<const uint8_t> input);
   Bytes finish();
 
  private:
@@ -48,8 +69,7 @@ class Sha256Stream {
   ~Sha256Stream();
   Sha256Stream(const Sha256Stream&) = delete;
   Sha256Stream& operator=(const Sha256Stream&) = delete;
-  void update(const uint8_t* data, size_t len);
-  void update(const Bytes& b) { update(b.data(), b.size()); }
+  void update(std::span<const uint8_t> data);
   Bytes digest();
 
  private:

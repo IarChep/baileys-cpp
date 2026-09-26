@@ -12,10 +12,8 @@ struct SignalError : std::runtime_error {
 };
 
 struct UntrustedIdentityKeyError : SignalError {
-  UntrustedIdentityKeyError(std::string addr, Bytes identityKey)
-      : SignalError("UntrustedIdentityKeyError: " + addr),
-        addr(std::move(addr)),
-        identityKey(std::move(identityKey)) {}
+  UntrustedIdentityKeyError(std::string address, Bytes key)
+      : SignalError("UntrustedIdentityKeyError: " + address), addr(std::move(address)), identityKey(std::move(key)) {}
   std::string addr;
   Bytes identityKey;
 };

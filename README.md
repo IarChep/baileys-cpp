@@ -8,8 +8,8 @@ same events, and a Baileys-compatible auth folder.
 [the roadmap](docs/superpowers/plans/2026-09-24-baileys-cpp-roadmap.md) is
 done.** It logs in with a QR code or a pairing code, sends and receives
 messages and media, syncs history and app state, and covers groups,
-communities, channels and WhatsApp Business. What is deliberately left out is
-listed [at the end of this file](#not-ported).
+communities, channels and WhatsApp Business, through proxies if you want.
+What is deliberately left out is listed [at the end of this file](#not-ported).
 
 **The Signal protocol is implemented in C++** (`src/signal/`). It ports
 libsignal-node, the implementation Baileys uses: X3DH sessions, the Double
@@ -31,8 +31,8 @@ to Baileys), uploaded to the `media_conn` hosts and sent; incoming media is
 downloaded and decrypted (MAC checked, byte ranges supported), and expired
 media is re-requested from the phone automatically. Like Baileys, image
 thumbnails and sizes, audio durations and voice-note waveforms are computed
-when you do not pass them; video thumbnails need a video decoder, so pass
-`jpegThumbnail` for videos yourself.
+when you do not pass them. Video thumbnails come from a pluggable
+`utils::VideoThumbnailer` (see [Video thumbnails](#video-thumbnails)).
 
 **Chats work (M4).** History sync (`MessagingHistorySet`, inline bootstrap
 payloads and downloaded blobs, LID mappings, tc-tokens), app-state sync
@@ -63,8 +63,20 @@ Baileys without link-preview-js); image thumbnails, profile pictures, audio
 durations and voice-note waveforms; Baileys' event buffer (`ev.buffer()` /
 `ev.flush()`, `eventBuffer().process()`); WAM analytics (`encodeWAM`,
 `sendWAMBuffer`); `mediaCache`, `CacheableKeyStore`
-(makeCacheableSignalKeyStore), `Browsers`, a custom log sink, and the poll /
-event / receipt / reaction helpers of `Utils/messages.ts`.
+(makeCacheableSignalKeyStore), `Browsers`, and the poll / event / receipt /
+reaction helpers of `Utils/messages.ts`.
+
+**Networking and pluggable parts.** The WebSocket and HTTP clients are
+built on mbedTLS (`src/net/`) and go through proxies like Baileys' `agent` /
+`fetchAgent`: HTTP CONNECT (to the proxy in clear or over TLS), SOCKS4/4a and
+SOCKS5/5h, with credentials. `options.headers` are added to the WebSocket
+handshake and HTTP requests. Compared with the IXWebSocket client it replaced,
+it matches or beats it in every benchmark (same latency, several times the
+throughput on small messages) and sends what Baileys sends
+([bench/README.md](bench/README.md)). The socket's caches (`msgRetryCounterCache`,
+`userDevicesCache`, `callOfferCache`, `placeholderResendCache`, as
+`utils::CacheStore`), its Signal layer (`makeSignalRepository`) and its logger
+(`Config::logger`) can be replaced.
 
 ## Dependencies
 
@@ -75,8 +87,8 @@ Third-party code lives in `third_party/` as **git submodules**, pinned in
 
 | Submodule | Version | Used for | License |
 |---|---|---|---|
-| `third_party/mbedtls` ([Mbed-TLS/mbedtls](https://github.com/Mbed-TLS/mbedtls)) | 3.6.7 LTS | AES-GCM/CBC, SHA-256/512, HMAC, HKDF, MD5, CSPRNG, and TLS for the WebSocket | Apache-2.0 / GPL-2.0+ |
-| `third_party/IXWebSocket` ([machinezone/IXWebSocket](https://github.com/machinezone/IXWebSocket)) | v11.4.5 | WebSocket client (TLS via mbedTLS) | BSD-3-Clause |
+| `third_party/mbedtls` ([Mbed-TLS/mbedtls](https://github.com/Mbed-TLS/mbedtls)) | 3.6.7 LTS | AES-GCM/CBC, SHA-256/512, HMAC, HKDF, MD5, CSPRNG, and TLS for the WebSocket and HTTP clients | Apache-2.0 / GPL-2.0+ |
+| `third_party/IXWebSocket` ([machinezone/IXWebSocket](https://github.com/machinezone/IXWebSocket)) | v11.4.5 | tests only: the fake WA server's WebSocket/HTTP servers | BSD-3-Clause |
 | `third_party/yyjson` ([ibireme/yyjson](https://github.com/ibireme/yyjson)) | 0.13.0 | `creds.json`, Signal session and sender-key records | MIT |
 | `third_party/monocypher` ([LoupVaillant/Monocypher](https://github.com/LoupVaillant/Monocypher)) | 4.0.3 | Curve25519 field/group arithmetic under our X25519 + XEdDSA | CC0 / BSD-2-Clause |
 | `third_party/qrcodegen` ([nayuki/QR-Code-generator](https://github.com/nayuki/QR-Code-generator)) | master `3c6d0b3` | terminal QR | MIT |
@@ -84,7 +96,13 @@ Third-party code lives in `third_party/` as **git submodules**, pinned in
 | `third_party/opus` ([xiph/opus](https://github.com/xiph/opus)) | v1.5.2 | voice-note waveforms (Ogg/Opus decoding); `-DBAILEYS_WITH_OPUS=OFF` drops it | BSD-3-Clause |
 | `third_party/googletest` ([google/googletest](https://github.com/google/googletest)) | v1.15.2 | tests only | BSD-3-Clause |
 
-Protobuf (WAProto) and zlib (compressed stanzas) come from the system.
+Protobuf (WAProto) and zlib (compressed stanzas, gzip responses) come from
+the system. mbedTLS is built with `MBEDTLS_THREADING_C`
+([`third_party/mbedtls_user_config.h`](third_party/mbedtls_user_config.h)):
+TLS sessions run on several threads at once. Video thumbnails use the
+platform's decoders (Media Foundation, GStreamer) or an `ffmpeg` executable at
+run time when there is one; none of them is required. libsodium is an
+optional, faster backend for the curve math (`BAILEYS_WITH_SODIUM`).
 
 ## Building
 
@@ -107,18 +125,22 @@ The build produces one library, `libbaileys-cpp` (CMake target
 
 | Option | Default | Effect |
 |---|---|---|
-| `BAILEYS_BUILD_TESTS` | ON when top-level | unit + E2E tests (needs googletest) |
+| `BAILEYS_BUILD_TESTS` | ON when top-level | unit + E2E tests (needs googletest and IXWebSocket) |
 | `BAILEYS_BUILD_EXAMPLES` | ON when top-level | the programs in `examples/` |
+| `BAILEYS_WITH_GSTREAMER` | OFF | video thumbnails through GStreamer (`pkg-config`: gstreamer-1.0, -app, -video) |
 | `BAILEYS_SHARED` | OFF | build `libbaileys-cpp.so` instead of a static archive |
 | `BAILEYS_WITH_OPUS` | ON | Opus decoding for exact voice-note duration/waveform |
+| `BAILEYS_WITH_SODIUM` | OFF | Curve25519 math (X25519, XEdDSA) through the system libsodium ≥ 1.0.18 instead of Monocypher: 2.5–4× faster curve operations, ~45% more group messages/s and 1.7× faster new sessions on 64-bit CPUs ([bench](bench/README.md#library-under-load)) |
 | `BAILEYS_INSTALL` | ON when top-level | `cmake --install` rules (library + headers) |
+| `BAILEYS_BUILD_BENCH` | OFF | networking benchmarks against IXWebSocket ([bench/README.md](bench/README.md)) |
+| `BAILEYS_WARNINGS` | ON when top-level | `-Wall -Wextra -Wpedantic -Wshadow -Wold-style-cast ...` (`/W4` on MSVC) for our targets |
+| `BAILEYS_WERROR` | OFF | treat those warnings as errors |
 
 Tests and examples build by default when baileys-cpp is the top-level project. To
 bump a dependency, check out the new tag inside its submodule, then commit the
 submodule pointer and update the version in `.gitmodules` and the table above.
 
-**TLS trust anchors.** IXWebSocket's mbedTLS backend cannot read the OS trust
-store on Linux or Android. `Config::tlsCaFile` takes a PEM file path or PEM
+**TLS trust anchors.** mbedTLS cannot read the OS trust store. `Config::tlsCaFile` takes a PEM file path or PEM
 text. When it is empty, the usual Linux bundle paths are probed (for example
 `/etc/ssl/certs/ca-certificates.crt`). Mobile apps should pass their own
 bundle. `"NONE"` turns TLS verification off. The Noise layer still pins
@@ -129,8 +151,9 @@ WhatsApp's certificate chain either way.
 The library has no executable of its own; `examples/` holds small programs
 built on it (`build/examples/<name>`). All of them share the same login flow
 (`examples/common/`): QR code in the terminal or `--pair PHONE` for a pairing
-code, `--auth DIR` for the auth folder (default `auth_info/`), `--verbose` for
-protocol logs, reconnect with backoff, Ctrl+C to quit.
+code, `--auth DIR` for the auth folder (default `auth_info/`), `--proxy URL`
+for a proxy (`socks5h://…`, `http://…`), `--verbose` for protocol logs,
+reconnect with backoff, Ctrl+C to quit.
 
 | Example | What it shows |
 |---|---|
@@ -175,7 +198,11 @@ Each command-style example prints its usage with `--help`. Set
 `creds.json` plus one file per key (`pre-key-1.json`, `session-….json`, …),
 and every file is written atomically with mode 0600. A folder created by
 Baileys works here, and one created here works in Baileys. Both directions are
-covered by the tests.
+covered by the tests. Each key file is also `fsync`ed before it replaces the
+old one, so an acked message's session update survives a power cut. That is
+one sync per incoming message, which costs milliseconds on SD cards and eMMC;
+`MultiFileAuthState(folder, {.fsync = false})` skips it as Baileys does
+(`creds.json` is always synced).
 
 Exit conditions:
 
@@ -195,7 +222,7 @@ target_link_libraries(my_app PRIVATE baileys::baileys-cpp)
 or build it shared and install it (`-DBAILEYS_SHARED=ON`, then
 `cmake --install build --prefix /opt/baileys`) and compile against
 `/opt/baileys/include/baileys-cpp` with `-lbaileys-cpp -lprotobuf`. The static
-archive needs the bundled mbedTLS/IXWebSocket/monocypher libraries next to it,
+archive needs the bundled mbedTLS/monocypher/stb libraries next to it,
 so for static linking use `add_subdirectory`. `#include "baileys.h"` pulls in
 the whole public API.
 
@@ -240,6 +267,58 @@ one per Baileys event name.
 Listeners run on the socket's worker thread. They may call `sock.query(...)`
 and other blocking methods.
 
+Proxies, extra headers, caches, the Signal layer and logging are options too:
+
+```cpp
+wa::auth::Config cfg;
+cfg.agent = "socks5h://user:pass@proxy.example:1080";  // the WebSocket
+cfg.fetchAgent = "http://proxy.example:3128";          // uploads, downloads, link previews
+cfg.options.headers["X-Trace"] = "1";                  // handshake + every HTTP request
+cfg.userDevicesCache = std::make_shared<MyRedisCache<std::vector<wa::JidWithDevice>>>();  // a utils::CacheStore
+cfg.makeSignalRepository = [](auto creds, auto& keys, auto pnToLid) {
+  return std::make_unique<MySignalRepository>(creds, keys, pnToLid);  // subclass of signal::SignalRepository
+};
+cfg.logger = [](wa::log::Level level, const std::string& msg) { /* this socket's logs */ };
+```
+
+### Video thumbnails
+
+WhatsApp shows a small blurred JPEG of a video until it loads. Baileys makes
+it with the `ffmpeg` executable. Here that is one implementation of
+`utils::VideoThumbnailer` (`src/utils/video_thumbnail.h`), and
+`Config::videoThumbnailer` takes any of them:
+
+| Thumbnailer | Where | Decodes with |
+|---|---|---|
+| `makeMediaFoundationVideoThumbnailer()` | Windows | the system's Media Foundation decoders (H.264 always; HEVC/VP9/AV1 with the Store extensions); RGB32, or NV12/I420 when there is no converter |
+| `makeGStreamerVideoThumbnailer()` | Linux, embedded boards | installed GStreamer plugins: gst-libav, openh264, VA-API, v4l2 hardware decoders; build with `-DBAILEYS_WITH_GSTREAMER=ON` |
+| `makeFfmpegVideoThumbnailer(path)` | anywhere | the `ffmpeg` executable, like Baileys |
+| `defaultVideoThumbnailer()` | default | the above in that order, the first that works |
+
+`nullptr` turns thumbnails off. Without a thumbnail a video is still sent, as
+in Baileys, and `MediaMessageInput::jpegThumbnail` always wins. For another
+platform API, implement the interface: it receives the bytes (and the file
+path when the video was given as a file). `VideoFile` gives a path for
+file-based APIs, and `jpegThumbnailFromPixels` turns a decoded frame (RGB,
+RGBA, BGRA, BGRX, NV12, I420, any stride, bottom-up) into the JPEG:
+
+```cpp
+struct AndroidThumbnailer : wa::utils::VideoThumbnailer {  // e.g. MediaMetadataRetriever over JNI
+  std::optional<wa::Bytes> thumbnail(const wa::utils::VideoSource& video, int width) override {
+    wa::utils::VideoFile file(video);
+    Bitmap bmp = retrieverFrameAtTime(file.path(), 0);  // your platform call
+    return wa::utils::jpegThumbnailFromPixels(
+        {.pixels = bmp.data, .width = bmp.w, .height = bmp.h, .stride = bmp.stride,
+         .format = wa::utils::RawFrame::Format::RGBA}, width);
+  }
+};
+cfg.videoThumbnailer = wa::utils::makeFallbackVideoThumbnailer(
+    {std::make_shared<AndroidThumbnailer>(), wa::utils::defaultVideoThumbnailer()});
+```
+
+Known issue: the system's gst-libav 1.24 (Ubuntu 24.04) leaks about 500 bytes
+per H.264/MPEG-4 decode inside `avdec_*`, with plain `gst-launch-1.0` too.
+
 ## Tests
 
 | Suite | What it covers |
@@ -255,6 +334,7 @@ and other blocking methods.
 | `messages` | Message pipeline against vectors produced by Baileys (`tests/interop/messages_vectors.json`): `decodeMessageNode`, ack stanzas, poll-vote / event-response decryption, `extractGroupMetadata`, `processMessage` events, `cleanMessage`, protobufjs JSON of stored protos; sending: `generateWAMessageContent` for every content type (byte-identical protos), quotes/ephemeral, forwards, message types, participant hash, reporting tokens; retry manager, caches, tc-tokens |
 | `media` | Media keys for every type, encryption byte-identical to Baileys' `encryptedStream`, streamed and ranged decryption, MAC/padding tampering, upload tokens, media re-upload request/notification vectors, media message building (documents, voice notes, round videos, newsletter uploads) |
 | `e2e` | **Whole login flow, message reception, sending and media against a local fake WA server** (see below) |
+| `net` | URL parsing; the HTTP client (lengths, chunked, gzip, redirects, streaming, timeouts); TLS verification (CA, host name, `NONE`); HTTP and WebSocket through HTTP CONNECT, HTTPS CONNECT (TLS in TLS), SOCKS4a and SOCKS5 proxies with and without credentials; WebSocket echo against IXWebSocket's server, close codes, cancellation |
 | `signal` | Signal port against vectors from the JS reference (`tests/interop/vectors.json`) plus C++↔C++ sessions and groups |
 | `signal_interop` | **Live conversation with the JS reference stack** (skipped without Node) |
 
@@ -276,7 +356,9 @@ only), and the resend triggered by its retry receipt. For media, a local HTTP
 CDN takes uploads (auth + token checked) and serves downloads with byte
 ranges: an image and a document are sent, decrypted by the peer, downloaded,
 and after the CDN "expires" the image the socket asks the phone to re-upload
-it and downloads it from the new path. It also checks that a bad HMAC is fatal and nothing gets saved,
+it and downloads it from the new path. One test logs in through a SOCKS5 proxy
+(`agent`) and moves media through an HTTP CONNECT proxy (`fetchAgent`);
+another plugs in its own caches, Signal repository and logger. It also checks that a bad HMAC is fatal and nothing gets saved,
 that `failure 401` stops reconnecting, and that a wrong certificate root is
 rejected. Only the pinned root key differs from production: the test sets it
 through `Config::noiseCertRootKey`.
@@ -319,8 +401,9 @@ src/signal/   Signal protocol: sessions (X3DH, Double Ratchet), group sender key
 src/json.*    thin yyjson wrapper
 src/binary/   WABinary node codec, token dictionaries, JIDs
 src/noise/    Noise XX handshake + transport framing
+src/net/      TCP, proxies (HTTP CONNECT, SOCKS4/5), TLS client sessions (mbedTLS)
 src/auth/     creds (Baileys creds.json), key store + auth folder, pre-keys, registration/login/pairing
-src/socket/   IXWebSocket client, WASocket (worker thread, query(), events, timers), USync,
+src/socket/   WebSocket client, WASocket (worker thread, query(), events, timers), USync,
               WA version fetch, mex (GraphQL); socket layers: chats, groups,
               newsletter, messages_send, messages_recv, business, communities
 src/types/    WAMessage/WAMessageKey, contacts, groups, calls, event structs
@@ -328,7 +411,7 @@ src/utils/    message pipeline (Baileys Utils/*): decode/decrypt, processMessage
               retry manager, tc-tokens, group metadata, protobufjs-style JSON,
               media crypto/upload/download, HTTP client, app-state sync (LTHash,
               patches), history sync, event buffer, business, link previews,
-              image thumbnails, audio duration/waveform
+              image/video thumbnails, audio duration/waveform, CacheStore
 src/wam/      WAM analytics encoding (event table generated from Baileys)
 src/baileys.h umbrella header of the public API
 examples/     programs built on the library (see Examples); common/ holds the
@@ -336,12 +419,43 @@ examples/     programs built on the library (see Examples); common/ holds the
 tests/        unit tests, E2E tests against a fake server, Baileys interop vectors
 ```
 
+## Code style
+
+- **Names.** Types, enums and namespaces used as enums: `PascalCase`. Functions,
+  variables, parameters: `camelCase`; private members end in `_`. Constants:
+  `kCamelCase` (`kDefaultOrigin`, `kSWhatsAppNet`). `enum class` values:
+  `PascalCase` (`ChainType::Sending`); plain-enum constants: `kCamelCase`
+  (`DisconnectReason::kConnectionClosed`). Macros only as `BAILEYS_*`. No
+  `ALL_CAPS` identifiers, since Windows and POSIX headers define macros like
+  `DELETE`, `ERROR` and `IN`.
+  Protobuf types keep the generated names (`proto::Message_ImageMessage`).
+- **Baileys names.** Code ported from TypeScript can keep Baileys' spelling of
+  the public constants (`DEFAULT_ORIGIN`, `S_WHATSAPP_NET`, ...): they are
+  aliases in [src/baileys_compat.h](src/baileys_compat.h), included by
+  `baileys.h`.
+- **Formatting.** [.clang-format](.clang-format) (Google style, 120 columns):
+  `clang-format -i $(git ls-files 'src/*.cpp' 'src/*.h' 'tests/*.cpp' 'tests/*.h' 'examples/*.cpp' 'bench/*.cpp')`.
+  Data tables sit between `// clang-format off` and `// clang-format on`. The
+  bulk reformat is listed in [.git-blame-ignore-revs](.git-blame-ignore-revs):
+  `git config blame.ignoreRevsFile .git-blame-ignore-revs`.
+- **Static analysis.** [.clang-tidy](.clang-tidy) enables `bugprone-*`,
+  `performance-*` and a few `cppcoreguidelines`/`modernize` checks:
+  `run-clang-tidy -p build 'src/.*\.cpp$'` (uses the build's
+  `compile_commands.json`). `src/` is clean; so is a
+  `-DBAILEYS_WERROR=ON` build with GCC and Clang.
+- **Idioms.** Resource owners are non-copyable (rule of five), results that must
+  not be dropped are `[[nodiscard]]`, byte views are `std::span<const uint8_t>`,
+  number parsing goes through `wa::parseInt`/`parseUint` (`std::from_chars`,
+  no exceptions) and cleanup through `wa::ScopeExit`.
+
 ## Not ported
 
-- **Video thumbnails** (Baileys runs ffmpeg): pass `jpegThumbnail` for videos.
-- **Proxies** (`agent` / `fetchAgent`): IXWebSocket has no client proxy
-  support.
-- **Pluggable caches and Signal repository** (`msgRetryCounterCache`,
-  `userDevicesCache`, `makeSignalRepository`, ...): the port uses its own
-  in-memory caches; the key store (`SignalKeyStore`) is pluggable.
-- Node-specific options (`options` for fetch, `printQRInTerminal`, `mobile`).
+Everything in Baileys' public API is ported. What remains is Node-specific:
+
+- `printQRInTerminal` and `mobile`: Baileys itself only warns about the first
+  and rejects the second. Print `ConnectionUpdate::qr` yourself (the examples
+  do).
+- Node agents and `fetch` options beyond `headers`: proxies are URLs
+  (`Config::agent`, `Config::fetchAgent`), and `Config::options.headers` is the
+  part of `options` that applies here.
+- Pino-style child loggers: `Config::logger` receives level + message.

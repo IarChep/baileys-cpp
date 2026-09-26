@@ -9,8 +9,8 @@
 // Baileys persists protobuf values (e.g. app-state-sync-key) in the key store.
 namespace wa::utils {
 
-std::string protoToJson(const google::protobuf::Message& msg);
+[[nodiscard]] std::string protoToJson(const google::protobuf::Message& msg);
 // Unknown fields are ignored. Returns false on malformed input.
-bool protoFromJson(std::string_view json, google::protobuf::Message* msg);
+[[nodiscard]] bool protoFromJson(std::string_view json, google::protobuf::Message* msg);
 
 }  // namespace wa::utils

@@ -1,6 +1,7 @@
 #include "socket/messages_recv.h"
 
 #include <cctype>
+#include <charconv>
 #include <map>
 #include <thread>
 
@@ -8,6 +9,7 @@
 #include "auth/validate_connection.h"
 #include "binary/jid.h"
 #include "binary/node_utils.h"
+#include "common.h"
 #include "json.h"
 #include "logger.h"
 #include "utils/decode_wa_message.h"
@@ -24,14 +26,14 @@ using binary::attrOr;
 using binary::BinaryNode;
 using binary::getChild;
 using binary::getChildren;
+using binary::kSWhatsAppNet;
 using binary::node;
-using binary::S_WHATSAPP_NET;
 using namespace binary;  // jid helpers
 using Stub = proto::WebMessageInfo_StubType;
 
 namespace {
-constexpr int64_t PLACEHOLDER_MAX_AGE_SECONDS = 14 * 24 * 60 * 60;  // Defaults
-constexpr int64_t STATUS_EXPIRY_SECONDS = 24 * 60 * 60;
+constexpr int64_t kPlaceholderMaxAgeSeconds = 14 * 24 * 60 * 60;  // Defaults
+constexpr int64_t kStatusExpirySeconds = 24 * 60 * 60;
 
 std::optional<std::string> optAttr(const BinaryNode& n, const char* k) {
   std::string v = attrOr(n, k);
@@ -39,13 +41,7 @@ std::optional<std::string> optAttr(const BinaryNode& n, const char* k) {
   return v;
 }
 
-int64_t toInt(const std::string& s, int64_t fallback = 0) {
-  try {
-    return std::stoll(s);
-  } catch (...) {
-    return fallback;
-  }
-}
+int64_t toInt(const std::string& s, int64_t fallback = 0) { return parseInt(s).value_or(fallback); }
 
 std::string contentText(const BinaryNode& n) {
   if (auto* b = std::get_if<Bytes>(&n.content)) return std::string(b->begin(), b->end());
@@ -63,8 +59,10 @@ std::string upper(std::string s) {
 
 MessagesRecvSocket::MessagesRecvSocket(auth::Config cfg, auth::AuthState& auth)
     : MessagesSendSocket(std::move(cfg), auth),
-      msgRetryCache_(1h),       // DEFAULT_CACHE_TTLS.MSG_RETRY
-      callOfferCache_(5min),    // DEFAULT_CACHE_TTLS.CALL_OFFER
+      msgRetryCache_(config().msgRetryCounterCache ? config().msgRetryCounterCache
+                                                   : utils::makeMemoryCacheStore<int>(utils::kMsgRetryTtl)),
+      callOfferCache_(config().callOfferCache ? config().callOfferCache
+                                              : utils::makeMemoryCacheStore<WACallEvent>(utils::kCallOfferTtl)),
       identityAssertDebounce_(5s) {
   for (const std::string& jid : utils::readTcTokenIndex(keys())) tcTokenKnownJids_.insert(jid);
 
@@ -120,7 +118,8 @@ MessagesRecvSocket::MessagesRecvSocket(auth::Config cfg, auth::AuthState& auth)
       if (pending) {
         try {
           flushTcTokenIndex();
-        } catch (...) {  // best effort
+        } catch (const std::exception& e) {  // best effort
+          log::debug(std::string("tc-token index not saved: ") + e.what());
         }
       }
       sendActiveReceipts_ = false;
@@ -141,9 +140,9 @@ void MessagesRecvSocket::sendMessageAck(const BinaryNode& n, int errorCode) {
 
 void MessagesRecvSocket::rejectCall(const std::string& callId, const std::string& callFrom) {
   const auto me = user();
-  query(node("call", {{"from", me ? me->id : ""}, {"to", callFrom}},
-             std::vector<BinaryNode>{
-                 node("reject", {{"call-id", callId}, {"call-creator", callFrom}, {"count", "0"}})}));
+  query(
+      node("call", {{"from", me ? me->id : ""}, {"to", callFrom}},
+           std::vector<BinaryNode>{node("reject", {{"call-id", callId}, {"call-creator", callFrom}, {"count", "0"}})}));
 }
 
 void MessagesRecvSocket::sendRetryRequest(const BinaryNode& n, bool forceIncludeKeys) {
@@ -161,17 +160,17 @@ void MessagesRecvSocket::sendRetryRequest(const BinaryNode& n, bool forceInclude
       mgr->markRetryFailed(msgId);
       return;
     }
-    msgRetryCache_.set(cacheKey, mgr->incrementRetryCount(msgId));
+    msgRetryCache_->set(cacheKey, mgr->incrementRetryCount(msgId));
   } else {
-    const int retryCount = msgRetryCache_.get(cacheKey).value_or(0);
+    const int retryCount = msgRetryCache_->get(cacheKey).value_or(0);
     if (retryCount >= config().maxMsgRetryCount) {
       log::debug("reached retry limit, clearing " + msgId);
-      msgRetryCache_.del(cacheKey);
+      msgRetryCache_->del(cacheKey);
       return;
     }
-    msgRetryCache_.set(cacheKey, retryCount + 1);
+    msgRetryCache_->set(cacheKey, retryCount + 1);
   }
-  const int retryCount = msgRetryCache_.get(cacheKey).value_or(1);
+  const int retryCount = msgRetryCache_->get(cacheKey).value_or(1);
   const std::string fromJid = attrOr(n, "from");
 
   bool shouldRecreateSession = false;
@@ -251,27 +250,28 @@ void MessagesRecvSocket::sendRetryRequest(const BinaryNode& n, bool forceInclude
       c.me->id);
 }
 
-std::string MessagesRecvSocket::fetchMessageHistory(int count, const WAMessageKey& oldest, int64_t oldestTsMs) {
+std::string MessagesRecvSocket::fetchMessageHistory(int count, const WAMessageKey& oldestMsgKey,
+                                                    int64_t oldestMsgTimestamp) {
   if (!user()) throw WaError("Not authenticated", 401);
   proto::Message_PeerDataOperationRequestMessage pdo;
   auto* req = pdo.mutable_historysyncondemandrequest();
-  req->set_chatjid(oldest.remoteJid);
-  req->set_oldestmsgfromme(oldest.fromMe);
-  req->set_oldestmsgid(oldest.id);
-  req->set_oldestmsgtimestampms(oldestTsMs);
+  req->set_chatjid(oldestMsgKey.remoteJid);
+  req->set_oldestmsgfromme(oldestMsgKey.fromMe);
+  req->set_oldestmsgid(oldestMsgKey.id);
+  req->set_oldestmsgtimestampms(oldestMsgTimestamp);
   req->set_ondemandmsgcount(count);
   pdo.set_peerdataoperationrequesttype(proto::Message_PeerDataOperationRequestType_HISTORY_SYNC_ON_DEMAND);
   return sendPeerDataOperationMessage(pdo);
 }
 
-void MessagesRecvSocket::requestPlaceholderResend(const WAMessageKey& key, std::optional<WAMessage> msgData,
+void MessagesRecvSocket::requestPlaceholderResend(const WAMessageKey& key, const std::optional<WAMessage>& msgData,
                                                   std::function<void(const std::string&)> onRequested) {
   if (!user()) throw WaError("Not authenticated", 401);
   if (placeholderResendCache().has(key.id)) {
     log::debug("already requested resend for " + key.id);
     return;
   }
-  placeholderResendCache().set(key.id, std::move(msgData));
+  placeholderResendCache().set(key.id, msgData);
 
   schedule(2s, [this, key, onRequested = std::move(onRequested)]() {
     if (!placeholderResendCache().has(key.id)) {
@@ -297,12 +297,12 @@ void MessagesRecvSocket::requestPlaceholderResend(const WAMessageKey& key, std::
 }
 
 bool MessagesRecvSocket::willSendMessageAgain(const std::string& id, const std::string& participant) {
-  return msgRetryCache_.get(id + ":" + participant).value_or(0) < config().maxMsgRetryCount;
+  return msgRetryCache_->get(id + ":" + participant).value_or(0) < config().maxMsgRetryCount;
 }
 
 void MessagesRecvSocket::updateSendMessageAgainCount(const std::string& id, const std::string& participant) {
   const std::string k = id + ":" + participant;
-  msgRetryCache_.set(k, msgRetryCache_.get(k).value_or(0) + 1);
+  msgRetryCache_->set(k, msgRetryCache_->get(k).value_or(0) + 1);
 }
 
 void MessagesRecvSocket::sendMessagesAgain(const WAMessageKey& key, const std::vector<std::string>& ids,
@@ -355,12 +355,12 @@ void MessagesRecvSocket::sendMessagesAgain(const WAMessageKey& key, const std::v
     }
   }
 
-  constexpr int BASE_KEY_CHECK_RETRY = 2;
+  constexpr int kBaseKeyCheckRetry = 2;
   if (!msgId.empty() && mgr) {
     if (auto info = signalRepository().getSessionInfo(participant)) {
-      if (retryCount == BASE_KEY_CHECK_RETRY) {
+      if (retryCount == kBaseKeyCheckRetry) {
         mgr->saveBaseKey(sessionId, msgId, info->baseKey);
-      } else if (retryCount > BASE_KEY_CHECK_RETRY) {
+      } else if (retryCount > kBaseKeyCheckRetry) {
         if (mgr->hasSameBaseKey(sessionId, msgId, info->baseKey)) {
           log::warn("base key collision on retry, forcing fresh session for " + participant);
           keys().setOne(auth::KeyType::Session, sessionId, std::nullopt);
@@ -412,7 +412,7 @@ void MessagesRecvSocket::processNode(const char* type, const BinaryNode& n,
     const bool isNodeFromMe = !meJid.empty() && areJidsSameUser(who, meJid);
     ignoreJid = !isNodeFromMe || isJidGroup(from) ? from : attrOr(n, "recipient");
   }
-  if (!ignoreJid.empty() && ignoreJid != S_WHATSAPP_NET && config().shouldIgnoreJid &&
+  if (!ignoreJid.empty() && ignoreJid != kSWhatsAppNet && config().shouldIgnoreJid &&
       config().shouldIgnoreJid(ignoreJid)) {
     sendMessageAck(n, std::string_view(type) == "message" ? utils::NackReason::UnhandledError : 0);
     return;
@@ -442,9 +442,9 @@ void MessagesRecvSocket::handleMessage(const BinaryNode& n) {
 
   bool acked = false;
   try {
-    const auth::AuthCreds c = creds();
-    const std::string meId = c.me ? c.me->id : "";
-    const std::string meLid = c.me ? c.me->lid.value_or("") : "";
+    const auto c = credsView();
+    const std::string meId = c->me ? c->me->id : "";
+    const std::string meLid = c->me ? c->me->lid.value_or("") : "";
     utils::DecodedMessage decoded = utils::decodeMessageNode(n, meId, meLid);
     WAMessage& msg = decoded.fullMessage;
     const std::string& category = decoded.fullMessage.category;
@@ -472,12 +472,12 @@ void MessagesRecvSocket::handleMessage(const BinaryNode& n) {
 
     if (msg.info.messagestubtype() == Stub::WebMessageInfo_StubType_CIPHERTEXT && category != "peer") {
       const std::string p0 = msg.firstStubParameter();
-      if (p0 == utils::MISSING_KEYS_ERROR_TEXT) {
+      if (p0 == utils::kMissingKeysErrorText) {
         acked = true;
         sendMessageAck(n, utils::NackReason::ParsingError);
         return;
       }
-      if (p0 == utils::NO_MESSAGE_FOUND_ERROR_TEXT) {
+      if (p0 == utils::kNoMessageFoundErrorText) {
         // arrived without content (e.g. CTWA ads): ask the phone for it
         const BinaryNode* unavailable = getChild(n, "unavailable");
         const std::string unavailableType = unavailable ? attrOr(*unavailable, "type") : "";
@@ -488,7 +488,7 @@ void MessagesRecvSocket::handleMessage(const BinaryNode& n) {
           return;
         }
         const int64_t age = utils::unixTimestampSeconds() - static_cast<int64_t>(msg.info.messagetimestamp());
-        if (age > PLACEHOLDER_MAX_AGE_SECONDS) {
+        if (age > kPlaceholderMaxAgeSeconds) {
           acked = true;
           sendMessageAck(n);
           return;
@@ -509,7 +509,7 @@ void MessagesRecvSocket::handleMessage(const BinaryNode& n) {
             if (requestId.empty() || requestId == "RESOLVED") return;
             WAMessageUpdate u;
             u.key = key;
-            u.update.add_messagestubparameters(utils::NO_MESSAGE_FOUND_ERROR_TEXT);
+            u.update.add_messagestubparameters(utils::kNoMessageFoundErrorText);
             u.update.add_messagestubparameters(requestId);
             ev.emit(MessagesUpdate{{u}});
           });
@@ -522,7 +522,7 @@ void MessagesRecvSocket::handleMessage(const BinaryNode& n) {
       } else {
         if (isJidStatusBroadcast(msg.key.remoteJid)) {
           const int64_t age = utils::unixTimestampSeconds() - static_cast<int64_t>(msg.info.messagetimestamp());
-          if (age > STATUS_EXPIRY_SECONDS) {
+          if (age > kStatusExpirySeconds) {
             acked = true;
             sendMessageAck(n);
             return;
@@ -573,7 +573,8 @@ void MessagesRecvSocket::handleMessage(const BinaryNode& n) {
     if (!acked) {
       try {
         sendMessageAck(n, utils::NackReason::UnhandledError);
-      } catch (...) {
+      } catch (const std::exception& ackError) {
+        log::debug(std::string("nack not sent: ") + ackError.what());
       }
     }
   }
@@ -787,12 +788,12 @@ void MessagesRecvSocket::onLinkCodeCompanionReg(const BinaryNode& n) {
   const auth::AuthCreds c = creds();
   const auth::CompanionFinish finish = auth::companionFinish(c, primaryIdentityPub, wrapped);
   updateCreds([&](auth::AuthCreds& cr) { cr.advSecretKey = finish.advSecretKey; });
-  query(node("iq", {{"to", S_WHATSAPP_NET}, {"type", "set"}, {"id", generateMessageTag()}, {"xmlns", "md"}},
-             std::vector<BinaryNode>{node(
-                 "link_code_companion_reg", {{"jid", c.me ? c.me->id : ""}, {"stage", "companion_finish"}},
-                 std::vector<BinaryNode>{node("link_code_pairing_wrapped_key_bundle", {}, finish.wrappedKeyBundle),
-                                         node("companion_identity_public", {}, c.signedIdentityKey.pub),
-                                         node("link_code_pairing_ref", {}, ref)})}));
+  query(node("iq", {{"to", kSWhatsAppNet}, {"type", "set"}, {"id", generateMessageTag()}, {"xmlns", "md"}},
+             std::vector<BinaryNode>{
+                 node("link_code_companion_reg", {{"jid", c.me ? c.me->id : ""}, {"stage", "companion_finish"}},
+                      std::vector<BinaryNode>{node("link_code_pairing_wrapped_key_bundle", {}, finish.wrappedKeyBundle),
+                                              node("companion_identity_public", {}, c.signedIdentityKey.pub),
+                                              node("link_code_pairing_ref", {}, ref)})}));
   updateCreds([](auth::AuthCreds& cr) { cr.registered = true; });
 }
 
@@ -941,7 +942,7 @@ void MessagesRecvSocket::handleDevicesNotification(const BinaryNode& n) {
 
 void MessagesRecvSocket::handleEncryptNotification(const BinaryNode& n) {
   const std::string from = attrOr(n, "from");
-  if (from == S_WHATSAPP_NET) {
+  if (from == kSWhatsAppNet) {
     const std::string stanzaId = attrOr(n, "id");
     {
       std::lock_guard<std::mutex> lk(miscMtx_);
@@ -949,7 +950,7 @@ void MessagesRecvSocket::handleEncryptNotification(const BinaryNode& n) {
     }
     const BinaryNode* countChild = getChild(n, "count");
     const int64_t count = countChild ? toInt(attrOr(*countChild, "value")) : 0;
-    if (count < static_cast<int64_t>(MIN_PREKEY_COUNT)) {
+    if (count < static_cast<int64_t>(kMinPreKeyCount)) {
       {
         std::lock_guard<std::mutex> lk(miscMtx_);
         if (!stanzaId.empty()) inFlightPreKeyLow_.insert(stanzaId);
@@ -1073,8 +1074,8 @@ void MessagesRecvSocket::handleMexNotification(const BinaryNode& n) {
     t.enforcementType = "DEFAULT";
     if (t.isActive) {
       yyjson_val* ends = json::get(payload, "time_enforcement_ends");
-      t.timeEnforcementEndsMs = yyjson_is_str(ends) ? toInt(json::getString(ends)) * 1000
-                                                    : utils::unixTimestampMs() + 60'000;
+      t.timeEnforcementEndsMs =
+          yyjson_is_str(ends) ? toInt(json::getString(ends)) * 1000 : utils::unixTimestampMs() + 60'000;
       yyjson_val* et = json::get(payload, "enforcement_type");
       if (yyjson_is_str(et)) t.enforcementType = json::getString(et);
     }
@@ -1161,7 +1162,7 @@ void MessagesRecvSocket::handleLegacyMexNewsletterNotification(const BinaryNode&
 }
 
 void MessagesRecvSocket::trackTcTokenJid(const std::string& jid) {
-  if (jid.empty() || jid == utils::TC_TOKEN_INDEX_KEY) return;
+  if (jid.empty() || jid == utils::kTcTokenIndexKey) return;
   std::lock_guard<std::mutex> lk(miscMtx_);
   if (!tcTokenKnownJids_.insert(jid).second) return;
   if (tcTokenIndexTimer_) cancelScheduled(*tcTokenIndexTimer_);
@@ -1184,7 +1185,7 @@ void MessagesRecvSocket::flushTcTokenIndex() {
     std::lock_guard<std::mutex> lk(miscMtx_);
     jids.assign(tcTokenKnownJids_.begin(), tcTokenKnownJids_.end());
   }
-  keys().setOne(auth::KeyType::TcToken, utils::TC_TOKEN_INDEX_KEY, utils::buildMergedTcTokenIndexWrite(keys(), jids));
+  keys().setOne(auth::KeyType::TcToken, utils::kTcTokenIndexKey, utils::buildMergedTcTokenIndexWrite(keys(), jids));
 }
 
 void MessagesRecvSocket::handlePrivacyTokenNotification(const BinaryNode& n) {
@@ -1192,7 +1193,8 @@ void MessagesRecvSocket::handlePrivacyTokenNotification(const BinaryNode& n) {
   const std::string from = jidNormalizedUser(attrOr(n, "from"));
   const std::string senderLidAttr = attrOr(n, "sender_lid");
   std::string fallbackJid;
-  if (!senderLidAttr.empty() && isLidUser(jidNormalizedUser(senderLidAttr))) fallbackJid = jidNormalizedUser(senderLidAttr);
+  if (!senderLidAttr.empty() && isLidUser(jidNormalizedUser(senderLidAttr)))
+    fallbackJid = jidNormalizedUser(senderLidAttr);
   else fallbackJid = utils::resolveTcTokenJid(from, signalRepository().lidMapping());
   utils::storeTcTokensFromIqResult(n, fallbackJid, keys(), signalRepository().lidMapping(),
                                    [this](const std::string& jid) { trackTcTokenJid(jid); });
@@ -1219,24 +1221,22 @@ void MessagesRecvSocket::handleCall(const BinaryNode& n) {
       std::string v = attrOr(info, "latency");
       if (v.empty()) v = attrOr(info, "latency_ms");
       if (v.empty()) v = attrOr(info, "latency-ms");
-      try {
-        if (!v.empty()) call.latencyMs = std::stod(v);
-      } catch (...) {
-      }
+      double latency = 0;
+      if (std::from_chars(v.data(), v.data() + v.size(), latency).ec == std::errc()) call.latencyMs = latency;
     }
     if (call.status == "offer") {
       call.isVideo = getChild(info, "video") != nullptr;
       call.isGroup = attrOr(info, "type") == "group" || !attrOr(info, "group-jid").empty();
       call.groupJid = optAttr(info, "group-jid");
-      callOfferCache_.set(call.id, call);
+      callOfferCache_->set(call.id, call);
     }
-    if (auto existing = callOfferCache_.get(call.id)) {
+    if (auto existing = callOfferCache_->get(call.id)) {
       call.isVideo = existing->isVideo;
       call.isGroup = existing->isGroup;
       if (!call.callerPn) call.callerPn = existing->callerPn;
     }
     if (call.status == "reject" || call.status == "accept" || call.status == "timeout" || call.status == "terminate")
-      callOfferCache_.del(call.id);
+      callOfferCache_->del(call.id);
     ev.emit(CallUpdate{{call}});
   } catch (const std::exception& e) {
     log::error(std::string("error in handling call: ") + e.what());
@@ -1261,14 +1261,13 @@ void MessagesRecvSocket::handleBadAck(const BinaryNode& n) {
     log::warn("error 463: account restricted or missing tctoken for contact " + key.remoteJid);
   else if (error == utils::ServerErrorCode::SmaxInvalid)
     log::warn("smax-invalid (479): stanza rejected by server for " + key.id);
-  else
-    log::warn("received error in ack: " + error + " for " + key.id);
+  else log::warn("received error in ack: " + error + " for " + key.id);
 
   WAMessageUpdate u;
   u.key = key;
   u.update.set_status(proto::WebMessageInfo_Status_ERROR);
   u.update.add_messagestubparameters(error);
-  if (isReachoutTimelocked) u.update.add_messagestubparameters(utils::ACCOUNT_RESTRICTED_TEXT);
+  if (isReachoutTimelocked) u.update.add_messagestubparameters(utils::kAccountRestrictedText);
   ev.emit(MessagesUpdate{{u}});
 }
 

@@ -1,0 +1,13 @@
+# The project's style: Google's, 120 columns. `clang-format -i` on the
+# files you touch; CI checks it (see README "Code style").
+BasedOnStyle: Google
+ColumnLimit: 120
+DerivePointerAlignment: false
+PointerAlignment: Left
+AllowShortFunctionsOnASingleLine: All
+AllowShortIfStatementsOnASingleLine: AllIfsAndElse
+AllowShortLoopsOnASingleLine: true
+AllowShortBlocksOnASingleLine: Empty
+IncludeBlocks: Preserve
+SortIncludes: CaseSensitive
+AllowShortCaseLabelsOnASingleLine: true

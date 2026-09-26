@@ -13,7 +13,12 @@ endif()
 option(BAILEYS_BUILD_TESTS "Build the unit/integration tests" ${_baileys_top})
 option(BAILEYS_BUILD_EXAMPLES "Build the example programs (examples/)" ${_baileys_top})
 option(BAILEYS_WITH_OPUS "Decode Ogg/Opus voice notes for their waveform (third_party/opus)" ON)
+option(BAILEYS_WITH_GSTREAMER "Video thumbnails through GStreamer (utils::makeGStreamerVideoThumbnailer)" OFF)
+option(BAILEYS_WITH_SODIUM "Curve25519 math (X25519, XEdDSA) through the system libsodium instead of Monocypher" OFF)
 option(BAILEYS_SHARED "Build libbaileys-cpp as a shared library" OFF)
+option(BAILEYS_WARNINGS "Compiler warnings for the library, tests and examples" ${_baileys_top})
+option(BAILEYS_WERROR "Treat those warnings as errors (CI)" OFF)
+option(BAILEYS_BUILD_BENCH "Build the networking benchmarks against IXWebSocket (bench/)" OFF)
 option(BAILEYS_INSTALL "Generate install rules for the library and its headers" ${_baileys_top})
 if(BAILEYS_SHARED)
   # the bundled third-party archives end up inside the shared library
@@ -26,8 +31,31 @@ find_package(ZLIB REQUIRED)  # WABinary: compressed stanzas
 # (e.g. Ubuntu 24.04's 3.21) has no abseil dependency.
 find_package(absl QUIET)
 
-# mbedtls, IXWebSocket, yyjson, monocypher, stb, opus, qrcodegen (examples),
+# mbedtls, yyjson, monocypher, stb, opus, qrcodegen (examples), IXWebSocket +
 # googletest (tests): submodules
+# Warnings for our own targets (not third_party): baileys_set_warnings(target)
+function(baileys_set_warnings target)
+  if(NOT BAILEYS_WARNINGS)
+    return()
+  endif()
+  if(MSVC)
+    target_compile_options(${target} PRIVATE /W4 /permissive-)
+    if(BAILEYS_WERROR)
+      target_compile_options(${target} PRIVATE /WX)
+    endif()
+  else()
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor
+      -Wold-style-cast -Woverloaded-virtual -Wimplicit-fallthrough
+      -Wno-missing-field-initializers)  # designated initializers leave the rest defaulted on purpose
+    if(BAILEYS_WERROR)
+      target_compile_options(${target} PRIVATE -Werror)
+    endif()
+  endif()
+endfunction()
+
+# mbedTLS configuration additions (threading): must be the same in every
+# translation unit that sees mbedTLS structs, so it is set for all targets.
+add_compile_definitions(MBEDTLS_USER_CONFIG_FILE="${CMAKE_CURRENT_SOURCE_DIR}/third_party/mbedtls_user_config.h")
 add_subdirectory(third_party)
 
 # ------------------------------------------------------------------ library
@@ -53,6 +81,8 @@ set(BAILEYS_SOURCES
   src/binary/node_utils.cpp
   # Noise XX handshake + transport framing
   src/noise/noise_handler.cpp
+  # networking: TCP, proxies (agent/fetchAgent), TLS (mbedTLS)
+  src/net/net.cpp src/net/tls.cpp
   # auth: creds, key store + auth folder, pre-keys, registration/login/pairing
   src/auth/creds_init.cpp src/auth/creds_store.cpp src/auth/keys.cpp src/auth/auth_state.cpp
   src/auth/prekeys.cpp src/auth/validate_connection.cpp
@@ -66,7 +96,7 @@ set(BAILEYS_SOURCES
   src/utils/decode_wa_message.cpp src/utils/process_message.cpp src/utils/message_retry_manager.cpp
   src/utils/group_metadata.cpp src/utils/tc_token.cpp src/utils/messages.cpp src/utils/reporting.cpp
   src/utils/media.cpp src/utils/http.cpp src/utils/chat_utils.cpp src/utils/history.cpp
-  src/utils/business.cpp src/utils/image.cpp src/utils/audio.cpp src/utils/link_preview.cpp
+  src/utils/business.cpp src/utils/image.cpp src/utils/video_thumbnail.cpp src/utils/audio.cpp src/utils/link_preview.cpp
   src/utils/event_buffer.cpp
   src/wam/encode.cpp src/wam/constants.cpp
   # the socket layers (makeWASocket)
@@ -81,6 +111,7 @@ else()
   add_library(baileys-cpp STATIC ${BAILEYS_SOURCES} $<TARGET_OBJECTS:wa_proto>)
 endif()
 add_library(baileys::baileys-cpp ALIAS baileys-cpp)
+baileys_set_warnings(baileys-cpp)
 set_target_properties(baileys-cpp PROPERTIES OUTPUT_NAME baileys-cpp)
 target_include_directories(baileys-cpp PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
@@ -89,7 +120,25 @@ target_include_directories(baileys-cpp PUBLIC
   $<INSTALL_INTERFACE:include/baileys-cpp>)
 target_link_libraries(baileys-cpp
   PUBLIC protobuf::libprotobuf yyjson
-  PRIVATE mbedcrypto monocypher ixwebsocket ZLIB::ZLIB stb)
+  PRIVATE mbedtls mbedx509 mbedcrypto monocypher ZLIB::ZLIB stb)
+# Video thumbnails: Media Foundation on Windows, GStreamer when asked for.
+if(WIN32)
+  target_sources(baileys-cpp PRIVATE src/utils/video_thumbnail_mf.cpp)
+  target_link_libraries(baileys-cpp PRIVATE mfplat mfreadwrite mfuuid shlwapi ole32)
+endif()
+if(BAILEYS_WITH_GSTREAMER)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(GST REQUIRED IMPORTED_TARGET gstreamer-1.0 gstreamer-app-1.0 gstreamer-video-1.0)
+  target_sources(baileys-cpp PRIVATE src/utils/video_thumbnail_gstreamer.cpp)
+  target_link_libraries(baileys-cpp PRIVATE PkgConfig::GST)
+  target_compile_definitions(baileys-cpp PRIVATE BAILEYS_HAS_GSTREAMER=1)
+endif()
+if(BAILEYS_WITH_SODIUM)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(SODIUM REQUIRED IMPORTED_TARGET libsodium>=1.0.18)
+  target_link_libraries(baileys-cpp PRIVATE PkgConfig::SODIUM)
+  set_source_files_properties(src/crypto/curve.cpp PROPERTIES COMPILE_DEFINITIONS BAILEYS_HAS_SODIUM=1)
+endif()
 if(absl_FOUND)
   # A shared libprotobuf does not re-export its abseil dependencies, so link
   # the ones our code (generated code, util/json_util's absl::Status) uses.
@@ -121,6 +170,12 @@ endif()
 # ------------------------------------------------------------------ examples
 if(BAILEYS_BUILD_EXAMPLES)
   add_subdirectory(examples)
+endif()
+if(BAILEYS_BUILD_BENCH)
+  if(NOT BAILEYS_BUILD_TESTS)
+    message(FATAL_ERROR "BAILEYS_BUILD_BENCH needs BAILEYS_BUILD_TESTS (IXWebSocket)")
+  endif()
+  add_subdirectory(bench)
 endif()
 
 if(BAILEYS_BUILD_TESTS)

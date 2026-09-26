@@ -31,31 +31,29 @@ class Doc {
 };
 
 // Member lookup: nullptr when `obj` is not an object or the key is absent.
-yyjson_val* get(yyjson_val* obj, std::string_view key);
+[[nodiscard]] yyjson_val* get(yyjson_val* obj, std::string_view key);
 // Like get(), but throws when missing.
-yyjson_val* require(yyjson_val* obj, std::string_view key);
+[[nodiscard]] yyjson_val* require(yyjson_val* obj, std::string_view key);
 // True for a missing value or JSON null (JavaScript `undefined`/`null`).
-inline bool isNullish(yyjson_val* v) { return !v || yyjson_is_null(v); }
+[[nodiscard]] inline bool isNullish(yyjson_val* v) { return !v || yyjson_is_null(v); }
 
-std::string getString(yyjson_val* v);
+[[nodiscard]] std::string getString(yyjson_val* v);
 // Serializes a parsed value back to compact JSON text.
-std::string toText(yyjson_val* v);  // throws unless a string
+[[nodiscard]] std::string toText(yyjson_val* v);  // throws unless a string
 // A Node Buffer in any shape Baileys stores it: BufferJSON {"type":"Buffer",
 // "data":"<base64>"}, Buffer.toJSON {"type":"Buffer","data":[..]}, a
 // Uint8Array's {"0":..,"1":..}, a bare byte array, or a base64 string.
 // Missing/null -> empty.
-Bytes getBuffer(yyjson_val* v);
-int64_t getInt(yyjson_val* v);         // any JSON number; throws otherwise
-bool getBool(yyjson_val* v);           // throws unless a bool
+[[nodiscard]] Bytes getBuffer(yyjson_val* v);
+[[nodiscard]] int64_t getInt(yyjson_val* v);  // any JSON number; throws otherwise
+[[nodiscard]] bool getBool(yyjson_val* v);    // throws unless a bool
 
 template <class F>  // f(std::string_view key, yyjson_val* value), in document order
 void forEachMember(yyjson_val* obj, F&& f) {
   if (!yyjson_is_obj(obj)) return;
   size_t idx, max;
   yyjson_val *key, *val;
-  yyjson_obj_foreach(obj, idx, max, key, val) {
-    f(std::string_view(yyjson_get_str(key), yyjson_get_len(key)), val);
-  }
+  yyjson_obj_foreach(obj, idx, max, key, val) { f(std::string_view(yyjson_get_str(key), yyjson_get_len(key)), val); }
 }
 
 template <class F>  // f(yyjson_val* element)

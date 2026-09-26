@@ -27,7 +27,9 @@ const Fields& reportingFields() {
   static const Fields fields = [] {
     const Field ctx = node({{21, leaf()}, {22, leaf()}});
     const Field m1 = node({{1, leaf(true)}});
-    const Field poll = node({{2, leaf()}, {3, node({{1, leaf()}, {2, leaf()}})}, {5, node({{21, leaf()}, {22, leaf()}})},
+    const Field poll = node({{2, leaf()},
+                             {3, node({{1, leaf()}, {2, leaf()}})},
+                             {5, node({{21, leaf()}, {22, leaf()}})},
                              {8, node({{1, leaf()}, {2, leaf()}})}});
     Fields f;
     f[1] = leaf();
@@ -174,13 +176,16 @@ std::optional<binary::BinaryNode> getMessageReportingToken(const Bytes& msgProto
   // generateMsgSecretKey('Report Token', id, from, to, secret): HKDF info is
   // the concatenation, as a latin1 string (bytes unchanged for ASCII JIDs).
   const std::string useCase = key.id + from + to + "Report Token";
-  const Bytes reportingSecret = crypto::hkdf(Bytes(secret.begin(), secret.end()), 32, {}, Bytes(useCase.begin(), useCase.end()));
+  const Bytes reportingSecret =
+      crypto::hkdf(Bytes(secret.begin(), secret.end()), 32, {}, Bytes(useCase.begin(), useCase.end()));
 
   Bytes content;
-  if (!extract(msgProtobuf.data(), msgProtobuf.size(), reportingFields(), content) || content.empty()) return std::nullopt;
+  if (!extract(msgProtobuf.data(), msgProtobuf.size(), reportingFields(), content) || content.empty())
+    return std::nullopt;
   Bytes token = crypto::hmacSha256(reportingSecret, content);
   token.resize(16);
-  return binary::node("reporting", {}, std::vector<binary::BinaryNode>{binary::node("reporting_token", {{"v", "2"}}, token)});
+  return binary::node("reporting", {},
+                      std::vector<binary::BinaryNode>{binary::node("reporting_token", {{"v", "2"}}, token)});
 }
 
 }  // namespace wa::utils

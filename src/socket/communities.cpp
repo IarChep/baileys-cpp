@@ -2,6 +2,7 @@
 
 #include "binary/jid.h"
 #include "binary/node_utils.h"
+#include "common.h"
 #include "logger.h"
 #include "utils/group_metadata.h"
 #include "utils/messages.h"
@@ -18,18 +19,10 @@ std::vector<BinaryNode> participantNodes(const std::vector<std::string>& jids) {
   return out;
 }
 Bytes utf8(const std::string& s) { return Bytes(s.begin(), s.end()); }
-std::optional<int64_t> num(const BinaryNode& n, const char* key) {
-  try {
-    const std::string v = binary::attrOr(n, key);
-    if (!v.empty()) return std::stoll(v);
-  } catch (...) {
-  }
-  return std::nullopt;
-}
+std::optional<int64_t> num(const BinaryNode& n, const char* key) { return parseInt(binary::attrOr(n, key)); }
 }  // namespace
 
-CommunitiesSocket::CommunitiesSocket(auth::Config cfg, auth::AuthState& auth)
-    : BusinessSocket(std::move(cfg), auth) {
+CommunitiesSocket::CommunitiesSocket(auth::Config cfg, auth::AuthState& auth) : BusinessSocket(std::move(cfg), auth) {
   onNode("CB:ib,,dirty", [this](const BinaryNode& n) {
     const BinaryNode* dirty = binary::getChild(n, "dirty");
     if (!dirty || binary::attrOr(*dirty, "type") != "communities") return;
@@ -50,10 +43,10 @@ GroupMetadata CommunitiesSocket::communityMetadata(const std::string& jid) {
 }
 
 std::map<std::string, GroupMetadata> CommunitiesSocket::communityFetchAllParticipating() {
-  const BinaryNode result = query(node(
-      "iq", {{"to", "@g.us"}, {"xmlns", "w:g2"}, {"type", "get"}},
-      std::vector<BinaryNode>{node("participating", {},
-                                   std::vector<BinaryNode>{node("participants"), node("description")})}));
+  const BinaryNode result =
+      query(node("iq", {{"to", "@g.us"}, {"xmlns", "w:g2"}, {"type", "get"}},
+                 std::vector<BinaryNode>{
+                     node("participating", {}, std::vector<BinaryNode>{node("participants"), node("description")})}));
   std::map<std::string, GroupMetadata> data;
   std::vector<std::string> order;
   if (const BinaryNode* communities = binary::getChild(result, "communities")) {
@@ -98,7 +91,8 @@ std::optional<GroupMetadata> CommunitiesSocket::communityCreateGroup(const std::
   std::vector<BinaryNode> content = participantNodes(participants);
   content.push_back(node("linked_parent", {{"jid", parentCommunityJid}}));
   const BinaryNode result = communityQuery(
-      "@g.us", "set", {node("create", {{"subject", subject}, {"key", utils::generateMessageIDV2()}}, std::move(content))});
+      "@g.us", "set",
+      {node("create", {{"subject", subject}, {"key", utils::generateMessageIDV2()}}, std::move(content))});
   return parseGroupResult(result);
 }
 
@@ -130,9 +124,9 @@ void CommunitiesSocket::communityLinkGroup(const std::string& groupJid, const st
 }
 
 void CommunitiesSocket::communityUnlinkGroup(const std::string& groupJid, const std::string& parentCommunityJid) {
-  communityQuery(parentCommunityJid, "set",
-                 {node("unlink", {{"unlink_type", "sub_group"}},
-                       std::vector<BinaryNode>{node("group", {{"jid", groupJid}})})});
+  communityQuery(
+      parentCommunityJid, "set",
+      {node("unlink", {{"unlink_type", "sub_group"}}, std::vector<BinaryNode>{node("group", {{"jid", groupJid}})})});
 }
 
 CommunityLinkedGroups CommunitiesSocket::communityFetchLinkedGroups(const std::string& jid) {
@@ -165,9 +159,10 @@ std::vector<std::map<std::string, std::string>> CommunitiesSocket::communityRequ
 
 std::vector<GroupRequestResult> CommunitiesSocket::communityRequestParticipantsUpdate(
     const std::string& jid, const std::vector<std::string>& participants, const std::string& action) {
-  const BinaryNode result = communityQuery(
-      jid, "set",
-      {node("membership_requests_action", {}, std::vector<BinaryNode>{node(action, {}, participantNodes(participants))})});
+  const BinaryNode result =
+      communityQuery(jid, "set",
+                     {node("membership_requests_action", {},
+                           std::vector<BinaryNode>{node(action, {}, participantNodes(participants))})});
   return utils::membershipRequestResults(result, action);
 }
 
@@ -218,9 +213,9 @@ void CommunitiesSocket::communityMemberAddMode(const std::string& jid, const std
 }
 
 void CommunitiesSocket::communityJoinApprovalMode(const std::string& jid, const std::string& mode) {
-  communityQuery(jid, "set",
-                 {node("membership_approval_mode", {},
-                       std::vector<BinaryNode>{node("community_join", {{"state", mode}})})});
+  communityQuery(
+      jid, "set",
+      {node("membership_approval_mode", {}, std::vector<BinaryNode>{node("community_join", {{"state", mode}})})});
 }
 
 }  // namespace wa::socket

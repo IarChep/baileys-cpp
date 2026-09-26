@@ -1,5 +1,6 @@
 #pragma once
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -9,14 +10,14 @@
 #include "signal/repository.h"
 #include "types/events.h"
 #include "types/message.h"
-#include "utils/cache.h"
+#include "utils/cache_store.h"
 
 // Port of Baileys/src/Utils/process-message.ts.
 namespace wa::utils {
 
 // placeholderResendCache: message id -> the original message data (or nullopt
 // for Baileys' `true`).
-using PlaceholderResendCache = TtlCache<std::string, std::optional<WAMessage>>;
+using PlaceholderResendCache = CacheStore<std::optional<WAMessage>>;
 
 void cleanMessage(WAMessage& message, const std::string& meId, const std::string& meLid);
 bool isRealMessage(const WAMessage& message);
@@ -43,7 +44,7 @@ proto::Message_EventResponseMessage decryptEventResponse(const proto::Message_En
 
 struct ProcessMessageContext {
   bool shouldProcessHistoryMsg = false;
-  auth::AuthCreds creds;  // snapshot
+  std::shared_ptr<const auth::AuthCreds> creds;  // snapshot (required)
   auth::TransactionalKeyStore* keyStore = nullptr;
   signal::SignalRepository* signalRepository = nullptr;
   EventEmitter* ev = nullptr;

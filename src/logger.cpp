@@ -19,19 +19,29 @@ Level fromEnv() {
 std::atomic<int> gLevel{static_cast<int>(fromEnv())};
 std::mutex gMtx;
 Sink gSink;  // guarded by gMtx
+thread_local const Sink* tSink = nullptr;
 }  // namespace
+
+ThreadSinkScope::ThreadSinkScope(const Sink* sink) noexcept : prev_(tSink) {
+  if (sink && *sink) tSink = sink;
+}
+ThreadSinkScope::~ThreadSinkScope() { tSink = prev_; }
 
 void setSink(Sink sink) {
   std::lock_guard<std::mutex> lk(gMtx);
   gSink = std::move(sink);
 }
 
-void setLevel(Level l) { gLevel = static_cast<int>(l); }
-Level level() { return static_cast<Level>(gLevel.load()); }
-bool enabled(Level l) { return static_cast<int>(l) >= gLevel.load() && l != Level::Silent; }
+void setLevel(Level l) noexcept { gLevel = static_cast<int>(l); }
+Level level() noexcept { return static_cast<Level>(gLevel.load()); }
+bool enabled(Level l) noexcept { return static_cast<int>(l) >= gLevel.load() && l != Level::Silent; }
 
 void write(Level l, const std::string& msg) {
   static const char* tags[] = {"TRACE", "DEBUG", "INFO", "WARN", "ERROR", ""};
+  if (tSink) {  // the socket's own logger; the socket owner handles its locking
+    (*tSink)(l, msg);
+    return;
+  }
   std::lock_guard<std::mutex> lk(gMtx);
   if (gSink) {
     gSink(l, msg);

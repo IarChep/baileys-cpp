@@ -35,7 +35,7 @@ struct GroupParticipant {
   // JSON.stringify of the Baileys object (field order id, phoneNumber, lid,
   // username, admin), as stored in messageStubParameters.
   std::string toJson() const;
-  static GroupParticipant fromJson(const std::string& json);
+  static GroupParticipant fromJson(const std::string& text);
 };
 
 struct GroupMetadata {
@@ -98,6 +98,13 @@ struct CommunityLinkedGroups {
   std::string communityJid;
   bool isCommunity = false;
   std::vector<LinkedGroup> linkedGroups;
+};
+
+// A user's device (Signal/USync addressing).
+struct JidWithDevice {
+  std::string user;
+  int device = 0;
+  std::string server;
 };
 
 // WACallUpdateType

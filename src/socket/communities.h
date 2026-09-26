@@ -13,6 +13,8 @@ class CommunitiesSocket : public BusinessSocket {
  public:
   CommunitiesSocket(auth::Config cfg, auth::AuthState& auth);
   ~CommunitiesSocket() override;
+  CommunitiesSocket(const CommunitiesSocket&) = delete;
+  CommunitiesSocket& operator=(const CommunitiesSocket&) = delete;
 
   // the same <iq xmlns="w:g2"> as groupQuery
   binary::BinaryNode communityQuery(const std::string& jid, const std::string& type,

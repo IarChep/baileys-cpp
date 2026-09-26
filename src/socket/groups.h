@@ -14,6 +14,8 @@ class GroupsSocket : public ChatsSocket {
  public:
   GroupsSocket(auth::Config cfg, auth::AuthState& auth);
   ~GroupsSocket() override;
+  GroupsSocket(const GroupsSocket&) = delete;
+  GroupsSocket& operator=(const GroupsSocket&) = delete;
 
   // <iq xmlns="w:g2" type=get|set to=jid>
   binary::BinaryNode groupQuery(const std::string& jid, const std::string& type,
@@ -40,7 +42,7 @@ class GroupsSocket : public ChatsSocket {
                                                                  const std::string& action);
 
   std::optional<std::string> groupInviteCode(const std::string& jid);
-  std::optional<std::string> groupRevokeInvite(const std::string& jid);  // the new code
+  std::optional<std::string> groupRevokeInvite(const std::string& jid);   // the new code
   std::optional<std::string> groupAcceptInvite(const std::string& code);  // the group jid
   GroupMetadata groupGetInviteInfo(const std::string& code);
   // Revokes a v4 invite (GroupInviteMessage) sent to `invitedJid`.

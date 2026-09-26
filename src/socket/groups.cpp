@@ -42,10 +42,10 @@ GroupMetadata GroupsSocket::groupMetadata(const std::string& jid) {
 }
 
 std::map<std::string, GroupMetadata> GroupsSocket::groupFetchAllParticipating() {
-  const BinaryNode result = query(node(
-      "iq", {{"to", "@g.us"}, {"xmlns", "w:g2"}, {"type", "get"}},
-      std::vector<BinaryNode>{node("participating", {},
-                                   std::vector<BinaryNode>{node("participants"), node("description")})}));
+  const BinaryNode result =
+      query(node("iq", {{"to", "@g.us"}, {"xmlns", "w:g2"}, {"type", "get"}},
+                 std::vector<BinaryNode>{
+                     node("participating", {}, std::vector<BinaryNode>{node("participants"), node("description")})}));
   std::map<std::string, GroupMetadata> data;
   GroupsUpdate update;
   if (const BinaryNode* groups = binary::getChild(result, "groups")) {
@@ -98,12 +98,12 @@ std::vector<std::map<std::string, std::string>> GroupsSocket::groupRequestPartic
   return utils::membershipApprovalRequests(groupQuery(jid, "get", {node("membership_approval_requests")}));
 }
 
-std::vector<GroupRequestResult> GroupsSocket::groupRequestParticipantsUpdate(const std::string& jid,
-                                                                             const std::vector<std::string>& participants,
-                                                                             const std::string& action) {
-  const BinaryNode result = groupQuery(
-      jid, "set",
-      {node("membership_requests_action", {}, std::vector<BinaryNode>{node(action, {}, participantNodes(participants))})});
+std::vector<GroupRequestResult> GroupsSocket::groupRequestParticipantsUpdate(
+    const std::string& jid, const std::vector<std::string>& participants, const std::string& action) {
+  const BinaryNode result =
+      groupQuery(jid, "set",
+                 {node("membership_requests_action", {},
+                       std::vector<BinaryNode>{node(action, {}, participantNodes(participants))})});
   return utils::membershipRequestResults(result, action);
 }
 

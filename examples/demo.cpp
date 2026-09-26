@@ -33,9 +33,11 @@ int main(int argc, char** argv) {
           try {
             const wa::Bytes data = sock.downloadMediaMessage(m);
             std::filesystem::create_directories("media");
-            const std::string ext = wa::utils::extensionForMediaMessage(*wa::utils::normalizeMessageContent(&m.message()));
+            const std::string ext =
+                wa::utils::extensionForMediaMessage(*wa::utils::normalizeMessageContent(&m.message()));
             const std::string path = "media/" + m.key.id + (ext.empty() ? "" : "." + ext);
-            std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
+            std::ofstream(path, std::ios::binary)
+                .write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
             std::cout << "  saved " << data.size() << " bytes -> " << path << "\n";
           } catch (const std::exception& e) {
             std::cout << "  download failed: " << e.what() << "\n";
@@ -79,7 +81,8 @@ int main(int argc, char** argv) {
   if (groups)
     hooks.onOpen = [](example::Socket& sock) {
       for (const auto& [jid, g] : sock.groupFetchAllParticipating())
-        std::cout << "group " << jid << " \"" << g.subject.value_or("") << "\" (" << g.size.value_or(0) << " members)\n";
+        std::cout << "group " << jid << " \"" << g.subject.value_or("") << "\" (" << g.size.value_or(0)
+                  << " members)\n";
     };
   return example::run(opts, example::makeConfig(), hooks);
 }

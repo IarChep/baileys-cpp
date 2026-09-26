@@ -25,6 +25,7 @@ void endCurrent() {
   std::lock_guard<std::mutex> lk(gSockMtx);
   if (gSock) gSock->end(wa::socket::kConnectionClosed, "stopped", wa::socket::NextAction::Exit);
 }
+std::string gProxy;  // --proxy, applied by makeConfig()
 }  // namespace
 
 Options parseArgs(int argc, char** argv, const std::string& usage) {
@@ -35,6 +36,8 @@ Options parseArgs(int argc, char** argv, const std::string& usage) {
       std::cout << usage << "\n\ncommon flags:\n"
                 << "  --auth DIR     auth folder (default auth_info/, Baileys' multi-file format)\n"
                 << "  --pair PHONE   log in with a pairing code instead of the QR\n"
+                << "  --proxy URL    connect through a proxy: http://, https://, socks5://,\n"
+                << "                 socks5h://, socks4a:// (user:pass@host:port)\n"
                 << "  --verbose      protocol logs (WA_LOG_LEVEL=debug)\n";
       std::exit(0);
     } else if (a == "--auth" && i + 1 < argc) {
@@ -42,6 +45,8 @@ Options parseArgs(int argc, char** argv, const std::string& usage) {
     } else if (a == "--pair" && i + 1 < argc) {
       for (const char* p = argv[++i]; *p; ++p)
         if (*p >= '0' && *p <= '9') o.pairPhone += *p;
+    } else if (a == "--proxy" && i + 1 < argc) {
+      o.proxy = gProxy = argv[++i];
     } else if (a == "--verbose" || a == "--debug") {
       wa::log::setLevel(wa::log::Level::Debug);
     } else {
@@ -54,7 +59,8 @@ Options parseArgs(int argc, char** argv, const std::string& usage) {
 wa::auth::Config makeConfig() {
   wa::auth::Config cfg;
   cfg.tlsCaFile = wa::socket::resolveTlsCaFile(cfg.tlsCaFile);
-  if (auto v = wa::socket::fetchLatestWaWebVersion(cfg.tlsCaFile)) cfg.version = *v;
+  cfg.agent = cfg.fetchAgent = gProxy;  // WebSocket and HTTP through the same proxy
+  if (auto v = wa::socket::fetchLatestWaWebVersion(cfg.tlsCaFile, 10, gProxy)) cfg.version = *v;
   else std::cerr << "could not fetch the WA Web version, using the bundled one\n";
   return cfg;
 }
@@ -189,12 +195,9 @@ int run(const Options& opts, wa::auth::Config cfg, Hooks hooks) {
       std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
       continue;
     }
-    if (reason == wa::socket::kLoggedOut)
-      std::cout << "logged out: delete " << opts.authFolder << "/ and pair again\n";
-    else if (reason == 405)
-      std::cout << "WhatsApp rejected the client version\n";
-    else
-      std::cout << "connection closed (" << reason << ")\n";
+    if (reason == wa::socket::kLoggedOut) std::cout << "logged out: delete " << opts.authFolder << "/ and pair again\n";
+    else if (reason == 405) std::cout << "WhatsApp rejected the client version\n";
+    else std::cout << "connection closed (" << reason << ")\n";
     exitCode = 1;
     break;
   }

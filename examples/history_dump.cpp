@@ -61,8 +61,9 @@ int main(int argc, char** argv) {
         for (const auto& c : b.historySet->chats) store.chat(c);
         for (const auto& c : b.historySet->contacts) store.contact(c);
         for (const auto& m : b.historySet->messages) store.message(m);
-        std::cout << "history chunk (type " << b.historySet->syncType.value_or(-1) << "): "
-                  << b.historySet->chats.size() << " chats, " << b.historySet->messages.size() << " messages\n";
+        std::cout << "history chunk (type " << b.historySet->syncType.value_or(-1)
+                  << "): " << b.historySet->chats.size() << " chats, " << b.historySet->messages.size()
+                  << " messages\n";
       }
       if (b.chatsUpsert)
         for (const auto& c : b.chatsUpsert->chats) store.chat(c);

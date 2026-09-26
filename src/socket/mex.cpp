@@ -3,6 +3,7 @@
 
 #include "binary/jid.h"
 #include "binary/node_utils.h"
+#include "common.h"
 #include "json.h"
 #include "socket/socket.h"
 #include "wa_error.h"
@@ -15,9 +16,9 @@ using binary::node;
 std::string WASocket::executeWMexQuery(const std::string& variablesJson, const std::string& queryId,
                                        const std::string& dataPath) {
   const std::string body = "{\"variables\":" + variablesJson + "}";
-  const BinaryNode result = query(node(
-      "iq", {{"id", generateMessageTag()}, {"type", "get"}, {"to", binary::S_WHATSAPP_NET}, {"xmlns", "w:mex"}},
-      std::vector<BinaryNode>{node("query", {{"query_id", queryId}}, Bytes(body.begin(), body.end()))}));
+  const BinaryNode result = query(
+      node("iq", {{"id", generateMessageTag()}, {"type", "get"}, {"to", binary::kSWhatsAppNet}, {"xmlns", "w:mex"}},
+           std::vector<BinaryNode>{node("query", {{"query_id", queryId}}, Bytes(body.begin(), body.end()))}));
   const BinaryNode* child = binary::getChild(result, "result");
   const Bytes* content = child ? std::get_if<Bytes>(&child->content) : nullptr;
   if (content && !content->empty()) {
@@ -27,8 +28,8 @@ std::string WASocket::executeWMexQuery(const std::string& variablesJson, const s
       std::string messages;
       json::forEachElement(errors, [&](yyjson_val* e) {
         yyjson_val* m = json::get(e, "message");
-        messages += (messages.empty() ? "" : ", ") + (yyjson_is_str(m) && yyjson_get_len(m) ? json::getString(m)
-                                                                                           : std::string("Unknown error"));
+        messages += (messages.empty() ? "" : ", ") +
+                    (yyjson_is_str(m) && yyjson_get_len(m) ? json::getString(m) : std::string("Unknown error"));
       });
       int code = 400;
       yyjson_val* ec = json::get(json::get(yyjson_arr_get_first(errors), "extensions"), "error_code");
@@ -48,8 +49,8 @@ std::string WASocket::executeWMexQuery(const std::string& variablesJson, const s
 }
 
 ConnectionUpdate::ReachoutTimelock WASocket::fetchAccountReachoutTimelock() {
-  const std::string raw = executeWMexQuery("{}", mex::QueryIds::REACHOUT_TIMELOCK,
-                                           mex::XWAPaths::fetch_account_reachout_timelock);
+  const std::string raw =
+      executeWMexQuery("{}", mex::QueryIds::ReachoutTimelock, mex::XWAPaths::FetchAccountReachoutTimelock);
   const json::Doc doc(raw);
   ConnectionUpdate::ReachoutTimelock t;
   t.enforcementType = "DEFAULT";
@@ -57,10 +58,7 @@ ConnectionUpdate::ReachoutTimelock WASocket::fetchAccountReachoutTimelock() {
   if (yyjson_val* a = json::get(r, "is_active"); yyjson_is_bool(a)) t.isActive = yyjson_get_bool(a);
   if (yyjson_val* e = json::get(r, "time_enforcement_ends"); yyjson_is_str(e)) {
     const std::string s = json::getString(e);
-    try {
-      if (!s.empty() && s != "0") t.timeEnforcementEndsMs = std::stoll(s) * 1000;
-    } catch (...) {
-    }
+    if (const auto ends = parseInt(s); ends && *ends != 0) t.timeEnforcementEndsMs = *ends * 1000;
   }
   if (yyjson_val* et = json::get(r, "enforcement_type"); yyjson_is_str(et)) t.enforcementType = json::getString(et);
   ConnectionUpdate u;
@@ -70,8 +68,8 @@ ConnectionUpdate::ReachoutTimelock WASocket::fetchAccountReachoutTimelock() {
 }
 
 std::string WASocket::fetchNewChatMessageCap() {
-  return executeWMexQuery(R"({"input":{"type":"INDIVIDUAL_NEW_CHAT_MSG"}})", mex::QueryIds::MESSAGE_CAPPING_INFO,
-                          mex::XWAPaths::message_capping_info);
+  return executeWMexQuery(R"({"input":{"type":"INDIVIDUAL_NEW_CHAT_MSG"}})", mex::QueryIds::MessageCappingInfo,
+                          mex::XWAPaths::MessageCappingInfo);
 }
 
 }  // namespace wa::socket

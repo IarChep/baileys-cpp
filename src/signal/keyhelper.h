@@ -17,9 +17,9 @@ struct PreKey {
   KeyPair keyPair;
 };
 
-KeyPair generateIdentityKeyPair();
-uint32_t generateRegistrationId();  // 14 bits
-SignedPreKey generateSignedPreKey(const KeyPair& identityKeyPair, uint32_t signedKeyId);
-PreKey generatePreKey(uint32_t keyId);
+[[nodiscard]] KeyPair generateIdentityKeyPair();
+[[nodiscard]] uint32_t generateRegistrationId();  // 14 bits
+[[nodiscard]] SignedPreKey generateSignedPreKey(const KeyPair& identityKeyPair, uint32_t signedKeyId);
+[[nodiscard]] PreKey generatePreKey(uint32_t keyId);
 
 }  // namespace wa::signal

@@ -2,6 +2,7 @@
 
 #include "binary/jid.h"
 #include "binary/node_utils.h"
+#include "common.h"
 #include "crypto/cipher.h"
 #include "json.h"
 #include "logger.h"
@@ -68,7 +69,7 @@ std::vector<std::string> parseIndex(const std::string& text) {
   json::Doc d(text);
   json::forEachElement(d.root(), [&](yyjson_val* v) {
     if (yyjson_is_str(v)) out.push_back(json::getString(v));
-    else if (yyjson_is_null(v)) out.push_back("");
+    else if (yyjson_is_null(v)) out.emplace_back("");
     else out.push_back(json::toText(v));
   });
   return out;
@@ -201,8 +202,8 @@ void ChatMutationMap::merge(const ChatMutationMap& other) {
 
 // ---------------------------------------------------------------- encode
 
-EncodedPatch encodeSyncdPatch(const WAPatchCreate& create, const std::string& myAppStateKeyId,
-                              const LTHashState& state, const AppStateKeyFetcher& getKey) {
+EncodedPatch encodeSyncdPatch(const WAPatchCreate& create, const std::string& myAppStateKeyId, const LTHashState& state,
+                              const AppStateKeyFetcher& getKey) {
   std::optional<proto::Message_AppStateSyncKeyData> key;
   if (!myAppStateKeyId.empty()) key = getKey(myAppStateKeyId);
   if (!key) throw MissingAppStateKeyError("myAppStateKey (\"" + myAppStateKeyId + "\") not present");
@@ -230,7 +231,8 @@ EncodedPatch encodeSyncdPatch(const WAPatchCreate& create, const std::string& my
 
   const Bytes snapshotMac = generateSnapshotMac(out.state.hash, out.state.version, create.type, keys.snapshotMacKey);
   proto::SyncdPatch& patch = out.patch;
-  patch.set_patchmac(toStr(generatePatchMac(snapshotMac, {valueMac}, out.state.version, create.type, keys.patchMacKey)));
+  patch.set_patchmac(
+      toStr(generatePatchMac(snapshotMac, {valueMac}, out.state.version, create.type, keys.patchMacKey)));
   patch.set_snapshotmac(toStr(snapshotMac));
   patch.mutable_keyid()->set_id(toStr(encKeyId));
   auto* m = patch.add_mutations();
@@ -271,7 +273,8 @@ LtHashResult decodeSyncdMutations(const std::vector<proto::SyncdMutation>& mutat
     }
     ChatMutation m;
     if (!m.syncAction.ParseFromArray(plain.data(), static_cast<int>(plain.size()))) continue;
-    if (validateMacs && crypto::hmacSha256(key.indexKey, toBytes(m.syncAction.index())) != toBytes(record.index().blob()))
+    if (validateMacs &&
+        crypto::hmacSha256(key.indexKey, toBytes(m.syncAction.index())) != toBytes(record.index().blob()))
       throw WaError("HMAC index verification failed");
     try {
       m.index = parseIndex(m.syncAction.index());
@@ -290,8 +293,8 @@ LtHashResult decodeSyncdPatch(const proto::SyncdPatch& patch, const WAPatchName&
     const MutationKeys mainKey = keysFor(getKey, base64Encode(toBytes(patch.keyid().id())), "patch");
     std::vector<Bytes> macs;
     for (const auto& m : patch.mutations()) macs.push_back(lastBytes(m.record().value().blob(), 32));
-    const Bytes mac = generatePatchMac(toBytes(patch.snapshotmac()), macs, static_cast<int64_t>(patch.version().version()),
-                                       name, mainKey.patchMacKey);
+    const Bytes mac = generatePatchMac(toBytes(patch.snapshotmac()), macs,
+                                       static_cast<int64_t>(patch.version().version()), name, mainKey.patchMacKey);
     if (mac != toBytes(patch.patchmac())) throw WaError("Invalid patch mac");
   }
   const std::vector<proto::SyncdMutation> mutations(patch.mutations().begin(), patch.mutations().end());
@@ -363,7 +366,8 @@ DecodedAppState decodePatches(const WAPatchName& name, std::vector<proto::SyncdP
     out.state.indexValueMap = std::move(r.indexValueMap);
     if (validateMacs) {
       const MutationKeys keys = keysFor(getKey, base64Encode(toBytes(syncd.keyid().id())), "mutation");
-      if (generateSnapshotMac(out.state.hash, out.state.version, name, keys.snapshotMacKey) != toBytes(syncd.snapshotmac())) {
+      if (generateSnapshotMac(out.state.hash, out.state.version, name, keys.snapshotMacKey) !=
+          toBytes(syncd.snapshotmac())) {
         log::warn("LTHash verification failed for " + name + ", skipping remaining patches");
         break;
       }
@@ -393,11 +397,7 @@ std::vector<CollectionPatches> extractSyncdPatches(const BinaryNode& result, con
         c.snapshot = std::move(snapshot);
       }
     }
-    int64_t collectionVersion = 0;
-    try {
-      collectionVersion = std::stoll(binary::attrOr(*collection, "version", "0"));
-    } catch (...) {
-    }
+    const int64_t collectionVersion = parseInt(binary::attrOr(*collection, "version", "0")).value_or(0);
     for (const BinaryNode* p : binary::getChildren(patchesNode ? *patchesNode : *collection, "patch")) {
       const Bytes* content = std::get_if<Bytes>(&p->content);
       if (!content) continue;
@@ -503,8 +503,8 @@ WAPatchCreate chatModificationToAppPatch(const ChatModification& mod, const std:
     q->set_deleted(mod.quickReply->deleted);
     q->set_message(mod.quickReply->message);
     q->set_shortcut(mod.quickReply->shortcut);
-    p.index = {"quick_reply", mod.quickReply->timestamp.empty() ? std::to_string(unixTimestampSeconds())
-                                                                : mod.quickReply->timestamp};
+    p.index = {"quick_reply",
+               mod.quickReply->timestamp.empty() ? std::to_string(unixTimestampSeconds()) : mod.quickReply->timestamp};
     p.type = "regular";
     p.apiVersion = 2;
   } else if (mod.addLabel) {
@@ -566,13 +566,15 @@ void processSyncAction(const ChatMutation& mutation, SyncActionContext& ctx) {
   // getChatUpdateConditional: during the initial sync an update applies once
   // its chat is in the buffered history / upserts (and, with a message range,
   // only if no newer message arrived since).
-  auto conditional = [&](std::optional<proto::SyncActionValue_SyncActionMessageRange> range) -> ChatUpdateExtras {
+  auto conditional =
+      [&](const std::optional<proto::SyncActionValue_SyncActionMessageRange>& range) -> ChatUpdateExtras {
     ChatUpdateExtras x;
     if (!ctx.isInitialSync) return x;
     x.conditional = [id, range](const BufferedEventData& d) -> std::optional<bool> {
       if (!d.historySets.chats.find(id) && !d.chatUpserts.find(id)) return std::nullopt;
       if (!range) return true;
-      const int64_t last = range->lastmessagetimestamp() ? range->lastmessagetimestamp() : range->lastsystemmessagetimestamp();
+      const int64_t last =
+          range->lastmessagetimestamp() ? range->lastmessagetimestamp() : range->lastsystemmessagetimestamp();
       auto it = d.historySets.lastMessageRecvTimestamps.find(id);
       return last >= (it == d.historySets.lastMessageRecvTimestamps.end() ? 0 : it->second);
     };
@@ -587,7 +589,8 @@ void processSyncAction(const ChatMutation& mutation, SyncActionContext& ctx) {
     Chat c = chatUpdate();
     c.set_archived(action.has_archivechataction() ? action.archivechataction().archived() : type == "archive");
     std::optional<proto::SyncActionValue_SyncActionMessageRange> range;
-    if (ctx.unarchiveChats && action.archivechataction().has_messagerange()) range = action.archivechataction().messagerange();
+    if (ctx.unarchiveChats && action.archivechataction().has_messagerange())
+      range = action.archivechataction().messagerange();
     ev.emit(ChatsUpdate{{c}, {conditional(range)}});
   } else if (hasValue && action.has_markchatasreadaction()) {
     Chat c = chatUpdate();
@@ -630,8 +633,7 @@ void processSyncAction(const ChatMutation& mutation, SyncActionContext& ctx) {
     ctx.unarchiveChats = unarchive;
     log::info(std::string("archive setting updated => ") + (unarchive ? "true" : "false"));
   } else if ((hasValue && action.has_staraction()) || type == "star") {
-    const bool starred =
-        action.has_staraction() ? action.staraction().starred() : mutation.index.back() == "1";
+    const bool starred = action.has_staraction() ? action.staraction().starred() : mutation.index.back() == "1";
     WAMessageUpdate u;
     u.key.remoteJid = id;
     u.key.id = msgId;
@@ -663,7 +665,8 @@ void processSyncAction(const ChatMutation& mutation, SyncActionContext& ctx) {
   } else if (hasValue && action.has_timeformataction()) {
     ev.emit(SettingsUpdate{"timeFormat", protoToJson(action.timeformataction())});
   } else if (hasValue && action.has_pnforlidchataction()) {
-    if (!action.pnforlidchataction().pnjid().empty()) ev.emit(LidMappingUpdate{id, action.pnforlidchataction().pnjid()});
+    if (!action.pnforlidchataction().pnjid().empty())
+      ev.emit(LidMappingUpdate{id, action.pnforlidchataction().pnjid()});
   } else if (hasValue && action.has_privacysettingrelayallcalls()) {
     ev.emit(SettingsUpdate{"privacySettingRelayAllCalls", protoToJson(action.privacysettingrelayallcalls())});
   } else if (hasValue && action.has_statusprivacy()) {
@@ -683,7 +686,9 @@ void processSyncAction(const ChatMutation& mutation, SyncActionContext& ctx) {
     const auto& l = action.lidcontactaction();
     Contact c;
     c.id = id;
-    const std::string name = !l.fullname().empty() ? l.fullname() : !l.firstname().empty() ? l.firstname() : l.username();
+    const std::string name = !l.fullname().empty()    ? l.fullname()
+                             : !l.firstname().empty() ? l.firstname()
+                                                      : l.username();
     if (!name.empty()) c.name = name;
     if (!l.username().empty()) c.username = l.username();
     c.lid = id;

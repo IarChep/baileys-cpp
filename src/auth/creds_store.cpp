@@ -56,10 +56,8 @@ Bytes accountFrom(yyjson_val* v) {
   if (auto* f = json::get(v, "details"); !json::isNullish(f)) a.set_details(bin(json::getBuffer(f)));
   if (auto* f = json::get(v, "accountSignatureKey"); !json::isNullish(f))
     a.set_accountsignaturekey(bin(json::getBuffer(f)));
-  if (auto* f = json::get(v, "accountSignature"); !json::isNullish(f))
-    a.set_accountsignature(bin(json::getBuffer(f)));
-  if (auto* f = json::get(v, "deviceSignature"); !json::isNullish(f))
-    a.set_devicesignature(bin(json::getBuffer(f)));
+  if (auto* f = json::get(v, "accountSignature"); !json::isNullish(f)) a.set_accountsignature(bin(json::getBuffer(f)));
+  if (auto* f = json::get(v, "deviceSignature"); !json::isNullish(f)) a.set_devicesignature(bin(json::getBuffer(f)));
   return bytes(a.SerializeAsString());
 }
 
@@ -128,7 +126,8 @@ AuthCreds credsFromJson(std::string_view text) {
   yyjson_val* j = doc.root();
   AuthCreds c;
   c.noiseKey = keyPairFrom(json::require(j, "noiseKey"));
-  if (auto* v = json::get(j, "pairingEphemeralKeyPair"); !json::isNullish(v)) c.pairingEphemeralKeyPair = keyPairFrom(v);
+  if (auto* v = json::get(j, "pairingEphemeralKeyPair"); !json::isNullish(v))
+    c.pairingEphemeralKeyPair = keyPairFrom(v);
   else c.pairingEphemeralKeyPair = crypto::generateKeyPair();
   c.signedIdentityKey = keyPairFrom(json::require(j, "signedIdentityKey"));
   yyjson_val* spk = json::require(j, "signedPreKey");
@@ -189,8 +188,6 @@ std::optional<AuthCreds> loadCreds(const std::string& path) {
   return credsFromJson(*text);  // present-but-corrupt throws
 }
 
-void saveCreds(const std::string& path, const AuthCreds& creds) {
-  writeFileAtomic(path, credsToJson(creds));
-}
+void saveCreds(const std::string& path, const AuthCreds& creds) { writeFileAtomic(path, credsToJson(creds)); }
 
 }  // namespace wa::auth

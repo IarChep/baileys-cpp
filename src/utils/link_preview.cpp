@@ -5,6 +5,7 @@
 #include <regex>
 #include <set>
 
+#include "common.h"
 #include "logger.h"
 #include "utils/http.h"
 #include "utils/image.h"
@@ -40,10 +41,10 @@ void appendUtf8(std::string& out, uint32_t cp) {
 // HTML character references (the common named ones + numeric), as cheerio decodes them.
 std::string decodeEntities(const std::string& s) {
   static const std::map<std::string, uint32_t> named = {
-      {"amp", '&'},    {"lt", '<'},       {"gt", '>'},       {"quot", '"'},    {"apos", '\''},  {"nbsp", 0xa0},
-      {"copy", 0xa9},  {"reg", 0xae},     {"trade", 0x2122}, {"hellip", 0x2026}, {"mdash", 0x2014},
-      {"ndash", 0x2013}, {"laquo", 0xab}, {"raquo", 0xbb},   {"lsquo", 0x2018}, {"rsquo", 0x2019},
-      {"ldquo", 0x201c}, {"rdquo", 0x201d}, {"bull", 0x2022}, {"middot", 0xb7}, {"euro", 0x20ac}};
+      {"amp", '&'},     {"lt", '<'},      {"gt", '>'},       {"quot", '"'},      {"apos", '\''},    {"nbsp", 0xa0},
+      {"copy", 0xa9},   {"reg", 0xae},    {"trade", 0x2122}, {"hellip", 0x2026}, {"mdash", 0x2014}, {"ndash", 0x2013},
+      {"laquo", 0xab},  {"raquo", 0xbb},  {"lsquo", 0x2018}, {"rsquo", 0x2019},  {"ldquo", 0x201c}, {"rdquo", 0x201d},
+      {"bull", 0x2022}, {"middot", 0xb7}, {"euro", 0x20ac}};
   std::string out;
   for (size_t i = 0; i < s.size(); ++i) {
     if (s[i] != '&') {
@@ -59,11 +60,10 @@ std::string decodeEntities(const std::string& s) {
     uint32_t cp = 0;
     bool ok = false;
     if (!name.empty() && name[0] == '#') {
-      try {
-        cp = static_cast<uint32_t>(name.size() > 1 && (name[1] == 'x' || name[1] == 'X') ? std::stoul(name.substr(2), nullptr, 16)
-                                                                                          : std::stoul(name.substr(1)));
-        ok = cp > 0 && cp < 0x110000;
-      } catch (...) {
+      const bool hex = name.size() > 1 && (name[1] == 'x' || name[1] == 'X');
+      if (const auto v = parseUint(std::string_view(name).substr(hex ? 2 : 1), hex ? 16 : 10); v && *v < 0x110000) {
+        cp = static_cast<uint32_t>(*v);
+        ok = cp > 0;
       }
     } else if (auto it = named.find(name); it != named.end()) {
       cp = it->second;
@@ -80,7 +80,7 @@ std::string decodeEntities(const std::string& s) {
 }
 
 struct Tag {
-  std::string name;  // lower-case
+  std::string name;                          // lower-case
   std::map<std::string, std::string> attrs;  // lower-case names, decoded values (first wins)
 };
 
@@ -105,7 +105,8 @@ std::vector<Tag> scanTags(const std::string& html, std::string* titleText) {
       continue;
     }
     size_t nameEnd = j;
-    while (nameEnd < n && (std::isalnum(static_cast<unsigned char>(html[nameEnd])) || html[nameEnd] == '-' || html[nameEnd] == ':'))
+    while (nameEnd < n &&
+           (std::isalnum(static_cast<unsigned char>(html[nameEnd])) || html[nameEnd] == '-' || html[nameEnd] == ':'))
       ++nameEnd;
     if (nameEnd == j) {
       i = j;
@@ -118,7 +119,8 @@ std::vector<Tag> scanTags(const std::string& html, std::string* titleText) {
       while (k < n && (std::isspace(static_cast<unsigned char>(html[k])) || html[k] == '/')) ++k;
       if (k >= n || html[k] == '>') break;
       size_t an = k;
-      while (an < n && !std::isspace(static_cast<unsigned char>(html[an])) && html[an] != '=' && html[an] != '>' && html[an] != '/')
+      while (an < n && !std::isspace(static_cast<unsigned char>(html[an])) && html[an] != '=' && html[an] != '>' &&
+             html[an] != '/')
         ++an;
       std::string attr = lower(html.substr(k, an - k));
       k = an;
@@ -177,7 +179,8 @@ std::string normalizePath(const std::string& url) {
   const size_t pathStart = url.find('/', scheme + 3);
   if (pathStart == std::string::npos) return url;
   const size_t pathEnd = url.find_first_of("?#", pathStart);
-  const std::string path = url.substr(pathStart, pathEnd == std::string::npos ? std::string::npos : pathEnd - pathStart);
+  const std::string path =
+      url.substr(pathStart, pathEnd == std::string::npos ? std::string::npos : pathEnd - pathStart);
   std::vector<std::string> out;
   size_t i = 1;
   bool trailing = false;
@@ -205,7 +208,8 @@ std::string resolveUrl(const std::string& ref, const std::string& base) {
   static const std::regex absolute("^[a-zA-Z][a-zA-Z0-9+.-]*:");
   if (std::regex_search(ref, absolute)) return normalizePath(ref);
   const size_t scheme = base.find("://");
-  if (ref.rfind("//", 0) == 0) return normalizePath((scheme == std::string::npos ? "https:" : base.substr(0, scheme + 1)) + ref);
+  if (ref.rfind("//", 0) == 0)
+    return normalizePath((scheme == std::string::npos ? "https:" : base.substr(0, scheme + 1)) + ref);
   if (!ref.empty() && ref[0] == '/') return normalizePath(origin(base) + ref);
   if (!ref.empty() && (ref[0] == '?' || ref[0] == '#')) return base.substr(0, base.find(ref[0])) + ref;
   std::string dir = base.substr(0, base.find_first_of("?#"));
@@ -229,14 +233,15 @@ LinkPreviewInfo parseLinkPreviewHtml(const std::string& html, const std::string&
     }
     return std::nullopt;
   };
-  auto either = [](std::optional<std::string> a, std::optional<std::string> b) {
+  auto either = [](std::optional<std::string> a, const std::optional<std::string>& b) {
     return a && !a->empty() ? a : b;
   };
   LinkPreviewInfo info;
   info.url = url;
   auto title = either(meta("og:title", "property"), meta("og:title", "name"));
   info.title = title && !title->empty() ? *title : titleText;
-  auto description = either(either(meta("description", "name"), meta("Description", "name")), meta("og:description", "property"));
+  auto description =
+      either(either(meta("description", "name"), meta("Description", "name")), meta("og:description", "property"));
   if (description && !description->empty()) info.description = description;
 
   // og:image (property, else name), then link[rel=image_src], then every <img src>
@@ -254,7 +259,8 @@ LinkPreviewInfo parseLinkPreviewHtml(const std::string& html, const std::string&
     for (const Tag& t : tags) {
       auto rel = t.attrs.find("rel");
       auto href = t.attrs.find("href");
-      if (t.name == "link" && rel != t.attrs.end() && rel->second == "image_src" && href != t.attrs.end() && !href->second.empty()) {
+      if (t.name == "link" && rel != t.attrs.end() && rel->second == "image_src" && href != t.attrs.end() &&
+          !href->second.empty()) {
         info.images.push_back(resolveUrl(href->second, url));
         break;
       }
@@ -285,7 +291,7 @@ bool isValidPreviewUrl(const std::string& url, bool allowPrivateHosts) {
   if (std::regex_match(host, m, ipv4)) {
     int o[4];
     for (int i = 0; i < 4; ++i) {
-      o[i] = std::stoi(m[i + 1]);
+      o[i] = static_cast<int>(parseInt(m[i + 1].str()).value_or(256));  // up to 3 digits (regex)
       if (o[i] > 255) return false;
     }
     if (o[0] == 0 || o[0] == 10 || o[0] == 127 || o[0] >= 224 || (o[0] == 169 && o[1] == 254) ||
@@ -301,11 +307,13 @@ bool isValidPreviewUrl(const std::string& url, bool allowPrivateHosts) {
 
 std::optional<UrlInfo> getUrlInfo(const std::string& text, const UrlInfoOptions& opts) {
   std::string previewLink = text;
-  if (previewLink.rfind("https://", 0) != 0 && previewLink.rfind("http://", 0) != 0) previewLink = "https://" + previewLink;
+  if (previewLink.rfind("https://", 0) != 0 && previewLink.rfind("http://", 0) != 0)
+    previewLink = "https://" + previewLink;
   if (!isValidPreviewUrl(previewLink, opts.allowPrivateHosts)) return std::nullopt;  // "did not receive a valid url"
 
   HttpOptions http;
   http.tlsCaFile = opts.tlsCaFile;
+  http.proxy = opts.proxy;
   http.headers = opts.headers;
   http.timeoutSecs = std::max(1, (opts.timeoutMs + 999) / 1000);
   http.followRedirects = false;  // followed here, to know the final URL
@@ -315,15 +323,13 @@ std::optional<UrlInfo> getUrlInfo(const std::string& text, const UrlInfoOptions&
     r = httpRequest("GET", url, "", http);
     if (r.status == 0) throw WaError("link preview fetch failed: " + r.error, 408);
     if (r.status < 300 || r.status >= 400 || hop >= 10) break;
-    auto loc = r.headers.find("Location");
-    if (loc == r.headers.end()) loc = r.headers.find("location");
+    const auto loc = r.headers.find("Location");
     if (loc == r.headers.end()) break;
     url = resolveUrl(loc->second, url);
     if (!isValidPreviewUrl(url, opts.allowPrivateHosts)) throw WaError("link preview redirected to a blocked URL", 400);
   }
-  std::string contentType;
-  for (const auto& [k, v] : r.headers)
-    if (lower(k) == "content-type") contentType = lower(v);
+  const auto ct = r.headers.find("Content-Type");
+  const std::string contentType = ct == r.headers.end() ? "" : lower(ct->second);
   if (!contentType.empty() && contentType.rfind("text/", 0) != 0) return std::nullopt;  // images, audio, ...: no title
 
   const LinkPreviewInfo info = parseLinkPreviewHtml(r.body, url);
@@ -342,6 +348,8 @@ std::optional<UrlInfo> getUrlInfo(const std::string& text, const UrlInfoOptions&
       MessageGenerationOptions gen;
       gen.upload = opts.uploadImage;
       gen.tlsCaFile = opts.tlsCaFile;
+      gen.proxy = opts.proxy;
+      gen.httpHeaders = opts.headers;
       gen.mediaTypeOverride = "thumbnail-link";
       const proto::Message m = prepareWAMessageMedia(img, "image", gen);
       if (m.imagemessage().has_jpegthumbnail())

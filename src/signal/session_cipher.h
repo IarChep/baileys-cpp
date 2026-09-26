@@ -16,10 +16,9 @@ struct EncryptResult {
 
 class SessionCipher {
  public:
-  static constexpr int VERSION = 3;
+  static constexpr int kVersion = 3;
 
-  SessionCipher(SignalStorage& storage, ProtocolAddress address)
-      : storage_(storage), addr_(std::move(address)) {}
+  SessionCipher(SignalStorage& storage, ProtocolAddress address) : storage_(storage), addr_(std::move(address)) {}
 
   EncryptResult encrypt(const Bytes& data);
   Bytes decryptWhisperMessage(const Bytes& data);
@@ -40,8 +39,7 @@ class SessionCipher {
   Decrypted decryptWithSessions(const Bytes& data, const std::vector<SessionEntry*>& sessions);
   Bytes doDecryptWhisperMessage(const Bytes& messageBuffer, SessionEntry* session);
   static void fillMessageKeys(Chain& chain, int64_t counter);
-  static void maybeStepRatchet(SessionEntry& session, const Bytes& remoteKey,
-                               int64_t previousCounter);
+  static void maybeStepRatchet(SessionEntry& session, const Bytes& remoteKey, int64_t previousCounter);
   static void calculateRatchet(SessionEntry& session, const Bytes& remoteKey, bool sending);
 
   SignalStorage& storage_;

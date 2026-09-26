@@ -1,5 +1,7 @@
 #include "binary/jid.h"
 
+#include "common.h"
+
 namespace wa::binary {
 
 // Ported from Baileys/src/WABinary/jid-utils.ts jidEncode.
@@ -28,7 +30,7 @@ FullJid jidDecode(std::string_view jid) {
     userAgent = userCombined.substr(0, colon);
     std::string dev(userCombined.substr(colon + 1));
     if (!dev.empty()) {
-      r.device = std::stoi(dev);
+      r.device = static_cast<int>(parseInt(dev).value_or(0));
       r.hasDevice = true;
     }
   }
@@ -38,16 +40,16 @@ FullJid jidDecode(std::string_view jid) {
   auto us = userAgent.find('_');
   if (us != std::string_view::npos) {
     user = userAgent.substr(0, us);
-    r.agent = std::stoi(std::string(userAgent.substr(us + 1)));
+    r.agent = static_cast<int>(parseInt(userAgent.substr(us + 1)).value_or(0));
   }
   r.user = std::string(user);
 
   if (r.server == "lid") {
-    r.domainType = LID;
+    r.domainType = kLid;
   } else if (r.server == "hosted") {
-    r.domainType = HOSTED;
+    r.domainType = kHosted;
   } else if (r.server == "hosted.lid") {
-    r.domainType = HOSTED_LID;
+    r.domainType = kHostedLid;
   } else if (r.agent) {
     r.domainType = r.agent;
   }
@@ -56,15 +58,15 @@ FullJid jidDecode(std::string_view jid) {
 
 std::string serverFromDomainType(int domainType) {
   switch (domainType) {
-    case LID: return "lid";
-    case HOSTED: return "hosted";
-    case HOSTED_LID: return "hosted.lid";
+    case kLid: return "lid";
+    case kHosted: return "hosted";
+    case kHostedLid: return "hosted.lid";
     default: return "s.whatsapp.net";
   }
 }
 
 namespace {
-bool endsWith(std::string_view s, std::string_view suffix) {
+bool endsWith(std::string_view s, std::string_view suffix) noexcept {
   return s.size() >= suffix.size() && s.substr(s.size() - suffix.size()) == suffix;
 }
 }  // namespace
@@ -73,15 +75,13 @@ bool isPnUser(std::string_view jid) { return endsWith(jid, "@s.whatsapp.net"); }
 bool isLidUser(std::string_view jid) { return endsWith(jid, "@lid"); }
 bool isHostedPnUser(std::string_view jid) { return endsWith(jid, "@hosted"); }
 bool isHostedLidUser(std::string_view jid) { return endsWith(jid, "@hosted.lid"); }
-bool isJidGroup(std::string_view jid) { return endsWith(jid, "@g.us"); }
-bool isJidBroadcast(std::string_view jid) { return endsWith(jid, "@broadcast"); }
-bool isJidStatusBroadcast(std::string_view jid) { return jid == "status@broadcast"; }
-bool isJidNewsletter(std::string_view jid) { return endsWith(jid, "@newsletter"); }
-bool isJidMetaAI(std::string_view jid) { return endsWith(jid, "@bot"); }
+bool isJidGroup(std::string_view jid) noexcept { return endsWith(jid, "@g.us"); }
+bool isJidBroadcast(std::string_view jid) noexcept { return endsWith(jid, "@broadcast"); }
+bool isJidStatusBroadcast(std::string_view jid) noexcept { return jid == "status@broadcast"; }
+bool isJidNewsletter(std::string_view jid) noexcept { return endsWith(jid, "@newsletter"); }
+bool isJidMetaAI(std::string_view jid) noexcept { return endsWith(jid, "@bot"); }
 
-bool areJidsSameUser(std::string_view a, std::string_view b) {
-  return jidDecode(a).user == jidDecode(b).user;
-}
+bool areJidsSameUser(std::string_view a, std::string_view b) { return jidDecode(a).user == jidDecode(b).user; }
 
 std::string jidNormalizedUser(std::string_view jid) {
   FullJid d = jidDecode(jid);

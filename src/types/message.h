@@ -48,6 +48,7 @@ struct WAMessage {
 
   proto::WebMessageInfo toProto() const;
   static WAMessage fromProto(const proto::WebMessageInfo& info);
+  static WAMessage fromProto(proto::WebMessageInfo&& info);
 };
 
 // WAMessageUpdate: `update` holds the changed fields only (presence = changed).

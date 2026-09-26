@@ -23,8 +23,7 @@ std::optional<std::string> SignalKeyStore::getOne(const std::string& type, const
   return it->second;
 }
 
-void SignalKeyStore::setOne(const std::string& type, const std::string& id,
-                            std::optional<std::string> value) {
+void SignalKeyStore::setOne(const std::string& type, const std::string& id, std::optional<std::string> value) {
   KeyDataSet d;
   d[type][id] = std::move(value);
   set(d);
@@ -100,7 +99,7 @@ void MemoryKeyStore::clear() {
 
 // ------------------------------------------------------------- file helpers
 
-void writeFileAtomic(const std::filesystem::path& path, std::string_view data, unsigned mode) {
+void writeFileAtomic(const std::filesystem::path& path, std::string_view data, unsigned mode, bool sync) {
   // Created with `mode` from the start (keys are secrets) and renamed into
   // place, so a crash never leaves a truncated file behind.
   const std::string tmp = path.string() + ".tmp";
@@ -118,7 +117,7 @@ void writeFileAtomic(const std::filesystem::path& path, std::string_view data, u
     }
     off += static_cast<size_t>(n);
   }
-  if (::fsync(fd) != 0 || ::close(fd) != 0) {
+  if ((sync && ::fsync(fd) != 0) || ::close(fd) != 0) {
     ::unlink(tmp.c_str());
     throw std::runtime_error("failed to flush " + tmp);
   }
@@ -129,22 +128,36 @@ void writeFileAtomic(const std::filesystem::path& path, std::string_view data, u
 }
 
 std::optional<std::string> readFile(const std::filesystem::path& path) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) return std::nullopt;
-  std::ostringstream ss;
-  ss << in.rdbuf();
-  return ss.str();
+  const int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return std::nullopt;
+  std::string out;
+  struct stat st {};
+  if (::fstat(fd, &st) == 0 && st.st_size > 0) out.reserve(static_cast<size_t>(st.st_size));
+  char buf[16 * 1024];
+  for (;;) {
+    const ssize_t n = ::read(fd, buf, sizeof buf);
+    if (n < 0 && errno == EINTR) continue;
+    if (n < 0) {
+      ::close(fd);
+      return std::nullopt;
+    }
+    if (n == 0) break;
+    out.append(buf, static_cast<size_t>(n));
+  }
+  ::close(fd);
+  return out;
 }
 
 // ------------------------------------------------------------- FileKeyStore
 
-FileKeyStore::FileKeyStore(std::filesystem::path folder) : folder_(std::move(folder)) {
+FileKeyStore::FileKeyStore(std::filesystem::path folder, FileKeyStoreOptions opts)
+    : folder_(std::move(folder)), opts_(opts) {
   std::filesystem::create_directories(folder_);
   if (!std::filesystem::is_directory(folder_))
     throw std::runtime_error("found something that is not a directory at " + folder_.string());
 }
 
-std::string FileKeyStore::fixFileName(std::string file) {
+std::string FileKeyStore::fixFileName(const std::string& file) {
   std::string out;
   for (char c : file) {
     if (c == '/') out += "__";
@@ -170,7 +183,7 @@ void FileKeyStore::set(const KeyDataSet& data) {
   for (const auto& [type, entries] : data)
     for (const auto& [id, value] : entries) {
       const auto path = folder_ / fixFileName(type + "-" + id + ".json");
-      if (value) writeFileAtomic(path, *value);
+      if (value) writeFileAtomic(path, *value, 0600, opts_.fsync);
       else std::filesystem::remove(path);
     }
 }
@@ -183,11 +196,9 @@ thread_local const void* tlsOwner = nullptr;
 thread_local void* tlsContext = nullptr;
 }  // namespace
 
-TransactionalKeyStore::TransactionalKeyStore(std::shared_ptr<SignalKeyStore> inner,
-                                             int maxCommitRetries, int delayBetweenTriesMs)
-    : inner_(std::move(inner)),
-      maxCommitRetries_(maxCommitRetries),
-      delayBetweenTriesMs_(delayBetweenTriesMs) {}
+TransactionalKeyStore::TransactionalKeyStore(std::shared_ptr<SignalKeyStore> inner, int maxCommitRetries,
+                                             int delayBetweenTriesMs)
+    : inner_(std::move(inner)), maxCommitRetries_(maxCommitRetries), delayBetweenTriesMs_(delayBetweenTriesMs) {}
 
 TransactionalKeyStore::~TransactionalKeyStore() = default;
 
@@ -276,8 +287,7 @@ std::string encodeKeyPair(const crypto::KeyPair& kp) {
 
 crypto::KeyPair decodeKeyPair(std::string_view text) {
   json::Doc d(text);
-  return {json::getBuffer(json::require(d.root(), "private")),
-          json::getBuffer(json::require(d.root(), "public"))};
+  return {json::getBuffer(json::require(d.root(), "private")), json::getBuffer(json::require(d.root(), "public"))};
 }
 
 std::string encodeBuffer(const Bytes& b) {

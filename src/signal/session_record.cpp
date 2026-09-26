@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 
+#include "common.h"
 #include "signal/errors.h"
 
 namespace wa::signal {
@@ -90,8 +91,7 @@ SessionEntry SessionEntry::deserialize(yyjson_val* data) {
   using json::get;
   using json::require;
   SessionEntry obj;
-  if (yyjson_val* v = get(data, "registrationId"); isNumber(v))
-    obj.registrationId = static_cast<uint32_t>(num(v));
+  if (yyjson_val* v = get(data, "registrationId"); isNumber(v)) obj.registrationId = static_cast<uint32_t>(num(v));
 
   yyjson_val* r = require(data, "currentRatchet");
   yyjson_val* eph = require(r, "ephemeralKeyPair");
@@ -116,7 +116,9 @@ SessionEntry SessionEntry::deserialize(yyjson_val* data) {
     if (yyjson_val* k = get(ck, "key"); k && yyjson_is_str(k)) chain.chainKey.key = unb64(k);
     chain.chainType = static_cast<ChainType>(num(require(c, "chainType")));
     json::forEachMember(require(c, "messageKeys"), [&](std::string_view idx, yyjson_val* key) {
-      chain.messageKeys[std::stoll(std::string(idx))] = unb64(key);
+      const auto counter = parseInt(idx);
+      if (!counter) throw std::runtime_error("bad message key index: " + std::string(idx));
+      chain.messageKeys[*counter] = unb64(key);
     });
     obj.chains_.set(std::string(id), std::move(chain));
   });
@@ -140,7 +142,7 @@ SessionRecord SessionRecord::deserialize(std::string_view text) {
 
 SessionRecord SessionRecord::deserialize(yyjson_val* data) {
   yyjson_val* version = json::get(data, "version");
-  const bool isV1 = version && yyjson_is_str(version) && json::getString(version) == SESSION_RECORD_VERSION;
+  const bool isV1 = version && yyjson_is_str(version) && json::getString(version) == kSessionRecordVersion;
   // The only migration (-> v1) runs for version-less records: sessions without
   // a registrationId inherit the record-level one.
   std::optional<uint32_t> legacyRegistrationId;
@@ -152,8 +154,7 @@ SessionRecord SessionRecord::deserialize(yyjson_val* data) {
   SessionRecord obj;
   json::forEachMember(json::get(data, "_sessions"), [&](std::string_view key, yyjson_val* entry) {
     SessionEntry s = SessionEntry::deserialize(entry);
-    if (legacyRegistrationId && (!s.registrationId || *s.registrationId == 0))
-      s.registrationId = legacyRegistrationId;
+    if (legacyRegistrationId && (!s.registrationId || *s.registrationId == 0)) s.registrationId = legacyRegistrationId;
     obj.sessions_.set(std::string(key), std::move(s));
   });
   return obj;
@@ -164,7 +165,7 @@ yyjson_mut_val* SessionRecord::serialize(Writer& w) const {
   for (const std::string& key : sessions_.keys()) w.set(sessions, key, sessions_.find(key)->serialize(w));
   yyjson_mut_val* out = w.object();
   w.set(out, "_sessions", sessions);
-  w.set(out, "version", w.str(SESSION_RECORD_VERSION));
+  w.set(out, "version", w.str(kSessionRecordVersion));
   return out;
 }
 
@@ -180,7 +181,7 @@ bool SessionRecord::haveOpenSession() {
 
 SessionEntry* SessionRecord::getSession(const Bytes& key) {
   SessionEntry* session = sessions_.find(base64Encode(key));
-  if (session && session->indexInfo.baseKeyType == BaseKeyType::OURS)
+  if (session && session->indexInfo.baseKeyType == BaseKeyType::Ours)
     throw SignalError("Tried to lookup a session using our basekey");
   return session;
 }
@@ -202,9 +203,8 @@ std::vector<SessionEntry*> SessionRecord::getSessions() {
   std::vector<SessionEntry*> out;
   for (const std::string& key : sessions_.keys()) out.push_back(sessions_.find(key));
   // Array.prototype.sort is stable: equal `used` keeps insertion order.
-  std::stable_sort(out.begin(), out.end(), [](const SessionEntry* a, const SessionEntry* b) {
-    return a->indexInfo.used > b->indexInfo.used;
-  });
+  std::stable_sort(out.begin(), out.end(),
+                   [](const SessionEntry* a, const SessionEntry* b) { return a->indexInfo.used > b->indexInfo.used; });
   return out;
 }
 
@@ -216,7 +216,7 @@ void SessionRecord::closeSession(SessionEntry& session) {
 void SessionRecord::openSession(SessionEntry& session) { session.indexInfo.closed = -1; }
 
 void SessionRecord::removeOldSessions() {
-  while (sessions_.size() > CLOSED_SESSIONS_MAX) {
+  while (sessions_.size() > kClosedSessionsMax) {
     std::optional<std::string> oldestKey;
     const SessionEntry* oldest = nullptr;
     for (const std::string& key : sessions_.keys()) {

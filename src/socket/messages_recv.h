@@ -18,6 +18,8 @@ class MessagesRecvSocket : public MessagesSendSocket {
  public:
   MessagesRecvSocket(auth::Config cfg, auth::AuthState& auth);
   ~MessagesRecvSocket() override;
+  MessagesRecvSocket(const MessagesRecvSocket&) = delete;
+  MessagesRecvSocket& operator=(const MessagesRecvSocket&) = delete;
 
   // <ack> for a received stanza; errorCode != 0 makes it a NACK.
   void sendMessageAck(const binary::BinaryNode& node, int errorCode = 0);
@@ -28,7 +30,7 @@ class MessagesRecvSocket : public MessagesSendSocket {
   std::string fetchMessageHistory(int count, const WAMessageKey& oldestMsgKey, int64_t oldestMsgTimestamp);
   // Asks the phone to resend a message that arrived without content. Runs
   // asynchronously (after 2s); `onRequested` gets the PDO request id.
-  void requestPlaceholderResend(const WAMessageKey& key, std::optional<WAMessage> msgData = std::nullopt,
+  void requestPlaceholderResend(const WAMessageKey& key, const std::optional<WAMessage>& msgData = std::nullopt,
                                 std::function<void(const std::string& requestId)> onRequested = {});
 
  protected:
@@ -64,8 +66,8 @@ class MessagesRecvSocket : public MessagesSendSocket {
   void trackTcTokenJid(const std::string& jid);
   void flushTcTokenIndex();
 
-  utils::TtlCache<std::string, int> msgRetryCache_;
-  utils::TtlCache<std::string, WACallEvent> callOfferCache_;
+  std::shared_ptr<utils::CacheStore<int>> msgRetryCache_;           // Config::msgRetryCounterCache
+  std::shared_ptr<utils::CacheStore<WACallEvent>> callOfferCache_;  // Config::callOfferCache
   utils::TtlCache<std::string, bool> identityAssertDebounce_;
   std::atomic<bool> sendActiveReceipts_{false};
 

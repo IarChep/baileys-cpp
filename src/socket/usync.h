@@ -11,13 +11,34 @@ namespace wa::socket {
 
 struct USyncUser {
   std::optional<std::string> id, lid, phone, username, usernameKey, type, personaId;
-  USyncUser& withId(std::string v) { id = std::move(v); return *this; }
-  USyncUser& withLid(std::string v) { lid = std::move(v); return *this; }
-  USyncUser& withPhone(std::string v) { phone = std::move(v); return *this; }
-  USyncUser& withUsername(std::string v) { username = std::move(v); return *this; }
-  USyncUser& withUsernameKey(std::string v) { usernameKey = std::move(v); return *this; }
-  USyncUser& withType(std::string v) { type = std::move(v); return *this; }
-  USyncUser& withPersonaId(std::string v) { personaId = std::move(v); return *this; }
+  USyncUser& withId(std::string v) {
+    id = std::move(v);
+    return *this;
+  }
+  USyncUser& withLid(std::string v) {
+    lid = std::move(v);
+    return *this;
+  }
+  USyncUser& withPhone(std::string v) {
+    phone = std::move(v);
+    return *this;
+  }
+  USyncUser& withUsername(std::string v) {
+    username = std::move(v);
+    return *this;
+  }
+  USyncUser& withUsernameKey(std::string v) {
+    usernameKey = std::move(v);
+    return *this;
+  }
+  USyncUser& withType(std::string v) {
+    type = std::move(v);
+    return *this;
+  }
+  USyncUser& withPersonaId(std::string v) {
+    personaId = std::move(v);
+    return *this;
+  }
 };
 
 enum class USyncProtocol { Contact, Devices, Status, DisappearingMode, Bot, Lid, Username };
@@ -78,9 +99,18 @@ class USyncQuery {
   std::string context = "interactive";
   std::string mode = "query";
 
-  USyncQuery& withMode(std::string m) { mode = std::move(m); return *this; }
-  USyncQuery& withContext(std::string c) { context = std::move(c); return *this; }
-  USyncQuery& withUser(USyncUser u) { users.push_back(std::move(u)); return *this; }
+  USyncQuery& withMode(std::string m) {
+    mode = std::move(m);
+    return *this;
+  }
+  USyncQuery& withContext(std::string c) {
+    context = std::move(c);
+    return *this;
+  }
+  USyncQuery& withUser(USyncUser u) {
+    users.push_back(std::move(u));
+    return *this;
+  }
   USyncQuery& withContactProtocol() { return with(USyncProtocol::Contact); }
   USyncQuery& withDeviceProtocol() { return with(USyncProtocol::Devices); }
   USyncQuery& withStatusProtocol() { return with(USyncProtocol::Status); }

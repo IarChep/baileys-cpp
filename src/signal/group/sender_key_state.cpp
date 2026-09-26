@@ -3,12 +3,13 @@
 #include <algorithm>
 #include <stdexcept>
 
+#include "crypto/cipher.h"
+
 namespace wa::signal {
 
 // ---------------------------------------------------------- chain/message keys
 
-SenderMessageKey::SenderMessageKey(uint32_t iteration, Bytes seed)
-    : iteration_(iteration), seed_(std::move(seed)) {
+SenderMessageKey::SenderMessageKey(uint32_t iteration, Bytes seed) : iteration_(iteration), seed_(std::move(seed)) {
   const std::vector<Bytes> d = deriveSecrets(seed_, Bytes(32, 0), toBytes("WhisperGroup"));
   iv_.assign(d[0].begin(), d[0].begin() + 16);
   cipherKey_.assign(d[0].begin() + 16, d[0].end());
@@ -23,10 +24,17 @@ SenderChainKey SenderChainKey::getNext() const {
   return SenderChainKey(iteration_ + 1, calculateMAC(chainKey_, Bytes{0x02}));
 }
 
+std::pair<SenderMessageKey, SenderChainKey> SenderChainKey::advance() const {
+  const crypto::HmacSha256 key(chainKey_);
+  static constexpr uint8_t kMessageKeySeed[] = {0x01}, kChainKeySeed[] = {0x02};
+  return {SenderMessageKey(iteration_, key.mac(kMessageKeySeed)),
+          SenderChainKey(iteration_ + 1, key.mac(kChainKeySeed))};
+}
+
 // ---------------------------------------------------------------- state
 
-SenderKeyState::SenderKeyState(uint32_t id, uint32_t iteration, Bytes chainKey,
-                               Bytes signingPublic, Bytes signingPrivate) {
+SenderKeyState::SenderKeyState(uint32_t id, uint32_t iteration, Bytes chainKey, Bytes signingPublic,
+                               Bytes signingPrivate) {
   s_.senderKeyId = id;
   s_.chainIteration = iteration;
   s_.chainSeed = std::move(chainKey);
@@ -55,8 +63,7 @@ bool SenderKeyState::hasSenderMessageKey(uint32_t iteration) const {
 
 void SenderKeyState::addSenderMessageKey(const SenderMessageKey& key) {
   s_.senderMessageKeys.emplace_back(key.getIteration(), key.getSeed());
-  if (s_.senderMessageKeys.size() > MAX_MESSAGE_KEYS)
-    s_.senderMessageKeys.erase(s_.senderMessageKeys.begin());
+  if (s_.senderMessageKeys.size() > kMaxMessageKeys) s_.senderMessageKeys.erase(s_.senderMessageKeys.begin());
 }
 
 std::optional<SenderMessageKey> SenderKeyState::removeSenderMessageKey(uint32_t iteration) {
@@ -80,7 +87,7 @@ SenderKeyState* SenderKeyRecord::getSenderKeyState(std::optional<uint32_t> keyId
 void SenderKeyRecord::addSenderKeyState(uint32_t id, uint32_t iteration, const Bytes& chainKey,
                                         const Bytes& signatureKey) {
   states_.emplace_back(id, iteration, chainKey, signatureKey, Bytes{});
-  if (states_.size() > MAX_STATES) states_.erase(states_.begin());
+  if (states_.size() > kMaxStates) states_.erase(states_.begin());
 }
 
 void SenderKeyRecord::setSenderKeyState(uint32_t id, uint32_t iteration, const Bytes& chainKey,

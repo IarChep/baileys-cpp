@@ -28,11 +28,10 @@ class SenderKeyStore {
 // version(0x33) || proto SenderKeyMessage || XEdDSA signature(64)
 class SenderKeyMessage {
  public:
-  static constexpr size_t SIGNATURE_LENGTH = 64;
-  static constexpr int CURRENT_VERSION = 3;
+  static constexpr size_t kSignatureLength = 64;
+  static constexpr int kCurrentVersion = 3;
 
-  SenderKeyMessage(uint32_t keyId, uint32_t iteration, const Bytes& ciphertext,
-                   const Bytes& signaturePrivateKey);
+  SenderKeyMessage(uint32_t keyId, uint32_t iteration, const Bytes& ciphertext, const Bytes& signaturePrivateKey);
   static SenderKeyMessage parse(const Bytes& serialized);
 
   uint32_t getKeyId() const { return keyId_; }
@@ -45,7 +44,7 @@ class SenderKeyMessage {
 
  private:
   SenderKeyMessage() = default;
-  int messageVersion_ = CURRENT_VERSION;
+  int messageVersion_ = kCurrentVersion;
   uint32_t keyId_ = 0, iteration_ = 0;
   Bytes ciphertext_, signature_, serialized_;
 };
@@ -94,8 +93,8 @@ class GroupSessionBuilder {
 };
 
 // keyhelper.ts
-Bytes generateSenderKey();         // 32 random bytes
-uint32_t generateSenderKeyId();    // [0, 2^31 - 1)
+Bytes generateSenderKey();       // 32 random bytes
+uint32_t generateSenderKeyId();  // [0, 2^31 - 1)
 KeyPair generateSenderSigningKey();
 
 }  // namespace wa::signal

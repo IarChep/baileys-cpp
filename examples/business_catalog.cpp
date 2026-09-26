@@ -37,7 +37,8 @@ int command(example::Socket& sock, const std::vector<std::string>& a) {
       for (const auto& p : page.products) printProduct(p);
       cursor = page.nextPageCursor;
     } while (cursor && !cursor->empty());
-    for (const auto& c : sock.getCollections(jid)) std::cout << "collection \"" << c.name << "\": " << c.products.size() << " products\n";
+    for (const auto& c : sock.getCollections(jid))
+      std::cout << "collection \"" << c.name << "\": " << c.products.size() << " products\n";
   } else if (arg(0) == "add") {
     wa::utils::ProductCreate p;
     p.name = arg(1);

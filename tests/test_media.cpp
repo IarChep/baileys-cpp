@@ -2,7 +2,10 @@
 // (tests/interop/gen_messages.mjs -> messages_vectors.json, "media").
 #include <gtest/gtest.h>
 
+#include <cstdlib>
+#include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <random>
 #include <sstream>
 
@@ -61,8 +64,8 @@ BinaryNode nodeFromJson(yyjson_val* v) {
 }
 
 // Feeds `enc` to a decryptor in random-sized pieces.
-Bytes decryptChunked(const Bytes& enc, const utils::MediaKeys& keys, uint64_t start, uint64_t end,
-                     std::mt19937& rng, size_t offset = 0) {
+Bytes decryptChunked(const Bytes& enc, const utils::MediaKeys& keys, uint64_t start, uint64_t end, std::mt19937& rng,
+                     size_t offset = 0) {
   Bytes out;
   utils::MediaDecryptor dec(keys, [&](const uint8_t* d, size_t n) { out.insert(out.end(), d, d + n); }, start, end);
   size_t i = offset;
@@ -70,7 +73,7 @@ Bytes decryptChunked(const Bytes& enc, const utils::MediaKeys& keys, uint64_t st
   const size_t limit = enc.size();
   while (i < limit) {
     const size_t n = std::min(step(rng), limit - i);
-    dec.update(enc.data() + i, n);
+    dec.update({enc.data() + i, n});
     i += n;
   }
   dec.finish();
@@ -86,8 +89,8 @@ TEST(Media, KeysMatchBaileys) {
     EXPECT_EQ(base64Encode(keys.cipherKey), str(c, "cipherKey"));
     EXPECT_EQ(base64Encode(keys.macKey), str(c, "macKey"));
   });
-  EXPECT_THROW(utils::getMediaKeys(Bytes(32, 1), "nonsense"), WaError);
-  EXPECT_THROW(utils::getMediaKeys({}, "image"), WaError);
+  EXPECT_THROW((void)utils::getMediaKeys(Bytes(32, 1), "nonsense"), WaError);
+  EXPECT_THROW((void)utils::getMediaKeys({}, "image"), WaError);
 }
 
 TEST(Media, EncryptionIsByteIdenticalAndDecrypts) {
@@ -157,8 +160,9 @@ TEST(Media, RetryRequestAndNotificationMatchBaileys) {
   const BinaryNode* enc = binary::getChild(node, "encrypt");
   ASSERT_TRUE(enc);
   // Baileys' request decrypts with our retry key and carries the stanza id
-  const Bytes plain = crypto::aesGcmDecrypt(*binary::getChildBuffer(*enc, "enc_p"), utils::getMediaRetryKey(mediaKey),
-                                            *binary::getChildBuffer(*enc, "enc_iv"), Bytes{'M', 'E', 'D', 'I', 'A', '1'});
+  const Bytes plain =
+      crypto::aesGcmDecrypt(*binary::getChildBuffer(*enc, "enc_p"), utils::getMediaRetryKey(mediaKey),
+                            *binary::getChildBuffer(*enc, "enc_iv"), Bytes{'M', 'E', 'D', 'I', 'A', '1'});
   proto::ServerErrorReceipt recp;
   ASSERT_TRUE(recp.ParseFromArray(plain.data(), static_cast<int>(plain.size())));
   EXPECT_EQ(recp.stanzaid(), "MEDIA1");
@@ -180,18 +184,20 @@ TEST(Media, RetryRequestAndNotificationMatchBaileys) {
   EXPECT_EQ(utils::getStatusCodeForMediaRetry(proto::MediaRetryNotification_ResultType_NOT_FOUND), 404);
 
   // the notification node round-trips through decodeMediaRetryNode
-  BinaryNode n = binary::node(
-      "notification", {{"id", "MEDIA1"}, {"type", "mediaretry"}},
-      std::vector<BinaryNode>{binary::node("encrypt", {},
-                                           std::vector<BinaryNode>{binary::node("enc_p", {}, b64(str(data, "ciphertext"))),
-                                                                   binary::node("enc_iv", {}, b64(str(data, "iv")))}),
-                              binary::node("rmr", {{"jid", key.remoteJid}, {"from_me", "true"}})});
+  BinaryNode n =
+      binary::node("notification", {{"id", "MEDIA1"}, {"type", "mediaretry"}},
+                   std::vector<BinaryNode>{
+                       binary::node("encrypt", {},
+                                    std::vector<BinaryNode>{binary::node("enc_p", {}, b64(str(data, "ciphertext"))),
+                                                            binary::node("enc_iv", {}, b64(str(data, "iv")))}),
+                       binary::node("rmr", {{"jid", key.remoteJid}, {"from_me", "true"}})});
   const auto u = utils::decodeMediaRetryNode(n);
   EXPECT_EQ(u.key.id, "MEDIA1");
   EXPECT_TRUE(u.key.fromMe);
   ASSERT_TRUE(u.ciphertext && u.iv);
   EXPECT_FALSE(u.error);
-  n.content = std::vector<BinaryNode>{binary::node("rmr", {{"jid", key.remoteJid}}), binary::node("error", {{"code", "2"}})};
+  n.content =
+      std::vector<BinaryNode>{binary::node("rmr", {{"jid", key.remoteJid}}), binary::node("error", {{"code", "2"}})};
   const auto e = utils::decodeMediaRetryNode(n);
   ASSERT_TRUE(e.error);
   EXPECT_EQ(e.errorCode, 404);
@@ -225,7 +231,7 @@ TEST(Media, MediaContentOfMessages) {
   proto::Message text;
   text.set_conversation("hi");
   EXPECT_FALSE(utils::getMediaContent(text));
-  EXPECT_THROW(utils::assertMediaContent(text), WaError);
+  EXPECT_THROW((void)utils::assertMediaContent(text), WaError);
 }
 
 TEST(Media, PrepareMediaMessageUploadsEncryptedData) {
@@ -293,8 +299,16 @@ TEST(Media, PrepareMediaMessageUploadsEncryptedData) {
 
 // ---------------------------------------------------------------- thumbnails, audio duration
 
+#include "config.h"
 #include "utils/audio.h"
 #include "utils/image.h"
+#include "utils/video_thumbnail.h"
+
+#include <stb_image.h>
+
+#include <array>
+#include <cmath>
+#include <tuple>
 
 namespace {
 // A 24-bit BMP of w x h pixels.
@@ -332,7 +346,7 @@ TEST(Image, ThumbnailsAndProfilePictures) {
   EXPECT_EQ(thumb.height, 300);
   ASSERT_GE(thumb.jpeg.size(), 3u);
   EXPECT_EQ(thumb.jpeg[0], 0xff);
-  EXPECT_EQ(thumb.jpeg[1], 0xd8);  // JPEG
+  EXPECT_EQ(thumb.jpeg[1], 0xd8);                                        // JPEG
   const utils::ImageThumb again = utils::extractImageThumb(thumb.jpeg);  // the thumbnail itself
   EXPECT_EQ(again.width, 32);
   EXPECT_EQ(again.height, 24);  // aspect kept
@@ -341,7 +355,268 @@ TEST(Image, ThumbnailsAndProfilePictures) {
   const utils::ImageThumb picInfo = utils::extractImageThumb(pic);
   EXPECT_EQ(picInfo.width, 640);
   EXPECT_EQ(picInfo.height, 640);
-  EXPECT_THROW(utils::extractImageThumb(Bytes{1, 2, 3}), WaError);
+  EXPECT_THROW((void)utils::extractImageThumb(Bytes{1, 2, 3}), WaError);
+}
+
+// Baileys runs ffmpeg for video thumbnails; so does the port. Skipped when
+// ffmpeg is not installed.
+namespace {
+bool haveFfmpeg() { return std::system("ffmpeg -version >/dev/null 2>&1") == 0; }
+
+// A short clip made by ffmpeg: `codec` for the video (libx264 = H.264),
+// optionally with an AAC audio track (which thumbnailers must ignore).
+Bytes makeClip(const std::string& name, const std::string& codec, bool audio, const std::string& ext = ".mp4") {
+  const auto path = std::filesystem::temp_directory_path() / ("baileys-test-" + name + ext);
+  std::string cmd = "ffmpeg -loglevel error -y -f lavfi -i testsrc=size=160x120:rate=5";
+  if (audio) cmd += " -f lavfi -i sine=frequency=440 -shortest -c:a aac";
+  cmd += " -t 1 -c:v " + codec + " -pix_fmt yuv420p '" + path.string() + "'";
+  if (std::system(cmd.c_str()) != 0) return {};
+  std::ifstream f(path, std::ios::binary);
+  Bytes out((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  std::filesystem::remove(path);
+  return out;
+}
+
+// The first frame as ffmpeg decodes it, RGB24 at 160x120.
+std::string referenceFrame(const Bytes& clip) {
+  const auto in = std::filesystem::temp_directory_path() / "baileys-test-ref.mp4";
+  const auto out = std::filesystem::temp_directory_path() / "baileys-test-ref.rgb";
+  std::ofstream(in, std::ios::binary).write(reinterpret_cast<const char*>(clip.data()), clip.size());
+  const std::string cmd =
+      "ffmpeg -loglevel error -y -i '" + in.string() + "' -vframes 1 -f rawvideo -pix_fmt rgb24 '" + out.string() + "'";
+  std::string rgb;
+  if (std::system(cmd.c_str()) == 0) {
+    std::ifstream f(out, std::ios::binary);
+    rgb.assign((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+  }
+  std::filesystem::remove(in);
+  std::filesystem::remove(out);
+  return rgb;
+}
+
+std::vector<uint8_t> decodeRgb(const Bytes& jpeg, int& w, int& h) {
+  int n = 0;
+  unsigned char* px = stbi_load_from_memory(jpeg.data(), static_cast<int>(jpeg.size()), &w, &h, &n, 3);
+  std::vector<uint8_t> out(px, px + (px ? static_cast<size_t>(w) * h * 3 : 0));
+  stbi_image_free(px);
+  return out;
+}
+
+// Median absolute difference: small for the same picture (JPEG noise only),
+// large for swapped channels or a wrong frame.
+int medianDiff(const std::vector<uint8_t>& a, const std::string& b) {
+  std::vector<int> d;
+  for (size_t i = 0; i < a.size() && i < b.size(); ++i) d.push_back(std::abs(int(a[i]) - int(uint8_t(b[i]))));
+  if (d.empty()) return 255;
+  std::nth_element(d.begin(), d.begin() + d.size() / 2, d.end());
+  return d[d.size() / 2];
+}
+
+utils::MessageGenerationOptions uploadOnly() {
+  utils::MessageGenerationOptions opts;
+  opts.upload = [](const Bytes&, const utils::MediaType&, const std::string&) {
+    return utils::MediaUploadResult{"https://mmg.whatsapp.net/x", "/x"};
+  };
+  return opts;
+}
+}  // namespace
+
+// Baileys runs ffmpeg for video thumbnails; so does the ffmpeg thumbnailer.
+TEST(VideoThumbnail, Ffmpeg) {
+  EXPECT_FALSE(utils::extractVideoThumb(Bytes{1, 2, 3}, 32, "/nonexistent/ffmpeg").has_value());
+  if (!haveFfmpeg()) GTEST_SKIP() << "ffmpeg not installed";
+  const Bytes video = makeClip("h264", "libx264", true);
+  ASSERT_FALSE(video.empty());
+  const auto thumb = utils::extractVideoThumb(video);
+  ASSERT_TRUE(thumb.has_value());
+  const utils::ImageThumb info = utils::extractImageThumb(*thumb);
+  EXPECT_EQ(info.width, 32);
+  EXPECT_EQ(info.height, 24);                                          // scale=32:-1 keeps the aspect
+  EXPECT_FALSE(utils::extractVideoThumb(Bytes{1, 2, 3}).has_value());  // not a video
+
+  auto ffmpeg = utils::makeFfmpegVideoThumbnailer();
+  const auto big = ffmpeg->thumbnail(utils::VideoSource{video, ""}, 160);
+  ASSERT_TRUE(big.has_value());
+  int w = 0, h = 0;
+  EXPECT_LE(medianDiff(decodeRgb(*big, w, h), referenceFrame(video)), 3);
+
+  // prepareWAMessageMedia fills videoMessage.jpegThumbnail through the thumbnailer
+  utils::MediaMessageInput in;
+  in.media = utils::MediaInput::fromBytes(video);
+  utils::MessageGenerationOptions opts = uploadOnly();
+  opts.videoThumbnailer = ffmpeg;
+  EXPECT_EQ(utils::prepareWAMessageMedia(in, "video", opts).videomessage().jpegthumbnail(),
+            std::string(thumb->begin(), thumb->end()));
+  opts.videoThumbnailer = nullptr;  // none: no thumbnail, still sent
+  EXPECT_FALSE(utils::prepareWAMessageMedia(in, "video", opts).videomessage().has_jpegthumbnail());
+}
+
+TEST(VideoThumbnail, GStreamer) {
+  auto gst = utils::makeGStreamerVideoThumbnailer();
+  if (!gst) GTEST_SKIP() << "built without BAILEYS_WITH_GSTREAMER";
+  EXPECT_FALSE(gst->thumbnail(utils::VideoSource{Bytes{1, 2, 3, 4}, ""}, 32).has_value());  // not a video
+  if (!haveFfmpeg()) GTEST_SKIP() << "ffmpeg not installed (makes the test clips)";
+  for (auto [name, codec, ext] : {std::tuple{"h264+aac", "libx264", ".mp4"}, std::tuple{"mpeg4", "mpeg4", ".mp4"},
+                                  std::tuple{"vp9", "libvpx-vp9", ".webm"}}) {
+    SCOPED_TRACE(name);
+    const Bytes clip = makeClip(name, codec, std::string(ext) == ".mp4" && std::string(codec) == "libx264", ext);
+    if (clip.empty()) continue;  // this ffmpeg lacks the encoder
+    const auto small = gst->thumbnail(utils::VideoSource{clip, ""}, 32);
+    ASSERT_TRUE(small.has_value());
+    const utils::ImageThumb info = utils::extractImageThumb(*small);
+    EXPECT_EQ(info.width, 32);
+    EXPECT_EQ(info.height, 24);
+    const auto full = gst->thumbnail(utils::VideoSource{clip, ""}, 160);
+    ASSERT_TRUE(full.has_value());
+    int w = 0, h = 0;
+    EXPECT_LE(medianDiff(decodeRgb(*full, w, h), referenceFrame(clip)), 3);  // right frame, right colours
+  }
+}
+
+TEST(VideoThumbnail, PixelFormatsToJpeg) {
+  // 64x32: left half red, right half blue, every format of RawFrame
+  const int W = 64, H = 32;
+  auto color = [&](int x) { return x < W / 2 ? std::array<int, 3>{230, 20, 20} : std::array<int, 3>{20, 20, 230}; };
+  auto yuv = [](std::array<int, 3> c) {  // BT.601 limited range
+    const int y = ((66 * c[0] + 129 * c[1] + 25 * c[2] + 128) >> 8) + 16;
+    const int u = ((-38 * c[0] - 74 * c[1] + 112 * c[2] + 128) >> 8) + 128;
+    const int v = ((112 * c[0] - 94 * c[1] - 18 * c[2] + 128) >> 8) + 128;
+    return std::array<int, 3>{y, u, v};
+  };
+  auto check = [&](const utils::RawFrame& f, const char* what) {
+    SCOPED_TRACE(what);
+    const Bytes jpeg = utils::jpegThumbnailFromPixels(f, 32);
+    int w = 0, h = 0;
+    const auto rgb = decodeRgb(jpeg, w, h);
+    ASSERT_EQ(w, 32);
+    ASSERT_EQ(h, 16);
+    for (int x : {4, 27}) {  // well inside each half
+      const auto want = color(x * 2);
+      const uint8_t* px = &rgb[(8 * w + x) * 3];
+      for (int c = 0; c < 3; ++c) EXPECT_NEAR(px[c], want[c], 24) << "x=" << x << " c=" << c;
+    }
+  };
+  for (auto [fmt, bpp, name] :
+       {std::tuple{utils::RawFrame::Format::RGB, 3, "RGB"}, std::tuple{utils::RawFrame::Format::RGBA, 4, "RGBA"},
+        std::tuple{utils::RawFrame::Format::BGRA, 4, "BGRA"}, std::tuple{utils::RawFrame::Format::BGRX, 4, "BGRX"}}) {
+    const int stride = W * bpp + 16;  // padded rows
+    std::vector<uint8_t> px(static_cast<size_t>(stride) * H, 0xEE);
+    const bool bgr = fmt == utils::RawFrame::Format::BGRA || fmt == utils::RawFrame::Format::BGRX;
+    for (int y = 0; y < H; ++y)
+      for (int x = 0; x < W; ++x) {
+        auto c = color(x);
+        uint8_t* p = &px[static_cast<size_t>(y) * stride + x * bpp];
+        p[0] = uint8_t(bgr ? c[2] : c[0]);
+        p[1] = uint8_t(c[1]);
+        p[2] = uint8_t(bgr ? c[0] : c[2]);
+        if (bpp == 4) p[3] = 255;
+      }
+    utils::RawFrame f;
+    f.pixels = px.data();
+    f.width = W;
+    f.height = H;
+    f.stride = stride;
+    f.format = fmt;
+    check(f, name);
+    // bottom-up: the first row in memory is the bottom one
+    f.pixels = px.data() + static_cast<size_t>(stride) * (H - 1);
+    f.stride = -stride;
+    check(f, name);
+  }
+  // NV12 and I420 with padded rows/height (like 1080 -> 1088), chroma located
+  // implicitly and explicitly
+  for (bool nv12 : {true, false}) {
+    const int stride = W + 32, allocRows = H + 8;
+    std::vector<uint8_t> buf(static_cast<size_t>(stride) * allocRows * 2, 0);
+    uint8_t* yPlane = buf.data();
+    uint8_t* uPlane = yPlane + static_cast<size_t>(stride) * allocRows;
+    uint8_t* vPlane = uPlane + static_cast<size_t>(stride / 2) * (allocRows / 2);
+    for (int y = 0; y < H; ++y)
+      for (int x = 0; x < W; ++x) {
+        const auto c = yuv(color(x));
+        yPlane[y * stride + x] = uint8_t(c[0]);
+        if (y % 2 == 0 && x % 2 == 0) {
+          if (nv12) {
+            uPlane[(y / 2) * stride + x] = uint8_t(c[1]);
+            uPlane[(y / 2) * stride + x + 1] = uint8_t(c[2]);
+          } else {
+            uPlane[(y / 2) * (stride / 2) + x / 2] = uint8_t(c[1]);
+            vPlane[(y / 2) * (stride / 2) + x / 2] = uint8_t(c[2]);
+          }
+        }
+      }
+    utils::RawFrame f;
+    f.pixels = yPlane;
+    f.width = W;
+    f.height = H;
+    f.stride = stride;
+    f.format = nv12 ? utils::RawFrame::Format::NV12 : utils::RawFrame::Format::I420;
+    f.u = uPlane;
+    if (!nv12) f.v = vPlane;
+    check(f, nv12 ? "NV12" : "I420");
+  }
+  utils::RawFrame empty;
+  EXPECT_THROW((void)utils::jpegThumbnailFromPixels(empty, 32), WaError);
+}
+
+TEST(VideoThumbnail, CustomChainsAndFiles) {
+  const Bytes video{1, 2, 3, 4, 5};
+  // VideoFile: a temporary copy, or the caller's file as is
+  std::string tempPath;
+  {
+    utils::VideoFile f(utils::VideoSource{video, ""});
+    EXPECT_TRUE(f.temporary());
+    tempPath = f.path();
+    std::ifstream in(tempPath, std::ios::binary);
+    EXPECT_EQ(Bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>()), video);
+  }
+  EXPECT_FALSE(std::filesystem::exists(tempPath));
+  {
+    utils::VideoFile f(utils::VideoSource{video, "/some/where/clip.mp4"});
+    EXPECT_FALSE(f.temporary());
+    EXPECT_EQ(f.path(), "/some/where/clip.mp4");
+  }
+
+  // a user thumbnailer sees the bytes, the source file and the width
+  const auto file = std::filesystem::temp_directory_path() / "baileys-test-custom.mp4";
+  std::ofstream(file, std::ios::binary).write(reinterpret_cast<const char*>(video.data()), video.size());
+  std::string seenPath;
+  Bytes seenData;
+  int seenWidth = 0;
+  const Bytes fakeJpeg{0xFF, 0xD8, 0xFF, 0xD9};
+  auto custom = utils::makeVideoThumbnailer([&](const utils::VideoSource& v, int width) -> std::optional<Bytes> {
+    seenPath = v.filePath;
+    seenData = v.data;
+    seenWidth = width;
+    return fakeJpeg;
+  });
+  auto failing = utils::makeVideoThumbnailer(
+      [](const utils::VideoSource&, int) -> std::optional<Bytes> { throw std::runtime_error("decoder crashed"); });
+  auto none = utils::makeVideoThumbnailer([](const utils::VideoSource&, int) { return std::optional<Bytes>(); });
+
+  utils::MediaMessageInput in;
+  in.media = utils::MediaInput::fromFile(file.string());
+  utils::MessageGenerationOptions opts = uploadOnly();
+  opts.videoThumbnailer = utils::makeFallbackVideoThumbnailer({nullptr, failing, none, custom});
+  const proto::Message m = utils::prepareWAMessageMedia(in, "video", opts);
+  EXPECT_EQ(m.videomessage().jpegthumbnail(), std::string(fakeJpeg.begin(), fakeJpeg.end()));
+  EXPECT_EQ(seenPath, file.string());
+  EXPECT_EQ(seenData, video);
+  EXPECT_EQ(seenWidth, 32);
+
+  // a throwing thumbnailer alone: the video still goes out, without one
+  opts.videoThumbnailer = failing;
+  EXPECT_FALSE(utils::prepareWAMessageMedia(in, "video", opts).videomessage().has_jpegthumbnail());
+  // a caller's jpegThumbnail wins
+  seenWidth = 0;
+  in.jpegThumbnail = Bytes{9, 9};
+  opts.videoThumbnailer = custom;
+  EXPECT_EQ(utils::prepareWAMessageMedia(in, "video", opts).videomessage().jpegthumbnail(), "\x09\x09");
+  EXPECT_EQ(seenWidth, 0);
+  std::filesystem::remove(file);
+
+  EXPECT_TRUE(auth::Config{}.videoThumbnailer);                // on by default
+  EXPECT_FALSE(utils::makeMediaFoundationVideoThumbnailer());  // Windows only
 }
 
 TEST(Audio, DurationFromContainers) {
@@ -362,8 +637,8 @@ TEST(Audio, DurationFromContainers) {
   EXPECT_NEAR(*utils::getAudioDuration(ogg), 3.0, 1e-9);
 
   // WAV: 2 s at 16000 bytes/s
-  Bytes wav{'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0,
-            1, 0, 1, 0, 0x40, 0x1f, 0, 0, 0x80, 0x3e, 0, 0, 2, 0, 16, 0, 'd', 'a', 't', 'a', 0x00, 0x7d, 0, 0};
+  Bytes wav{'R', 'I', 'F',  'F',  0, 0, 0,    0,    'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16,  0,   0,    0,    1, 0,
+            1,   0,   0x40, 0x1f, 0, 0, 0x80, 0x3e, 0,   0,   2,   0,   16,  0,   'd', 'a', 't', 'a', 0x00, 0x7d, 0, 0};
   wav.resize(wav.size() + 32000);
   EXPECT_NEAR(*utils::getAudioDuration(wav), 2.0, 1e-9);
 
@@ -409,16 +684,24 @@ TEST(LinkPreview, ParsesLikeLinkPreviewJs) {
   const std::vector<Case> cases = {
       {"https://a.example/x/page.html",
        R"(<html><head><title>Plain &amp; simple</title><meta name="description" content="Desc &quot;q&quot;"></head><body><img src="img/1.png"><img src="/abs.png"><img src="img/1.png"></body></html>)",
-       "Plain & simple", "Desc \"q\"", {"https://a.example/x/img/1.png", "https://a.example/abs.png"}},
+       "Plain & simple",
+       "Desc \"q\"",
+       {"https://a.example/x/img/1.png", "https://a.example/abs.png"}},
       {"https://b.example/",
        R"(<html><head><meta property="og:title" content="OG Title"><meta property="og:description" content="OG desc"><meta property="og:image" content="//cdn.example/i.jpg"><meta property="og:image" content="https://cdn.example/2.jpg"><title>ignored</title></head></html>)",
-       "OG Title", "OG desc", {"https://cdn.example/i.jpg", "https://cdn.example/2.jpg"}},
+       "OG Title",
+       "OG desc",
+       {"https://cdn.example/i.jpg", "https://cdn.example/2.jpg"}},
       {"https://c.example/dir/",
        R"(<head><TITLE>Upper</TITLE><META NAME="Description" CONTENT='single &#8212; quoted'><link rel="image_src" href="thumb.jpg"></head><img src="x.png">)",
-       "Upper", "single — quoted", {"https://c.example/dir/thumb.jpg"}},
+       "Upper",
+       "single — quoted",
+       {"https://c.example/dir/thumb.jpg"}},
       {"https://d.example/",
        R"(<head><meta name="og:title" content="Name title"><meta name="og:image" content="/n.jpg"><!-- <meta property="og:image" content="/hidden.jpg"> --><script>var s = "<meta property='og:image' content='/js.jpg'>"</script></head>)",
-       "Name title", std::nullopt, {"https://d.example/n.jpg"}},
+       "Name title",
+       std::nullopt,
+       {"https://d.example/n.jpg"}},
   };
   for (const auto& c : cases) {
     const utils::LinkPreviewInfo info = utils::parseLinkPreviewHtml(c.html, c.url);
@@ -487,15 +770,16 @@ namespace {
 // A 1 s tone whose loudness ramps up 0 -> 1 (48 kHz mono).
 std::vector<float> rampTone() {
   std::vector<float> s(48000);
-  for (size_t i = 0; i < s.size(); ++i) s[i] = float(double(i) / s.size() * std::sin(2 * M_PI * 440 * double(i) / 48000));
+  for (size_t i = 0; i < s.size(); ++i)
+    s[i] = float(double(i) / s.size() * std::sin(2 * M_PI * 440 * double(i) / 48000));
   return s;
 }
 }  // namespace
 
 TEST(Audio, WaveformFromWav) {
   const auto tone = rampTone();
-  Bytes wav{'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0,
-            1, 0, 1, 0, 0x80, 0xbb, 0, 0, 0, 0x77, 1, 0, 2, 0, 16, 0, 'd', 'a', 't', 'a', 0, 0, 0, 0};
+  Bytes wav{'R', 'I', 'F',  'F',  0, 0, 0, 0,    'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16,  0,   0, 0, 1, 0,
+            1,   0,   0x80, 0xbb, 0, 0, 0, 0x77, 1,   0,   2,   0,   16,  0,   'd', 'a', 't', 'a', 0, 0, 0, 0};
   const uint32_t dataSize = uint32_t(tone.size() * 2);
   for (int i = 0; i < 4; ++i) wav[40 + i] = uint8_t(dataSize >> (8 * i));
   for (float v : tone) {
@@ -506,9 +790,9 @@ TEST(Audio, WaveformFromWav) {
   const auto w = utils::getAudioWaveform(wav);
   ASSERT_TRUE(w);
   ASSERT_EQ(w->size(), 64u);
-  EXPECT_EQ(w->back(), 100);       // the loudest block scales to 100
-  EXPECT_LE((*w)[0], 2);           // silence at the start
-  EXPECT_NEAR((*w)[31], 49, 3);    // halfway: about half as loud
+  EXPECT_EQ(w->back(), 100);                                                   // the loudest block scales to 100
+  EXPECT_LE((*w)[0], 2);                                                       // silence at the start
+  EXPECT_NEAR((*w)[31], 49, 3);                                                // halfway: about half as loud
   for (size_t i = 1; i < w->size(); ++i) EXPECT_GE((*w)[i] + 1, (*w)[i - 1]);  // rising
   EXPECT_NEAR(*utils::getAudioDuration(wav), 1.0, 1e-9);
   EXPECT_FALSE(utils::getAudioWaveform(Bytes(64, 1)));
@@ -562,7 +846,7 @@ TEST(Audio, WaveformFromOggOpusVoiceNote) {
   ASSERT_TRUE(w);
   ASSERT_EQ(w->size(), 64u);
   EXPECT_GE(*std::max_element(w->begin() + 48, w->end()), 95);  // loud at the end
-  EXPECT_LE((*w)[1], 10);                                        // quiet at the start
+  EXPECT_LE((*w)[1], 10);                                       // quiet at the start
   EXPECT_LT((*w)[16], (*w)[48]);
 
   // a voice note gets its waveform (and duration) when sent

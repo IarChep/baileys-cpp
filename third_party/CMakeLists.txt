@@ -2,7 +2,7 @@
 #   git submodule update --init --recursive --depth 1
 #
 #   mbedtls      Mbed-TLS/mbedtls 3.6.7 (LTS)   crypto primitives, CSPRNG, TLS
-#   IXWebSocket  machinezone/IXWebSocket 11.4.5 WebSocket client (TLS via mbedtls)
+#   IXWebSocket  machinezone/IXWebSocket 11.4.5 tests only: WebSocket/HTTP servers of the fake WA server
 #   yyjson       ibireme/yyjson 0.13.0          JSON (creds.json, Signal records)
 #   monocypher   LoupVaillant/Monocypher 4.0.3  Curve25519 arithmetic (X25519/XEdDSA)
 #   qrcodegen    nayuki/QR-Code-generator       terminal QR rendering
@@ -16,13 +16,12 @@
 set(_markers
   mbedtls/CMakeLists.txt
   mbedtls/framework/CMakeLists.txt   # nested submodule, hence --recursive
-  IXWebSocket/CMakeLists.txt
   yyjson/CMakeLists.txt
   monocypher/src/monocypher.c
   qrcodegen/cpp/qrcodegen.cpp
   stb/stb_image.h)
 if(BAILEYS_BUILD_TESTS)
-  list(APPEND _markers googletest/CMakeLists.txt)
+  list(APPEND _markers googletest/CMakeLists.txt IXWebSocket/CMakeLists.txt)
 endif()
 foreach(_marker IN LISTS _markers)
   if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/${_marker}")
@@ -35,10 +34,13 @@ endforeach()
 set(ENABLE_TESTING OFF CACHE BOOL "" FORCE)
 set(ENABLE_PROGRAMS OFF CACHE BOOL "" FORCE)
 set(MBEDTLS_FATAL_WARNINGS OFF CACHE BOOL "" FORCE)
+set(LINK_WITH_PTHREAD ON CACHE BOOL "" FORCE)  # MBEDTLS_THREADING_PTHREAD (mbedtls_user_config.h)
 add_subdirectory(mbedtls EXCLUDE_FROM_ALL)
 
-# --- IXWebSocket with TLS through the in-tree mbedTLS targets. Its
-# FindMbedTLS only searches the system; MBEDTLS_FOUND makes it use these.
+# --- IXWebSocket (tests only: the fake WA server's WebSocket/HTTP servers),
+# TLS through the in-tree mbedTLS targets. Its FindMbedTLS only searches the
+# system; MBEDTLS_FOUND makes it use these.
+if(BAILEYS_BUILD_TESTS)
 set(USE_TLS ON CACHE BOOL "" FORCE)
 set(USE_MBED_TLS ON CACHE BOOL "" FORCE)
 set(IXWEBSOCKET_INSTALL OFF CACHE BOOL "" FORCE)
@@ -47,6 +49,7 @@ set(MBEDTLS_INCLUDE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/mbedtls/include)
 set(MBEDTLS_LIBRARIES mbedtls mbedx509 mbedcrypto)
 add_subdirectory(IXWebSocket EXCLUDE_FROM_ALL)
 target_compile_definitions(ixwebsocket PRIVATE IXWEBSOCKET_USE_MBED_TLS_MIN_VERSION_3)
+endif()
 
 # --- yyjson
 set(YYJSON_INSTALL OFF CACHE BOOL "" FORCE)
@@ -86,3 +89,15 @@ if(BAILEYS_BUILD_TESTS)
   set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
   add_subdirectory(googletest EXCLUDE_FROM_ALL)
 endif()
+
+# Our targets build with strict warnings (BAILEYS_WARNINGS); third-party
+# headers are system headers to them, so their macros and inline code do
+# not trigger those warnings.
+foreach(_dep mbedtls mbedx509 mbedcrypto yyjson monocypher qrcodegen opus ixwebsocket)
+  if(TARGET ${_dep})
+    get_target_property(_dirs ${_dep} INTERFACE_INCLUDE_DIRECTORIES)
+    if(_dirs)
+      set_target_properties(${_dep} PROPERTIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${_dirs}")
+    endif()
+  endif()
+endforeach()

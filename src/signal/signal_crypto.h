@@ -15,22 +15,22 @@ struct KeyPair {
 };
 
 // curve.js
-KeyPair generateKeyPair();
-Bytes calculateAgreement(const Bytes& pubKey, const Bytes& privKey);
-Bytes calculateSignature(const Bytes& privKey, const Bytes& message);
-bool verifySignature(const Bytes& pubKey, const Bytes& message, const Bytes& signature);
+[[nodiscard]] KeyPair generateKeyPair();
+[[nodiscard]] Bytes calculateAgreement(const Bytes& pubKey, const Bytes& privKey);
+[[nodiscard]] Bytes calculateSignature(const Bytes& privKey, const Bytes& message);
+[[nodiscard]] bool verifySignature(const Bytes& pubKey, const Bytes& message, const Bytes& signature);
 
 // crypto.js
-Bytes encrypt(const Bytes& key, const Bytes& data, const Bytes& iv);  // AES-256-CBC
-Bytes decrypt(const Bytes& key, const Bytes& data, const Bytes& iv);
-Bytes calculateMAC(const Bytes& key, const Bytes& data);             // HMAC-SHA256
-Bytes hash(const Bytes& data);                                       // SHA-512
+[[nodiscard]] Bytes encrypt(const Bytes& key, const Bytes& data, const Bytes& iv);  // AES-256-CBC
+[[nodiscard]] Bytes decrypt(const Bytes& key, const Bytes& data, const Bytes& iv);
+[[nodiscard]] Bytes calculateMAC(const Bytes& key, const Bytes& data);  // HMAC-SHA256
+[[nodiscard]] Bytes hash(const Bytes& data);                            // SHA-512
 // HKDF-SHA256 returning `chunks` (1..3) 32-byte blocks; salt must be 32 bytes.
-std::vector<Bytes> deriveSecrets(const Bytes& input, const Bytes& salt, const Bytes& info,
-                                 int chunks = 3);
+[[nodiscard]] std::vector<Bytes> deriveSecrets(const Bytes& input, const Bytes& salt, const Bytes& info,
+                                               int chunks = 3);
 // Throws SignalError("Bad MAC") unless mac == HMAC(key, data)[0..length).
 void verifyMAC(const Bytes& data, const Bytes& key, const Bytes& mac, size_t length);
 
-Bytes toBytes(std::string_view s);
+[[nodiscard]] Bytes toBytes(std::string_view s);
 
 }  // namespace wa::signal

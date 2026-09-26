@@ -1,10 +1,12 @@
 #include "binary/constants.h"
 
 namespace wa::binary {
+// Data tables, laid out several entries per line.
+// clang-format off
 
 // Ported verbatim from Baileys/src/WABinary/constants.ts
 // SINGLE_BYTE_TOKENS (constants.ts:1056), index MUST match wire byte order.
-const std::vector<std::string> SINGLE_BYTE_TOKENS = {
+const std::vector<std::string> kSingleByteTokens = {
     "", "xmlstreamstart", "xmlstreamend", "s.whatsapp.net", "type", "participant",
     "from", "receipt", "id", "notification", "disappearing_mode", "status",
     "jid", "broadcast", "user", "devices", "device_hash", "to",
@@ -48,7 +50,7 @@ const std::vector<std::string> SINGLE_BYTE_TOKENS = {
 };
 
 // DOUBLE_BYTE_TOKENS (constants.ts:21) — 4 dictionaries of 256 each.
-const std::vector<std::vector<std::string>> DOUBLE_BYTE_TOKENS = {
+const std::vector<std::vector<std::string>> kDoubleByteTokens = {
     {
         "read-self", "active", "fbns", "protocol", "reaction", "screen_width",
         "heartbeat", "deviceid", "2:47DEQpj8", "uploadfieldstat", "voip_settings", "retry",
@@ -231,4 +233,5 @@ const std::vector<std::vector<std::string>> DOUBLE_BYTE_TOKENS = {
     },
 };
 
+// clang-format on
 }  // namespace wa::binary

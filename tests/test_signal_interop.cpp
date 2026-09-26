@@ -58,10 +58,9 @@ class JsPeer {
     Bytes bytes(const char* k) const { return base64Decode(str(k)); }
     int64_t num(const char* k) const { return json::getInt(json::require(doc.root(), k)); }
   };
-  Response call(const std::string& cmd,
-                std::initializer_list<std::pair<const char*, std::string>> strings = {},
-                std::initializer_list<std::pair<const char*, int64_t>> ints = {},
-                const char* rawKey = nullptr, const std::string& rawJson = "") {
+  Response call(const std::string& cmd, std::initializer_list<std::pair<const char*, std::string>> strings = {},
+                std::initializer_list<std::pair<const char*, int64_t>> ints = {}, const char* rawKey = nullptr,
+                const std::string& rawJson = "") {
     std::string line = "{\"cmd\":\"" + cmd + "\"";
     json::Writer w;
     for (auto& [k, v] : strings) line += ",\"" + std::string(k) + "\":" + w.write(w.str(v));
@@ -78,8 +77,7 @@ class JsPeer {
     }
     if (reply.empty()) throw std::runtime_error("peer exited");
     Response r{json::Doc(reply)};
-    if (!json::getBool(json::require(r.doc.root(), "ok")))
-      throw std::runtime_error("peer error: " + r.str("error"));
+    if (!json::getBool(json::require(r.doc.root(), "ok"))) throw std::runtime_error("peer error: " + r.str("error"));
     return r;
   }
 
@@ -221,8 +219,8 @@ TEST_F(SignalInterop, SenderKeysBothWays) {
   GroupCipher mine(cpp, cppName);
   for (int i = 0; i < 8; ++i) {
     const std::string text = "from cpp " + std::to_string(i);
-    auto res = js.call("groupDecrypt", {{"group", group}, {"sender", "cpp.3"},
-                                        {"ciphertext", base64Encode(mine.encrypt(b(text)))}});
+    auto res = js.call("groupDecrypt",
+                       {{"group", group}, {"sender", "cpp.3"}, {"ciphertext", base64Encode(mine.encrypt(b(text)))}});
     EXPECT_EQ(res.bytes("plaintext"), b(text));
     if (i == 3) {  // let libsignal/Baileys rewrite our stored record, keep going with it
       auto rt = js.call("roundtripSenderKey", {{"json", cpp.senderKeys.at(cppName.serialize())}});
@@ -236,9 +234,10 @@ TEST_F(SignalInterop, SenderKeysBothWays) {
   GroupSessionBuilder(cpp).process(jsName, SenderKeyDistributionMessage::parse(created.bytes("skdm")));
   std::vector<Bytes> cts;
   for (int i = 0; i < 6; ++i)
-    cts.push_back(js.call("groupEncrypt", {{"group", group}, {"sender", "js.1"},
-                                           {"plaintext", base64Encode(b("from js " + std::to_string(i)))}})
-                      .bytes("ciphertext"));
+    cts.push_back(
+        js.call("groupEncrypt",
+                {{"group", group}, {"sender", "js.1"}, {"plaintext", base64Encode(b("from js " + std::to_string(i)))}})
+            .bytes("ciphertext"));
   GroupCipher theirs(cpp, jsName);
   for (int i : {4, 0, 5, 2, 1, 3}) EXPECT_EQ(theirs.decrypt(cts[i]), b("from js " + std::to_string(i)));
 }

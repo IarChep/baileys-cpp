@@ -2,6 +2,7 @@
 
 #include "binary/jid.h"
 #include "binary/node_utils.h"
+#include "common.h"
 #include "crypto/cipher.h"
 #include "logger.h"
 #include "wa_error.h"
@@ -9,8 +10,8 @@
 namespace wa::socket {
 
 using binary::BinaryNode;
+using binary::kSWhatsAppNet;
 using binary::node;
-using binary::S_WHATSAPP_NET;
 
 namespace {
 Bytes bytes(const std::string& s) { return Bytes(s.begin(), s.end()); }
@@ -30,9 +31,10 @@ utils::CatalogResult BusinessSocket::getCatalog(const std::string& jidIn, std::o
   std::vector<BinaryNode> params{node("limit", {}, bytes(std::to_string(limit && *limit ? *limit : 10))),
                                  node("width", {}, bytes("100")), node("height", {}, bytes("100"))};
   if (cursor && !cursor->empty()) params.push_back(strNode("after", *cursor));
-  const BinaryNode result = query(node(
-      "iq", {{"to", S_WHATSAPP_NET}, {"type", "get"}, {"xmlns", "w:biz:catalog"}},
-      std::vector<BinaryNode>{node("product_catalog", {{"jid", jid}, {"allow_shop_source", "true"}}, std::move(params))}));
+  const BinaryNode result =
+      query(node("iq", {{"to", kSWhatsAppNet}, {"type", "get"}, {"xmlns", "w:biz:catalog"}},
+                 std::vector<BinaryNode>{
+                     node("product_catalog", {{"jid", jid}, {"allow_shop_source", "true"}}, std::move(params))}));
   return utils::parseCatalogNode(result);
 }
 
@@ -40,25 +42,24 @@ std::vector<utils::CatalogCollection> BusinessSocket::getCollections(const std::
   const auto me = user();
   const std::string jid = binary::jidNormalizedUser(!jidIn.empty() ? jidIn : (me ? me->id : ""));
   const std::string l = std::to_string(limit);
-  const BinaryNode result = query(node(
-      "iq", {{"to", S_WHATSAPP_NET}, {"type", "get"}, {"xmlns", "w:biz:catalog"}, {"smax_id", "35"}},
-      std::vector<BinaryNode>{node("collections", {{"biz_jid", jid}},
-                                   std::vector<BinaryNode>{node("collection_limit", {}, bytes(l)),
-                                                           node("item_limit", {}, bytes(l)),
-                                                           node("width", {}, bytes("100")),
-                                                           node("height", {}, bytes("100"))})}));
+  const BinaryNode result =
+      query(node("iq", {{"to", kSWhatsAppNet}, {"type", "get"}, {"xmlns", "w:biz:catalog"}, {"smax_id", "35"}},
+                 std::vector<BinaryNode>{node(
+                     "collections", {{"biz_jid", jid}},
+                     std::vector<BinaryNode>{node("collection_limit", {}, bytes(l)), node("item_limit", {}, bytes(l)),
+                                             node("width", {}, bytes("100")), node("height", {}, bytes("100"))})}));
   return utils::parseCollectionsNode(result);
 }
 
 utils::OrderDetails BusinessSocket::getOrderDetails(const std::string& orderId, const std::string& tokenBase64) {
-  const BinaryNode result = query(node(
-      "iq", {{"to", S_WHATSAPP_NET}, {"type", "get"}, {"xmlns", "fb:thrift_iq"}, {"smax_id", "5"}},
-      std::vector<BinaryNode>{node(
-          "order", {{"op", "get"}, {"id", orderId}},
-          std::vector<BinaryNode>{node("image_dimensions", {},
-                                       std::vector<BinaryNode>{node("width", {}, bytes("100")),
-                                                               node("height", {}, bytes("100"))}),
-                                  node("token", {}, bytes(tokenBase64))})}));
+  const BinaryNode result = query(
+      node("iq", {{"to", kSWhatsAppNet}, {"type", "get"}, {"xmlns", "fb:thrift_iq"}, {"smax_id", "5"}},
+           std::vector<BinaryNode>{node(
+               "order", {{"op", "get"}, {"id", orderId}},
+               std::vector<BinaryNode>{
+                   node("image_dimensions", {},
+                        std::vector<BinaryNode>{node("width", {}, bytes("100")), node("height", {}, bytes("100"))}),
+                   node("token", {}, bytes(tokenBase64))})}));
   return utils::parseOrderDetailsNode(result);
 }
 
@@ -69,7 +70,7 @@ std::vector<std::string> BusinessSocket::uploadNecessaryImages(const std::vector
       urls.push_back(img.url);  // already on WhatsApp
       continue;
     }
-    const Bytes data = utils::readMediaInput(img, config().tlsCaFile);
+    const Bytes data = utils::readMediaInput(img, httpOptions());
     const utils::MediaUploadResult r =
         waUploadToServer(data, "product-catalog-image", base64Encode(crypto::sha256(data)));
     urls.push_back(utils::getUrlFromDirectPath(r.directPath));
@@ -81,10 +82,11 @@ utils::Product BusinessSocket::productCreate(utils::ProductCreate create) {
   create.isHidden = create.isHidden.value_or(false);
   const std::vector<std::string> urls = uploadNecessaryImages(create.images);
   const BinaryNode productNode = utils::toProductNode(std::nullopt, create, urls, &create.originCountryCode);
-  const BinaryNode result = query(node(
-      "iq", {{"to", S_WHATSAPP_NET}, {"type", "set"}, {"xmlns", "w:biz:catalog"}},
-      std::vector<BinaryNode>{node("product_catalog_add", {{"v", "1"}},
-                                   std::vector<BinaryNode>{productNode, strNode("width", "100"), strNode("height", "100")})}));
+  const BinaryNode result =
+      query(node("iq", {{"to", kSWhatsAppNet}, {"type", "set"}, {"xmlns", "w:biz:catalog"}},
+                 std::vector<BinaryNode>{
+                     node("product_catalog_add", {{"v", "1"}},
+                          std::vector<BinaryNode>{productNode, strNode("width", "100"), strNode("height", "100")})}));
   const BinaryNode* add = binary::getChild(result, "product_catalog_add");
   const BinaryNode* product = add ? binary::getChild(*add, "product") : nullptr;
   if (!product) throw WaError("Invalid product create response: missing <product>", 400);
@@ -94,10 +96,11 @@ utils::Product BusinessSocket::productCreate(utils::ProductCreate create) {
 utils::Product BusinessSocket::productUpdate(const std::string& productId, const utils::ProductUpdate& update) {
   const std::vector<std::string> urls = uploadNecessaryImages(update.images);
   const BinaryNode productNode = utils::toProductNode(productId, update, urls, nullptr);
-  const BinaryNode result = query(node(
-      "iq", {{"to", S_WHATSAPP_NET}, {"type", "set"}, {"xmlns", "w:biz:catalog"}},
-      std::vector<BinaryNode>{node("product_catalog_edit", {{"v", "1"}},
-                                   std::vector<BinaryNode>{productNode, strNode("width", "100"), strNode("height", "100")})}));
+  const BinaryNode result =
+      query(node("iq", {{"to", kSWhatsAppNet}, {"type", "set"}, {"xmlns", "w:biz:catalog"}},
+                 std::vector<BinaryNode>{
+                     node("product_catalog_edit", {{"v", "1"}},
+                          std::vector<BinaryNode>{productNode, strNode("width", "100"), strNode("height", "100")})}));
   const BinaryNode* edit = binary::getChild(result, "product_catalog_edit");
   const BinaryNode* product = edit ? binary::getChild(*edit, "product") : nullptr;
   if (!product) throw WaError("Invalid product update response: missing <product>", 400);
@@ -109,20 +112,16 @@ int64_t BusinessSocket::productDelete(const std::vector<std::string>& productIds
   for (const auto& id : productIds)
     products.push_back(node("product", {}, std::vector<BinaryNode>{node("id", {}, bytes(id))}));
   const BinaryNode result =
-      query(node("iq", {{"to", S_WHATSAPP_NET}, {"type", "set"}, {"xmlns", "w:biz:catalog"}},
+      query(node("iq", {{"to", kSWhatsAppNet}, {"type", "set"}, {"xmlns", "w:biz:catalog"}},
                  std::vector<BinaryNode>{node("product_catalog_delete", {{"v", "1"}}, std::move(products))}));
   const BinaryNode* del = binary::getChild(result, "product_catalog_delete");
-  try {
-    return del ? std::stoll(binary::attrOr(*del, "deleted_count", "0")) : 0;
-  } catch (...) {
-    return 0;
-  }
+  return del ? parseInt(binary::attrOr(*del, "deleted_count", "0")).value_or(0) : 0;
 }
 
 BinaryNode BusinessSocket::businessProfileQuery(std::vector<BinaryNode> content) {
-  return query(node("iq", {{"to", S_WHATSAPP_NET}, {"type", "set"}, {"xmlns", "w:biz"}},
-                    std::vector<BinaryNode>{node("business_profile", {{"v", "3"}, {"mutation_type", "delta"}},
-                                                 std::move(content))}));
+  return query(node(
+      "iq", {{"to", kSWhatsAppNet}, {"type", "set"}, {"xmlns", "w:biz"}},
+      std::vector<BinaryNode>{node("business_profile", {{"v", "3"}, {"mutation_type", "delta"}}, std::move(content))}));
 }
 
 BinaryNode BusinessSocket::updateBusinessProfile(const utils::UpdateBusinessProfile& args) {
@@ -148,10 +147,10 @@ BinaryNode BusinessSocket::updateBusinessProfile(const utils::UpdateBusinessProf
 }
 
 std::string BusinessSocket::updateCoverPhoto(const utils::MediaInput& photo) {
-  const Bytes data = utils::readMediaInput(photo, config().tlsCaFile);
+  const Bytes data = utils::readMediaInput(photo, httpOptions());
   const utils::MediaUploadResult r = waUploadToServer(data, "biz-cover-photo", base64Encode(crypto::sha256(data)));
-  businessProfileQuery({node("cover_photo",
-                             {{"id", r.fbid}, {"op", "update"}, {"token", r.metaHmac}, {"ts", std::to_string(r.ts)}})});
+  businessProfileQuery(
+      {node("cover_photo", {{"id", r.fbid}, {"op", "update"}, {"token", r.metaHmac}, {"ts", std::to_string(r.ts)}})});
   return r.fbid;
 }
 

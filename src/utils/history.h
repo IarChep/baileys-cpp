@@ -20,16 +20,17 @@ struct HistoryData {
   // Chat.lastMessageRecvTimestamp (not a proto field): chat id -> seconds
   std::map<std::string, int64_t> lastMessageRecvTimestamps;
 };
-HistoryData processHistoryMessage(const proto::HistorySync& item);
+[[nodiscard]] HistoryData processHistoryMessage(const proto::HistorySync& item);
+[[nodiscard]] HistoryData processHistoryMessage(proto::HistorySync&& item);  // moves the messages out
 
 // zlib inflate (zlib container, as WhatsApp compresses history payloads)
-Bytes inflateZlib(const Bytes& data);
+[[nodiscard]] Bytes inflateZlib(const Bytes& data);
 
 // Downloads ('md-msg-hist') + inflates + decodes a HistorySync blob.
-proto::HistorySync downloadHistory(const proto::Message_HistorySyncNotification& msg,
-                                   const MediaDownloadOptions& opts = {});
+[[nodiscard]] proto::HistorySync downloadHistory(const proto::Message_HistorySyncNotification& msg,
+                                                 const MediaDownloadOptions& opts = {});
 // The inline bootstrap payload if present, else the download.
-HistoryData downloadAndProcessHistorySyncNotification(const proto::Message_HistorySyncNotification& msg,
-                                                      const MediaDownloadOptions& opts = {});
+[[nodiscard]] HistoryData downloadAndProcessHistorySyncNotification(const proto::Message_HistorySyncNotification& msg,
+                                                                    const MediaDownloadOptions& opts = {});
 
 }  // namespace wa::utils

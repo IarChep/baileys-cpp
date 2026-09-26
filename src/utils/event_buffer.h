@@ -47,8 +47,25 @@ class InsertionMap {
   }
   std::vector<V> values() const {
     std::vector<V> out;
+    out.reserve(order_.size());
     for (const auto& k : order_) out.push_back(map_.at(k));
     return out;
+  }
+  // Moves the values out (in order) and empties the map.
+  std::vector<V> takeValues() {
+    std::vector<V> out;
+    out.reserve(order_.size());
+    for (const auto& k : order_) out.push_back(std::move(map_.at(k)));
+    clear();
+    return out;
+  }
+  template <class F>
+  void forEachMutable(F&& f) {
+    for (const auto& k : order_) f(k, map_.at(k));
+  }
+  void clear() {
+    order_.clear();
+    map_.clear();
   }
 
  private:
@@ -126,8 +143,11 @@ class EventBuffer : public EventEmitter::Interceptor {
   using Scheduler = std::function<void(std::chrono::milliseconds delay, std::function<void()> task)>;
   EventBuffer(EventEmitter& ev, Scheduler schedule);
   ~EventBuffer() override;
+  EventBuffer(const EventBuffer&) = delete;
+  EventBuffer& operator=(const EventBuffer&) = delete;
 
   bool intercept(std::type_index type, const void* event) override;
+  bool interceptOwned(std::type_index type, void* event) override;
   void buffer() override;
   bool flush() override;
   bool isBuffering() const override;
@@ -154,14 +174,16 @@ class EventBuffer : public EventEmitter::Interceptor {
   uint64_t process(std::function<void(const EventBatch&)> handler);
   void removeProcessHandler(uint64_t id);
 
-  static constexpr auto BUFFER_TIMEOUT = std::chrono::milliseconds(30'000);
-  static constexpr size_t MAX_HISTORY_CACHE_SIZE = 10'000;
+  static constexpr auto kBufferTimeout = std::chrono::milliseconds(30'000);
+  static constexpr size_t kMaxHistoryCacheSize = 10'000;
 
  private:
   friend class Scope;
   void endScope();
   void deliver(const EventBatch& batch);
-  bool appendLocked(std::type_index type, const void* event);  // false: not bufferable
+  // false: not bufferable. `owned` is `event` when it may be moved from, else null.
+  bool appendLocked(std::type_index type, const void* event, void* owned);
+  bool interceptImpl(std::type_index type, const void* event, void* owned);
   EventBatch consolidateLocked();
 
   EventEmitter& ev_;
@@ -171,8 +193,8 @@ class EventBuffer : public EventEmitter::Interceptor {
   std::set<std::string> historyCache_;
   bool buffering_ = false;
   int bufferCount_ = 0;
-  uint64_t bufferGen_ = 0;      // invalidates the pending auto-flush timeout
-  bool flushPending_ = false;   // flushPendingTimeout
+  uint64_t bufferGen_ = 0;     // invalidates the pending auto-flush timeout
+  bool flushPending_ = false;  // flushPendingTimeout
   uint64_t flushPendingGen_ = 0;
   std::vector<std::pair<uint64_t, std::function<void(const EventBatch&)>>> processHandlers_;
   uint64_t nextHandlerId_ = 0;
