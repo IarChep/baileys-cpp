@@ -21,7 +21,7 @@ struct TcTokenEntry {
   std::optional<int64_t> senderTimestamp;
 };
 [[nodiscard]] std::string encodeTcToken(const TcTokenEntry& e);
-[[nodiscard]] TcTokenEntry decodeTcToken(std::string_view json);
+[[nodiscard]] TcTokenEntry decodeTcToken(std::string_view text);
 
 [[nodiscard]] std::vector<std::string> readTcTokenIndex(auth::SignalKeyStore& keys);
 // The '__index' entry with `added` merged into the persisted list.

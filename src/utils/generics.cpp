@@ -16,12 +16,13 @@ Bytes writeRandomPadMax16(const Bytes& msg) {
   return out;
 }
 
-Bytes unpadRandomMax16(const Bytes& t) {
-  if (t.empty()) throw std::runtime_error("unpadPkcs7 given empty bytes");
-  const uint8_t r = t.back();
-  if (r > t.size())
-    throw std::runtime_error("unpad given " + std::to_string(t.size()) + " bytes, but pad is " + std::to_string(r));
-  return Bytes(t.begin(), t.end() - r);
+Bytes unpadRandomMax16(const Bytes& padded) {
+  if (padded.empty()) throw std::runtime_error("unpadPkcs7 given empty bytes");
+  const uint8_t r = padded.back();
+  if (r > padded.size())
+    throw std::runtime_error("unpad given " + std::to_string(padded.size()) + " bytes, but pad is " +
+                             std::to_string(r));
+  return Bytes(padded.begin(), padded.end() - r);
 }
 
 Bytes encodeWAMessage(const proto::Message& message) {

@@ -14,6 +14,8 @@ class BusinessSocket : public MessagesRecvSocket {
  public:
   BusinessSocket(auth::Config cfg, auth::AuthState& auth);
   ~BusinessSocket() override;
+  BusinessSocket(const BusinessSocket&) = delete;
+  BusinessSocket& operator=(const BusinessSocket&) = delete;
 
   // jid defaults to our own; limit defaults to 10
   utils::CatalogResult getCatalog(const std::string& jid = "", std::optional<int> limit = std::nullopt,

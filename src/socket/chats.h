@@ -22,6 +22,8 @@ class ChatsSocket : public WASocket {
  public:
   ChatsSocket(auth::Config cfg, auth::AuthState& auth);
   ~ChatsSocket() override;
+  ChatsSocket(const ChatsSocket&) = delete;
+  ChatsSocket& operator=(const ChatsSocket&) = delete;
 
   // Emits messages.upsert, updates contacts / our push name, then runs
   // processMessage (protocol messages, history sync, reactions, stubs, ...).

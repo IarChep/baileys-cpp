@@ -116,7 +116,7 @@ class SessionRecord {
 
   static SessionEntry createEntry() { return SessionEntry(); }
   // JSON text in libsignal-node's SessionRecord.serialize() shape.
-  static SessionRecord deserialize(std::string_view json);
+  static SessionRecord deserialize(std::string_view text);
   std::string serialize() const;
   static SessionRecord deserialize(yyjson_val* data);
   yyjson_mut_val* serialize(json::Writer& w) const;

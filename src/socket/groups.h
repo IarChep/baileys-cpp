@@ -14,6 +14,8 @@ class GroupsSocket : public ChatsSocket {
  public:
   GroupsSocket(auth::Config cfg, auth::AuthState& auth);
   ~GroupsSocket() override;
+  GroupsSocket(const GroupsSocket&) = delete;
+  GroupsSocket& operator=(const GroupsSocket&) = delete;
 
   // <iq xmlns="w:g2" type=get|set to=jid>
   binary::BinaryNode groupQuery(const std::string& jid, const std::string& type,

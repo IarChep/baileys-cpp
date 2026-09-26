@@ -49,6 +49,8 @@ class MessagesSendSocket : public NewsletterSocket {
  public:
   MessagesSendSocket(auth::Config cfg, auth::AuthState& auth);
   ~MessagesSendSocket() override;
+  MessagesSendSocket(const MessagesSendSocket&) = delete;
+  MessagesSendSocket& operator=(const MessagesSendSocket&) = delete;
 
   // Builds and sends a message (text, reaction, poll, delete, edit, ...).
   // Returns the WAMessage as stored locally (also upserted when emitOwnEvents).

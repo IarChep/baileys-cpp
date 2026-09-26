@@ -36,7 +36,7 @@ struct LTHashState {
   Bytes hash = Bytes(128, 0);
   std::map<std::string, Bytes> indexValueMap;  // base64(indexMac) -> valueMac
   std::string toJson() const;                  // Baileys' BufferJSON shape
-  static LTHashState fromJson(std::string_view json);
+  static LTHashState fromJson(std::string_view text);
 };
 
 // expandAppStateKeys: HKDF(keyData, 160, "WhatsApp Mutation Keys")

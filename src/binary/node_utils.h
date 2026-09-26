@@ -15,9 +15,9 @@ namespace wa::binary {
   if (it == n.attrs.end()) return std::nullopt;
   return it->second;
 }
-[[nodiscard]] inline std::string attrOr(const BinaryNode& n, const std::string& key, std::string fallback = {}) {
+[[nodiscard]] inline std::string attrOr(const BinaryNode& n, const std::string& key, const std::string& fallback = {}) {
   auto it = n.attrs.find(key);
-  return it == n.attrs.end() ? std::move(fallback) : it->second;
+  return it == n.attrs.end() ? fallback : it->second;
 }
 
 [[nodiscard]] const std::vector<BinaryNode>& getAllChildren(const BinaryNode& node);  // empty when no list

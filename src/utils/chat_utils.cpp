@@ -69,7 +69,7 @@ std::vector<std::string> parseIndex(const std::string& text) {
   json::Doc d(text);
   json::forEachElement(d.root(), [&](yyjson_val* v) {
     if (yyjson_is_str(v)) out.push_back(json::getString(v));
-    else if (yyjson_is_null(v)) out.push_back("");
+    else if (yyjson_is_null(v)) out.emplace_back("");
     else out.push_back(json::toText(v));
   });
   return out;
@@ -566,7 +566,8 @@ void processSyncAction(const ChatMutation& mutation, SyncActionContext& ctx) {
   // getChatUpdateConditional: during the initial sync an update applies once
   // its chat is in the buffered history / upserts (and, with a message range,
   // only if no newer message arrived since).
-  auto conditional = [&](std::optional<proto::SyncActionValue_SyncActionMessageRange> range) -> ChatUpdateExtras {
+  auto conditional =
+      [&](const std::optional<proto::SyncActionValue_SyncActionMessageRange>& range) -> ChatUpdateExtras {
     ChatUpdateExtras x;
     if (!ctx.isInitialSync) return x;
     x.conditional = [id, range](const BufferedEventData& d) -> std::optional<bool> {

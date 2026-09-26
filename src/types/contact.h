@@ -35,7 +35,7 @@ struct GroupParticipant {
   // JSON.stringify of the Baileys object (field order id, phoneNumber, lid,
   // username, admin), as stored in messageStubParameters.
   std::string toJson() const;
-  static GroupParticipant fromJson(const std::string& json);
+  static GroupParticipant fromJson(const std::string& text);
 };
 
 struct GroupMetadata {

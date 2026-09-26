@@ -9,6 +9,8 @@
 #include <typeindex>
 #include <vector>
 
+#include "common.h"
+
 // Typed event emitter: the C++ counterpart of Baileys' `sock.ev`.
 //   auto id = sock.ev.on<ConnectionUpdate>([](const ConnectionUpdate& u) { ... });
 //   sock.ev.off(id);
@@ -104,23 +106,18 @@ class EventEmitter {
         if (!l->active) continue;  // removed after the snapshot
         l->runners.push_back(self);
       }
-      struct Done {  // also when the listener throws
-        Listener& l;
-        std::thread::id self;
-        ~Done() {
-          std::lock_guard<std::mutex> lk(l.m);
-          l.runners.erase(std::find(l.runners.begin(), l.runners.end(), self));
-          l.cv.notify_all();
-        }
-      } done{*l, self};
+      const ScopeExit done([&running = *l, self] {  // also when the listener throws
+        std::lock_guard<std::mutex> lk(running.m);
+        running.runners.erase(std::find(running.runners.begin(), running.runners.end(), self));
+        running.cv.notify_all();
+      });
       l->fn(&e);
     }
   }
 
  private:
   struct Listener {
-    Listener(ListenerId i, std::type_index t, std::function<void(const void*)> f)
-        : id(i), type(t), fn(std::move(f)) {}
+    Listener(ListenerId i, std::type_index t, std::function<void(const void*)> f) : id(i), type(t), fn(std::move(f)) {}
     ListenerId id;
     std::type_index type;
     std::function<void(const void*)> fn;

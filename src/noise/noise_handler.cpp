@@ -38,7 +38,7 @@ std::string toStr(const Bytes& b) { return std::string(b.begin(), b.end()); }
 
 NoiseHandler::NoiseHandler(crypto::KeyPair ephemeral, Bytes noiseHeader, std::optional<Bytes> routingInfo,
                            std::optional<Bytes> certRootKey)
-    : ephemeral_(std::move(ephemeral)), certRootKey_(certRootKey ? std::move(*certRootKey) : kWaCertPublicKey) {
+    : ephemeral_(std::move(ephemeral)), certRootKey_(std::move(certRootKey).value_or(kWaCertPublicKey)) {
   // NOISE_MODE is exactly 32 bytes -> used directly (no extra sha256).
   hash_ = kNoiseMode;
   salt_ = encKey_ = decKey_ = hash_;

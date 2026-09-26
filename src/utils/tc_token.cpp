@@ -83,16 +83,16 @@ std::string buildMergedTcTokenIndexWrite(auth::SignalKeyStore& keys, const std::
   return encodeTcToken({Bytes(list.begin(), list.end()), std::nullopt, std::nullopt});
 }
 
-bool isTcTokenExpired(std::optional<int64_t> ts) {
-  if (!ts) return true;
+bool isTcTokenExpired(std::optional<int64_t> timestamp) {
+  if (!timestamp) return true;
   const int64_t now = unixTimestampSeconds();
   const int64_t cutoffBucket = now / kTcTokenBucketDuration - (kTcTokenNumBuckets - 1);
-  return *ts < cutoffBucket * kTcTokenBucketDuration;
+  return *timestamp < cutoffBucket * kTcTokenBucketDuration;
 }
 
-bool isTcTokenExpired(const std::optional<std::string>& ts) {
-  if (!ts) return true;
-  const auto parsed = parseInt(*ts);
+bool isTcTokenExpired(const std::optional<std::string>& timestamp) {
+  if (!timestamp) return true;
+  const auto parsed = parseInt(*timestamp);
   return !parsed || isTcTokenExpired(parsed);
 }
 

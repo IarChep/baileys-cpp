@@ -110,7 +110,7 @@ WASocket::WASocket(auth::Config cfg, auth::AuthState& authState) : cfg_(std::mov
       end(kConnectionClosed, std::string("error in validating connection: ") + e.what());
     }
   };
-  ws_->onBytes = [this](Bytes data) { onWsBytes(data); };
+  ws_->onBytes = [this](const Bytes& data) { onWsBytes(data); };
   ws_->onClose = [this](uint16_t code, std::string reason) {
     while (!reason.empty() && std::isspace(static_cast<unsigned char>(reason.back()))) reason.pop_back();
     const std::string error =

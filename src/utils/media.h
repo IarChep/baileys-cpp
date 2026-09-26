@@ -92,7 +92,7 @@ class MediaDecryptor {
   MediaDecryptor& operator=(const MediaDecryptor&) = delete;
   // The HTTP Range header to request for the configured range ("" = none).
   std::string rangeHeader() const;
-  void update(std::span<const uint8_t> data);
+  void update(std::span<const uint8_t> chunk);
   void finish();
 
  private:

@@ -96,7 +96,7 @@ struct UpdateBusinessProfile {
 [[nodiscard]] CatalogResult parseCatalogNode(const binary::BinaryNode& node);
 [[nodiscard]] std::vector<CatalogCollection> parseCollectionsNode(const binary::BinaryNode& node);
 [[nodiscard]] OrderDetails parseOrderDetailsNode(const binary::BinaryNode& node);
-[[nodiscard]] Product parseProductNode(const binary::BinaryNode& productNode);
+[[nodiscard]] Product parseProductNode(const binary::BinaryNode& node);
 // `imageUrls`: the uploaded images. `originCountryCode`: nullptr when the
 // input has no such field (updates), else the create's value.
 [[nodiscard]] binary::BinaryNode toProductNode(const std::optional<std::string>& productId,

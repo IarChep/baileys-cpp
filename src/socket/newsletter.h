@@ -14,6 +14,8 @@ class NewsletterSocket : public GroupsSocket {
  public:
   NewsletterSocket(auth::Config cfg, auth::AuthState& auth);
   ~NewsletterSocket() override;
+  NewsletterSocket(const NewsletterSocket&) = delete;
+  NewsletterSocket& operator=(const NewsletterSocket&) = delete;
 
   NewsletterMetadata newsletterCreate(const std::string& name,
                                       const std::optional<std::string>& description = std::nullopt);

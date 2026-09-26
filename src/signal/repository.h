@@ -49,7 +49,7 @@ class SignalRepository {
   [[nodiscard]] virtual Bytes decryptGroupMessage(const std::string& group, const std::string& authorJid,
                                                   const Bytes& msg);
   virtual void processSenderKeyDistributionMessage(const std::string& groupId, const std::string& authorJid,
-                                                   const Bytes& axolotlSenderKeyDistributionMessage);
+                                                   const Bytes& skdmBytes);
   [[nodiscard]] virtual Bytes getSenderKeyDistributionMessage(const std::string& group, const std::string& meId);
   virtual bool hasSenderKey(const std::string& group, const std::string& meId);
 

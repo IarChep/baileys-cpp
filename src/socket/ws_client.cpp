@@ -141,7 +141,8 @@ Bytes upgrade(net::Stream& s, const net::Url& u, const WsOptions& opts, net::Dea
     const size_t n = net::readSome(s, buf, deadline);
     if (n == 0) throw net::NetError("connection closed during the WebSocket handshake");
     head.append(reinterpret_cast<const char*>(buf), n);
-    if ((end = head.find("\r\n\r\n")) != std::string::npos) break;
+    end = head.find("\r\n\r\n");
+    if (end != std::string::npos) break;
     if (head.size() > 64 * 1024) throw net::NetError("WebSocket handshake response too long");
   }
   Bytes rest(head.begin() + static_cast<long>(end) + 4, head.end());

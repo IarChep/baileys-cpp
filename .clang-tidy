@@ -1,0 +1,35 @@
+# Run: run-clang-tidy -p build -quiet 'src/.*\.cpp$'
+# Focus on real bugs and needless copies; style is clang-format's job.
+Checks: >
+  -*,
+  bugprone-*,
+  -bugprone-easily-swappable-parameters,
+  -bugprone-narrowing-conversions,
+  -bugprone-unchecked-optional-access,
+  -bugprone-branch-clone,
+  -bugprone-exception-escape,
+  -bugprone-empty-catch,
+  -bugprone-implicit-widening-of-multiplication-result,
+  performance-*,
+  -performance-enum-size,
+  -performance-avoid-endl,
+  -performance-inefficient-string-concatenation,
+  -performance-inefficient-vector-operation,
+  cppcoreguidelines-special-member-functions,
+  cppcoreguidelines-virtual-class-destructor,
+  cppcoreguidelines-slicing,
+  misc-definitions-in-headers,
+  misc-redundant-expression,
+  misc-unused-using-decls,
+  modernize-use-override,
+  modernize-use-nullptr,
+  modernize-use-emplace,
+  readability-container-size-empty,
+  readability-redundant-string-cstr,
+  readability-inconsistent-declaration-parameter-name
+CheckOptions:
+  cppcoreguidelines-special-member-functions.AllowSoleDefaultDtor: true
+  cppcoreguidelines-special-member-functions.AllowMissingMoveFunctionsWhenCopyIsDeleted: true
+  performance-unnecessary-value-param.AllowedTypes: 'shared_ptr;function'
+HeaderFilterRegex: '.*/src/.*'
+WarningsAsErrors: ''

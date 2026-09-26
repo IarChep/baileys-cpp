@@ -681,8 +681,7 @@ void ChatsSocket::handlePresenceUpdate(const BinaryNode& n) {
   if (n.tag == "presence") {
     presence.lastKnownPresence = binary::attrOr(n, "type") == "unavailable" ? "unavailable" : "available";
     const std::string last = binary::attrOr(n, "last");
-    if (last != "deny")
-      if (const auto seen = parseInt(last)) presence.lastSeen = *seen;
+    if (last != "deny") presence.lastSeen = parseInt(last);
     if (auto count = binary::attr(n, "count"))
       if (const auto online = parseInt(*count)) presence.groupOnlineCount = static_cast<int>(*online);
   } else {
@@ -927,8 +926,8 @@ void ChatsSocket::handleDirty(const BinaryNode& n) {
   if (type == "account_sync") {
     const std::string ts = binary::attrOr(*dirty, "timestamp");
     if (ts.empty()) return;
-    if (auto last = creds().lastAccountSyncTimestamp) cleanDirtyBits("account_sync", *last);
-    if (const auto t = parseInt(ts)) updateCreds([&](auth::AuthCreds& c) { c.lastAccountSyncTimestamp = *t; });
+    if (auto last = creds().lastAccountSyncTimestamp) cleanDirtyBits("account_sync", last);
+    if (const auto t = parseInt(ts)) updateCreds([&](auth::AuthCreds& c) { c.lastAccountSyncTimestamp = t; });
   } else if (type == "groups") {
     // handled by GroupsSocket
   } else {

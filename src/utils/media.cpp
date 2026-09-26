@@ -156,17 +156,17 @@ std::string MediaDecryptor::rangeHeader() const {
   return "bytes=" + std::to_string(startChunk_) + "-" + (endChunk ? std::to_string(endChunk) : "");
 }
 
-void MediaDecryptor::push(const Bytes& bytes) {
-  if (bytes.empty()) return;
+void MediaDecryptor::push(const Bytes& plain) {
+  if (plain.empty()) return;
   if (!ranged_) {
-    sink_(bytes.data(), bytes.size());
+    sink_(plain.data(), plain.size());
     return;
   }
-  const uint64_t len = bytes.size();
+  const uint64_t len = plain.size();
   const uint64_t start = bytesFetched_ >= startByte_ ? 0 : std::min<uint64_t>(startByte_ - bytesFetched_, len);
   uint64_t end = len;
   if (endByte_ && bytesFetched_ + len >= endByte_) end = endByte_ > bytesFetched_ ? endByte_ - bytesFetched_ : 0;
-  if (end > start) sink_(bytes.data() + start, end - start);
+  if (end > start) sink_(plain.data() + start, end - start);
   bytesFetched_ += len;
 }
 

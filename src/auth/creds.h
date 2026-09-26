@@ -72,7 +72,7 @@ struct AuthCreds {
 // JSON (de)serialization. fromJson also reads the M1-era format (plain base64
 // strings, serialized `account`, string `identifier`).
 [[nodiscard]] std::string credsToJson(const AuthCreds& creds);
-[[nodiscard]] AuthCreds credsFromJson(std::string_view json);
+[[nodiscard]] AuthCreds credsFromJson(std::string_view text);
 
 // creds.json convenience (atomic write, mode 0600). loadCreds: nullopt if missing.
 [[nodiscard]] std::optional<AuthCreds> loadCreds(const std::string& path);

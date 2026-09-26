@@ -36,7 +36,7 @@ class AesCbcStream {
   ~AesCbcStream();
   AesCbcStream(const AesCbcStream&) = delete;
   AesCbcStream& operator=(const AesCbcStream&) = delete;
-  [[nodiscard]] Bytes update(std::span<const uint8_t> data);
+  [[nodiscard]] Bytes update(std::span<const uint8_t> input);
   Bytes finish();
 
  private:

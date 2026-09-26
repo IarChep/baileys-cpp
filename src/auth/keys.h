@@ -70,7 +70,7 @@ class FileKeyStore : public SignalKeyStore {
   explicit FileKeyStore(std::filesystem::path folder);
   KeyValues get(const std::string& type, const std::vector<std::string>& ids) override;
   void set(const KeyDataSet& data) override;
-  static std::string fixFileName(std::string file);
+  static std::string fixFileName(const std::string& file);
 
  private:
   std::filesystem::path folder_;
@@ -161,13 +161,13 @@ class TransactionalKeyStore : public SignalKeyStore {
 
 // ---- value codecs (Baileys JSON shapes) ----
 std::string encodeKeyPair(const crypto::KeyPair& kp);  // {"private":Buffer,"public":Buffer}
-crypto::KeyPair decodeKeyPair(std::string_view json);
+crypto::KeyPair decodeKeyPair(std::string_view text);
 std::string encodeBuffer(const Bytes& b);  // {"type":"Buffer","data":"<b64>"}
-Bytes decodeBuffer(std::string_view json);
+Bytes decodeBuffer(std::string_view text);
 std::string encodeString(std::string_view s);  // JSON string literal
-std::string decodeString(std::string_view json);
+std::string decodeString(std::string_view text);
 std::string encodeStringArray(const std::vector<std::string>& v);
-std::vector<std::string> decodeStringArray(std::string_view json);
+std::vector<std::string> decodeStringArray(std::string_view text);
 
 // Atomic write-and-rename with the given mode (default owner-only).
 void writeFileAtomic(const std::filesystem::path& path, std::string_view data, unsigned mode = 0600);

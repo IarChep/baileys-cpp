@@ -15,7 +15,7 @@ namespace wa::utils {
 
 // generics.ts
 [[nodiscard]] Bytes writeRandomPadMax16(const Bytes& msg);
-[[nodiscard]] Bytes unpadRandomMax16(const Bytes& e);                // throws on bad padding
+[[nodiscard]] Bytes unpadRandomMax16(const Bytes& padded);           // throws on bad padding
 [[nodiscard]] Bytes encodeWAMessage(const proto::Message& message);  // encode + random pad
 [[nodiscard]] std::string getKeyAuthor(const WAMessageKey& key, const std::string& meId = "me");
 [[nodiscard]] int64_t unixTimestampSeconds();

@@ -1,6 +1,7 @@
 #include "socket/messages_send.h"
 
 #include <set>
+#include <utility>
 
 #include "auth/validate_connection.h"
 #include "binary/jid.h"
@@ -685,7 +686,7 @@ WAMessage MessagesSendSocket::sendMessage(const std::string& jid, const utils::A
     none.key.remoteJid = jid;
     return none;
   }
-  utils::MessageGenerationOptions gen = options;
+  utils::MessageGenerationOptions gen = static_cast<const utils::MessageGenerationOptions&>(options);  // the base part
   gen.userJid = me->id;
   gen.jid = jid;
   gen.tlsCaFile = config().tlsCaFile;
@@ -904,7 +905,7 @@ void MessagesSendSocket::downloadMediaMessage(const WAMessage& message, const ut
 
 Bytes MessagesSendSocket::downloadMediaMessage(const WAMessage& message, utils::MediaDownloadOptions opts) {
   Bytes out;
-  downloadMediaMessage(message, [&](const uint8_t* d, size_t n) { out.insert(out.end(), d, d + n); }, opts);
+  downloadMediaMessage(message, [&](const uint8_t* d, size_t n) { out.insert(out.end(), d, d + n); }, std::move(opts));
   return out;
 }
 

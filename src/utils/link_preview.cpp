@@ -233,7 +233,9 @@ LinkPreviewInfo parseLinkPreviewHtml(const std::string& html, const std::string&
     }
     return std::nullopt;
   };
-  auto either = [](std::optional<std::string> a, std::optional<std::string> b) { return a && !a->empty() ? a : b; };
+  auto either = [](std::optional<std::string> a, const std::optional<std::string>& b) {
+    return a && !a->empty() ? a : b;
+  };
   LinkPreviewInfo info;
   info.url = url;
   auto title = either(meta("og:title", "property"), meta("og:title", "name"));

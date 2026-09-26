@@ -250,27 +250,28 @@ void MessagesRecvSocket::sendRetryRequest(const BinaryNode& n, bool forceInclude
       c.me->id);
 }
 
-std::string MessagesRecvSocket::fetchMessageHistory(int count, const WAMessageKey& oldest, int64_t oldestTsMs) {
+std::string MessagesRecvSocket::fetchMessageHistory(int count, const WAMessageKey& oldestMsgKey,
+                                                    int64_t oldestMsgTimestamp) {
   if (!user()) throw WaError("Not authenticated", 401);
   proto::Message_PeerDataOperationRequestMessage pdo;
   auto* req = pdo.mutable_historysyncondemandrequest();
-  req->set_chatjid(oldest.remoteJid);
-  req->set_oldestmsgfromme(oldest.fromMe);
-  req->set_oldestmsgid(oldest.id);
-  req->set_oldestmsgtimestampms(oldestTsMs);
+  req->set_chatjid(oldestMsgKey.remoteJid);
+  req->set_oldestmsgfromme(oldestMsgKey.fromMe);
+  req->set_oldestmsgid(oldestMsgKey.id);
+  req->set_oldestmsgtimestampms(oldestMsgTimestamp);
   req->set_ondemandmsgcount(count);
   pdo.set_peerdataoperationrequesttype(proto::Message_PeerDataOperationRequestType_HISTORY_SYNC_ON_DEMAND);
   return sendPeerDataOperationMessage(pdo);
 }
 
-void MessagesRecvSocket::requestPlaceholderResend(const WAMessageKey& key, std::optional<WAMessage> msgData,
+void MessagesRecvSocket::requestPlaceholderResend(const WAMessageKey& key, const std::optional<WAMessage>& msgData,
                                                   std::function<void(const std::string&)> onRequested) {
   if (!user()) throw WaError("Not authenticated", 401);
   if (placeholderResendCache().has(key.id)) {
     log::debug("already requested resend for " + key.id);
     return;
   }
-  placeholderResendCache().set(key.id, std::move(msgData));
+  placeholderResendCache().set(key.id, msgData);
 
   schedule(2s, [this, key, onRequested = std::move(onRequested)]() {
     if (!placeholderResendCache().has(key.id)) {

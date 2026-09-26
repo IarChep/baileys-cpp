@@ -131,6 +131,8 @@ The build produces one library, `libbaileys-cpp` (CMake target
 | `BAILEYS_WITH_OPUS` | ON | Opus decoding for exact voice-note duration/waveform |
 | `BAILEYS_INSTALL` | ON when top-level | `cmake --install` rules (library + headers) |
 | `BAILEYS_BUILD_BENCH` | OFF | networking benchmarks against IXWebSocket ([bench/README.md](bench/README.md)) |
+| `BAILEYS_WARNINGS` | ON when top-level | `-Wall -Wextra -Wpedantic -Wshadow -Wold-style-cast ...` (`/W4` on MSVC) for our targets |
+| `BAILEYS_WERROR` | OFF | treat those warnings as errors |
 
 Tests and examples build by default when baileys-cpp is the top-level project. To
 bump a dependency, check out the new tag inside its submodule, then commit the
@@ -410,6 +412,35 @@ examples/     programs built on the library (see Examples); common/ holds the
               shared login/reconnect loop
 tests/        unit tests, E2E tests against a fake server, Baileys interop vectors
 ```
+
+## Code style
+
+- **Names.** Types, enums and namespaces used as enums: `PascalCase`. Functions,
+  variables, parameters: `camelCase`; private members end in `_`. Constants:
+  `kCamelCase` (`kDefaultOrigin`, `kSWhatsAppNet`). `enum class` values:
+  `PascalCase` (`ChainType::Sending`); plain-enum constants: `kCamelCase`
+  (`DisconnectReason::kConnectionClosed`). Macros only as `BAILEYS_*`. No
+  `ALL_CAPS` identifiers, since Windows and POSIX headers define macros like
+  `DELETE`, `ERROR` and `IN`.
+  Protobuf types keep the generated names (`proto::Message_ImageMessage`).
+- **Baileys names.** Code ported from TypeScript can keep Baileys' spelling of
+  the public constants (`DEFAULT_ORIGIN`, `S_WHATSAPP_NET`, ...): they are
+  aliases in [src/baileys_compat.h](src/baileys_compat.h), included by
+  `baileys.h`.
+- **Formatting.** [.clang-format](.clang-format) (Google style, 120 columns):
+  `clang-format -i $(git ls-files 'src/*.cpp' 'src/*.h' 'tests/*.cpp' 'tests/*.h' 'examples/*.cpp' 'bench/*.cpp')`.
+  Data tables sit between `// clang-format off` and `// clang-format on`. The
+  bulk reformat is listed in [.git-blame-ignore-revs](.git-blame-ignore-revs):
+  `git config blame.ignoreRevsFile .git-blame-ignore-revs`.
+- **Static analysis.** [.clang-tidy](.clang-tidy) enables `bugprone-*`,
+  `performance-*` and a few `cppcoreguidelines`/`modernize` checks:
+  `run-clang-tidy -p build 'src/.*\.cpp$'` (uses the build's
+  `compile_commands.json`). `src/` is clean; so is a
+  `-DBAILEYS_WERROR=ON` build with GCC and Clang.
+- **Idioms.** Resource owners are non-copyable (rule of five), results that must
+  not be dropped are `[[nodiscard]]`, byte views are `std::span<const uint8_t>`,
+  number parsing goes through `wa::parseInt`/`parseUint` (`std::from_chars`,
+  no exceptions) and cleanup through `wa::ScopeExit`.
 
 ## Not ported
 

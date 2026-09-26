@@ -143,7 +143,7 @@ FileKeyStore::FileKeyStore(std::filesystem::path folder) : folder_(std::move(fol
     throw std::runtime_error("found something that is not a directory at " + folder_.string());
 }
 
-std::string FileKeyStore::fixFileName(std::string file) {
+std::string FileKeyStore::fixFileName(const std::string& file) {
   std::string out;
   for (char c : file) {
     if (c == '/') out += "__";
