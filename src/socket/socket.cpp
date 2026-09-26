@@ -9,6 +9,7 @@
 #include "binary/binary.h"
 #include "binary/jid.h"
 #include "binary/node_utils.h"
+#include "common.h"
 #include "crypto/cipher.h"
 #include "logger.h"
 
@@ -57,12 +58,8 @@ NextAction actionForDisconnect(int statusCode) {
 }
 
 int statusCodeFromStreamError(const BinaryNode& n) {
-  if (auto code = attr(n, "code")) {
-    try {
-      return std::stoi(*code);
-    } catch (...) {
-    }
-  }
+  if (auto code = attr(n, "code"))
+    if (const auto parsed = parseInt(*code)) return static_cast<int>(*parsed);
   if (firstChildTag(n) == "conflict") return kConnectionReplaced;  // CODE_MAP
   return kBadSession;
 }
@@ -651,12 +648,7 @@ void WASocket::registerCoreHandlers() {
   });
   onNode("CB:failure", [this](const BinaryNode& n) {
     // `<failure reason="401"/>` on login = logged out from the phone.
-    int code = 500;
-    try {
-      code = std::stoi(attrOr(n, "reason", "500"));
-    } catch (...) {
-    }
-    end(code, "Connection Failure");
+    end(static_cast<int>(parseInt(attrOr(n, "reason", "500")).value_or(500)), "Connection Failure");
   });
   onNode("CB:ib,,downgrade_webclient", [this](const BinaryNode&) {
     end(kMultideviceMismatch, "Multi-device beta not joined");
@@ -800,13 +792,10 @@ void WASocket::sendPassiveIq(const std::string& tag) {
 void WASocket::updateServerTimeOffset(const BinaryNode& n) {
   auto t = attr(n, "t");
   if (!t) return;
-  try {
-    const int64_t parsed = std::stoll(*t);
-    if (parsed <= 0) return;
-    std::lock_guard<std::mutex> lk(stateMtx_);
-    serverTimeOffsetMs_ = parsed * 1000 - unixMs();
-  } catch (...) {
-  }
+  const auto parsed = parseInt(*t);
+  if (!parsed || *parsed <= 0) return;
+  std::lock_guard<std::mutex> lk(stateMtx_);
+  serverTimeOffsetMs_ = *parsed * 1000 - unixMs();
 }
 
 void WASocket::sendUnifiedSession() {
@@ -820,7 +809,8 @@ void WASocket::sendUnifiedSession() {
   const int64_t id = (unixMs() + offset + 3 * day) % week;
   try {
     sendNode(node("ib", {}, std::vector<BinaryNode>{node("unified_session", {{"id", std::to_string(id)}})}));
-  } catch (...) {  // telemetry only
+  } catch (const std::exception& e) {  // telemetry only
+    log::debug(std::string("unified_session not sent: ") + e.what());
   }
 }
 
@@ -883,7 +873,7 @@ int WASocket::getAvailablePreKeysOnServer() {
                             std::vector<BinaryNode>{node("count")}));
   const BinaryNode* count = binary::getChild(r, "count");
   if (!count) throw WaError("missing <count> in pre-key count reply");
-  return std::stoi(attrOr(*count, "value", "0"));
+  return static_cast<int>(parseInt(attrOr(*count, "value", "0")).value_or(0));
 }
 
 void WASocket::uploadPreKeys(uint32_t count) {
@@ -980,7 +970,8 @@ void WASocket::timerLoop() {
     try {
       sendNode(node("iq", {{"id", generateMessageTag()}, {"to", kSWhatsAppNet}, {"type", "get"}, {"xmlns", "w:p"}},
                     std::vector<BinaryNode>{node("ping")}));
-    } catch (...) {  // the close path reports the failure
+    } catch (const std::exception& e) {  // the close path reports the failure
+      log::debug(std::string("keep-alive ping not sent: ") + e.what());
     }
     lk.lock();
   }

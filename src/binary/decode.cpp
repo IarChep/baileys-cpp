@@ -171,7 +171,7 @@ class Decoder {
     size_t before = idx_;
     try {
       server = readString(readByte());
-    } catch (...) {
+    } catch (const std::exception&) {  // no server string: "interop" (Baileys)
       idx_ = before;
     }
     return std::to_string(integrator) + "-" + user + ":" + std::to_string(device) + "@" + server;

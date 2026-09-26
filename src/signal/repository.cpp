@@ -5,6 +5,8 @@
 #include "WAProto.pb.h"
 #include "binary/jid.h"
 #include "binary/node_utils.h"
+#include "common.h"
+#include "logger.h"
 #include "crypto/curve.h"
 #include "wa_error.h"
 #include "signal/errors.h"
@@ -63,11 +65,7 @@ class SignalRepository::Storage : public SignalStorage, public SenderKeyStore {
     int domainType = 0;
     if (auto us = deviceId.find('_'); us != std::string::npos) {
       user = deviceId.substr(0, us);
-      try {
-        domainType = std::stoi(deviceId.substr(us + 1));
-      } catch (...) {
-        domainType = 0;
-      }
+      domainType = static_cast<int>(parseInt(deviceId.substr(us + 1)).value_or(0));
     }
     if (domainType == binary::kLid || domainType == binary::kHostedLid) return id;
     const std::string pnJid = user + (device != "0" ? ":" + device : "") + "@" +
@@ -89,7 +87,8 @@ class SignalRepository::Storage : public SignalStorage, public SenderKeyStore {
     try {
       const std::string wire = resolveLIDSignalAddress(address);
       if (auto text = repo_.keys_.getOne(auth::KeyType::Session, wire)) return SessionRecord::deserialize(*text);
-    } catch (...) {
+    } catch (const std::exception& e) {  // unreadable record = no session (libsignal)
+      log::debug("loadSession " + address + ": " + e.what());
     }
     return std::nullopt;
   }
@@ -295,7 +294,9 @@ SignalRepository::Migration SignalRepository::migrateSession(const std::string& 
   for (const auto& [sessionKey, data] : keys_.get(auth::KeyType::Session, sessionKeys)) {
     const auto dot = sessionKey.find('.');
     if (dot == std::string::npos) continue;
-    const int deviceNum = std::stoi(sessionKey.substr(dot + 1));
+    const auto device = parseInt(sessionKey.substr(dot + 1));
+    if (!device) continue;
+    const int deviceNum = static_cast<int>(*device);
     std::string jid = deviceNum == 0 ? user + "@s.whatsapp.net" : user + ":" + std::to_string(deviceNum) + "@s.whatsapp.net";
     if (deviceNum == 99) jid = user + ":99@hosted";
     deviceJids.push_back(jid);

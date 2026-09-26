@@ -4,6 +4,7 @@
 
 #include "binary/jid.h"
 #include "binary/node_utils.h"
+#include "common.h"
 #include "wa_error.h"
 
 namespace wa::socket {
@@ -16,11 +17,7 @@ using binary::node;
 namespace {
 
 int64_t num(const std::string& s) {  // JS unary +
-  try {
-    return s.empty() ? 0 : std::stoll(s);
-  } catch (...) {
-    return 0;
-  }
+  return parseInt(s).value_or(0);
 }
 
 BinaryNode queryElement(USyncProtocol p) {

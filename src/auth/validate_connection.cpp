@@ -4,8 +4,10 @@
 #include <stdexcept>
 
 #include "binary/jid.h"
+#include "common.h"
 #include "crypto/cipher.h"
 #include "crypto/curve.h"
+#include "wa_error.h"
 
 namespace wa::auth {
 namespace {
@@ -97,7 +99,9 @@ proto::ClientPayload generateLoginNode(const std::string& userJid, const Config&
   proto::ClientPayload p = baseClientPayload(cfg);
   p.set_passive(true);
   p.set_pull(true);
-  p.set_username(std::stoull(jid.user));
+  const auto username = parseUint(jid.user);
+  if (!username) throw WaError("cannot log in: bad user in " + userJid, 400);
+  p.set_username(*username);
   p.set_device(jid.device);
   p.set_liddbmigrated(false);
   return p;

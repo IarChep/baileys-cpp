@@ -2,6 +2,7 @@
 
 #include "binary/jid.h"
 #include "binary/node_utils.h"
+#include "common.h"
 #include "crypto/cipher.h"
 #include "json.h"
 #include "logger.h"
@@ -393,11 +394,7 @@ std::vector<CollectionPatches> extractSyncdPatches(const BinaryNode& result, con
         c.snapshot = std::move(snapshot);
       }
     }
-    int64_t collectionVersion = 0;
-    try {
-      collectionVersion = std::stoll(binary::attrOr(*collection, "version", "0"));
-    } catch (...) {
-    }
+    const int64_t collectionVersion = parseInt(binary::attrOr(*collection, "version", "0")).value_or(0);
     for (const BinaryNode* p : binary::getChildren(patchesNode ? *patchesNode : *collection, "patch")) {
       const Bytes* content = std::get_if<Bytes>(&p->content);
       if (!content) continue;

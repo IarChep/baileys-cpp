@@ -2,6 +2,7 @@
 
 #include "binary/jid.h"
 #include "binary/node_utils.h"
+#include "common.h"
 #include "crypto/cipher.h"
 #include "logger.h"
 #include "wa_error.h"
@@ -112,11 +113,7 @@ int64_t BusinessSocket::productDelete(const std::vector<std::string>& productIds
       query(node("iq", {{"to", kSWhatsAppNet}, {"type", "set"}, {"xmlns", "w:biz:catalog"}},
                  std::vector<BinaryNode>{node("product_catalog_delete", {{"v", "1"}}, std::move(products))}));
   const BinaryNode* del = binary::getChild(result, "product_catalog_delete");
-  try {
-    return del ? std::stoll(binary::attrOr(*del, "deleted_count", "0")) : 0;
-  } catch (...) {
-    return 0;
-  }
+  return del ? parseInt(binary::attrOr(*del, "deleted_count", "0")).value_or(0) : 0;
 }
 
 BinaryNode BusinessSocket::businessProfileQuery(std::vector<BinaryNode> content) {

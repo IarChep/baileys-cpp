@@ -32,7 +32,7 @@ std::string percentDecode(const std::string& s) {
   for (size_t i = 0; i < s.size(); ++i) {
     if (s[i] == '%' && i + 2 < s.size() && std::isxdigit(static_cast<unsigned char>(s[i + 1])) &&
         std::isxdigit(static_cast<unsigned char>(s[i + 2]))) {
-      out += static_cast<char>(std::stoi(s.substr(i + 1, 2), nullptr, 16));
+      out += static_cast<char>(*parseUint(std::string_view(s).substr(i + 1, 2), 16));  // two hex digits, checked
       i += 2;
     } else {
       out += s[i];
@@ -84,10 +84,11 @@ Url parseUrl(const std::string& url) {
   }
   if (u.host.empty()) throw NetError("invalid URL (no host): " + url);
   if (!portStr.empty()) {
+    const auto port = parseUint(portStr);
     if (!std::all_of(portStr.begin(), portStr.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)); }) ||
-        portStr.size() > 5 || std::stoi(portStr) > 65535 || std::stoi(portStr) == 0)
+        !port || *port > 65535 || *port == 0)
       throw NetError("invalid URL (port): " + url);
-    u.port = static_cast<uint16_t>(std::stoi(portStr));
+    u.port = static_cast<uint16_t>(*port);
   } else {
     u.port = defaultPort(u.scheme);
     if (!u.port) throw NetError("invalid URL (no port for scheme " + u.scheme + "): " + url);

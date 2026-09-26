@@ -2,6 +2,7 @@
 
 #include "binary/jid.h"
 #include "binary/node_utils.h"
+#include "common.h"
 #include "logger.h"
 #include "utils/group_metadata.h"
 #include "utils/messages.h"
@@ -19,12 +20,7 @@ std::vector<BinaryNode> participantNodes(const std::vector<std::string>& jids) {
 }
 Bytes utf8(const std::string& s) { return Bytes(s.begin(), s.end()); }
 std::optional<int64_t> num(const BinaryNode& n, const char* key) {
-  try {
-    const std::string v = binary::attrOr(n, key);
-    if (!v.empty()) return std::stoll(v);
-  } catch (...) {
-  }
-  return std::nullopt;
+  return parseInt(binary::attrOr(n, key));
 }
 }  // namespace
 

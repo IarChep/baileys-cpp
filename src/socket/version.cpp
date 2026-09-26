@@ -1,5 +1,6 @@
 #include "socket/version.h"
 
+#include "common.h"
 #include "utils/http.h"
 
 #include <regex>
@@ -11,11 +12,9 @@ std::optional<std::array<int, 3>> parseWaWebVersion(const std::string& swJs) {
   static const std::regex re(R"(\\?"client_revision\\?":\s*(\d+))");
   std::smatch m;
   if (!std::regex_search(swJs, m, re)) return std::nullopt;
-  try {
-    return std::array<int, 3>{2, 3000, std::stoi(m[1].str())};
-  } catch (...) {
-    return std::nullopt;
-  }
+  const auto revision = parseInt(m[1].str());
+  if (!revision || *revision > INT32_MAX) return std::nullopt;
+  return std::array<int, 3>{2, 3000, static_cast<int>(*revision)};
 }
 
 std::optional<std::array<int, 3>> fetchLatestWaWebVersion(const std::string& caFile, int timeoutSecs,
@@ -39,11 +38,13 @@ std::optional<std::array<int, 3>> parseBaileysDefaultsVersion(const std::string&
   static const std::regex re(R"(const version = \[(\d+),\s*(\d+),\s*(\d+)\])");
   std::smatch m;
   if (!std::regex_search(defaultsTs, m, re)) return std::nullopt;
-  try {
-    return std::array<int, 3>{std::stoi(m[1]), std::stoi(m[2]), std::stoi(m[3])};
-  } catch (...) {
-    return std::nullopt;
+  std::array<int, 3> v{};
+  for (int i = 0; i < 3; ++i) {
+    const auto part = parseInt(m[i + 1].str());
+    if (!part || *part > INT32_MAX) return std::nullopt;
+    v[i] = static_cast<int>(*part);
   }
+  return v;
 }
 
 std::optional<std::array<int, 3>> fetchLatestBaileysVersion(const std::string& caFile, int timeoutSecs,

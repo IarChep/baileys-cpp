@@ -1,5 +1,6 @@
 #include "utils/message_retry_manager.h"
 
+#include "common.h"
 #include "logger.h"
 #include "utils/generics.h"
 
@@ -65,13 +66,9 @@ MessageRetryManager::RecreateDecision MessageRetryManager::shouldRecreateSession
 
 std::optional<RetryReason> MessageRetryManager::parseRetryErrorCode(const std::string& errorAttr) const {
   if (errorAttr.empty()) return std::nullopt;
-  int code;
-  try {
-    size_t used = 0;
-    code = std::stoi(errorAttr, &used);
-  } catch (...) {
-    return std::nullopt;
-  }
+  const auto parsed = parseInt(errorAttr);
+  if (!parsed || *parsed > INT32_MAX || *parsed < INT32_MIN) return std::nullopt;
+  const int code = static_cast<int>(*parsed);
   if (code >= 0 && code <= static_cast<int>(RetryReason::StatusRevokeDelay)) return static_cast<RetryReason>(code);
   return RetryReason::UnknownError;
 }

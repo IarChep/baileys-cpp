@@ -5,6 +5,7 @@
 #include <regex>
 #include <set>
 
+#include "common.h"
 #include "logger.h"
 #include "utils/http.h"
 #include "utils/image.h"
@@ -59,11 +60,10 @@ std::string decodeEntities(const std::string& s) {
     uint32_t cp = 0;
     bool ok = false;
     if (!name.empty() && name[0] == '#') {
-      try {
-        cp = static_cast<uint32_t>(name.size() > 1 && (name[1] == 'x' || name[1] == 'X') ? std::stoul(name.substr(2), nullptr, 16)
-                                                                                          : std::stoul(name.substr(1)));
-        ok = cp > 0 && cp < 0x110000;
-      } catch (...) {
+      const bool hex = name.size() > 1 && (name[1] == 'x' || name[1] == 'X');
+      if (const auto v = parseUint(std::string_view(name).substr(hex ? 2 : 1), hex ? 16 : 10); v && *v < 0x110000) {
+        cp = static_cast<uint32_t>(*v);
+        ok = cp > 0;
       }
     } else if (auto it = named.find(name); it != named.end()) {
       cp = it->second;
@@ -285,7 +285,7 @@ bool isValidPreviewUrl(const std::string& url, bool allowPrivateHosts) {
   if (std::regex_match(host, m, ipv4)) {
     int o[4];
     for (int i = 0; i < 4; ++i) {
-      o[i] = std::stoi(m[i + 1]);
+      o[i] = static_cast<int>(parseInt(m[i + 1].str()).value_or(256));  // up to 3 digits (regex)
       if (o[i] > 255) return false;
     }
     if (o[0] == 0 || o[0] == 10 || o[0] == 127 || o[0] >= 224 || (o[0] == 169 && o[1] == 254) ||

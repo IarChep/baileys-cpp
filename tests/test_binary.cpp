@@ -132,3 +132,22 @@ TEST(Binary, GetBinaryNodeMessages) {
   EXPECT_EQ(msgs[0].key().id(), "ABC");
   EXPECT_TRUE(wa::binary::getBinaryNodeMessages(wa::binary::node("x")).empty());
 }
+
+// parseInt / parseUint read like std::stoll and JS parseInt, without exceptions.
+TEST(Common, ParseIntegers) {
+  EXPECT_EQ(wa::parseInt("42"), 42);
+  EXPECT_EQ(wa::parseInt("  -17"), -17);
+  EXPECT_EQ(wa::parseInt("+8"), 8);
+  EXPECT_EQ(wa::parseInt("12px"), 12);  // stops at the first non-digit
+  EXPECT_EQ(wa::parseInt("1700000000"), 1700000000);
+  EXPECT_EQ(wa::parseInt("-9223372036854775808"), INT64_MIN);
+  EXPECT_EQ(wa::parseInt("9223372036854775807"), INT64_MAX);
+  EXPECT_FALSE(wa::parseInt("9223372036854775808"));  // overflow
+  EXPECT_FALSE(wa::parseInt(""));
+  EXPECT_FALSE(wa::parseInt("abc"));
+  EXPECT_FALSE(wa::parseInt("-"));
+  EXPECT_EQ(wa::parseInt("ff", 16), 255);
+  EXPECT_EQ(wa::parseUint("18446744073709551615"), UINT64_MAX);
+  EXPECT_FALSE(wa::parseUint("-1"));  // std::stoull would wrap around
+  EXPECT_EQ(wa::parseUint("1a;ext", 16), 26u);  // chunk-size lines
+}

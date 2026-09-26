@@ -4,6 +4,7 @@
 
 #include "binary/jid.h"
 #include "binary/node_utils.h"
+#include "common.h"
 #include "logger.h"
 #include "utils/generics.h"
 #include "utils/history.h"
@@ -345,11 +346,8 @@ void ChatsSocket::processHistorySync(const proto::Message_HistorySyncNotificatio
       const std::string storageJid = utils::resolveTcTokenJid(jidNormalizedUser(chat.id()), signalRepository().lidMapping());
       std::optional<utils::TcTokenEntry> existing;
       if (auto raw = keys().getOne(auth::KeyType::TcToken, storageJid)) existing = utils::decodeTcToken(*raw);
-      int64_t existingTs = 0;
-      try {
-        if (existing && existing->timestamp) existingTs = std::stoll(*existing->timestamp);
-      } catch (...) {
-      }
+      const int64_t existingTs =
+          existing && existing->timestamp ? parseInt(*existing->timestamp).value_or(0) : 0;
       const int64_t ts = static_cast<int64_t>(chat.tctokentimestamp());
       if (existingTs > 0 && existingTs >= ts) continue;
       utils::TcTokenEntry e = existing.value_or(utils::TcTokenEntry{});
@@ -679,11 +677,10 @@ void ChatsSocket::handlePresenceUpdate(const BinaryNode& n) {
   if (n.tag == "presence") {
     presence.lastKnownPresence = binary::attrOr(n, "type") == "unavailable" ? "unavailable" : "available";
     const std::string last = binary::attrOr(n, "last");
-    try {
-      if (!last.empty() && last != "deny") presence.lastSeen = std::stoll(last);
-      if (auto count = binary::attr(n, "count")) presence.groupOnlineCount = std::stoi(*count);
-    } catch (...) {
-    }
+    if (last != "deny")
+      if (const auto seen = parseInt(last)) presence.lastSeen = *seen;
+    if (auto count = binary::attr(n, "count"))
+      if (const auto online = parseInt(*count)) presence.groupOnlineCount = static_cast<int>(*online);
   } else {
     const auto& kids = binary::getAllChildren(n);
     if (kids.empty()) {
@@ -916,11 +913,7 @@ void ChatsSocket::handleDirty(const BinaryNode& n) {
     const std::string ts = binary::attrOr(*dirty, "timestamp");
     if (ts.empty()) return;
     if (auto last = creds().lastAccountSyncTimestamp) cleanDirtyBits("account_sync", *last);
-    try {
-      const int64_t t = std::stoll(ts);
-      updateCreds([&](auth::AuthCreds& c) { c.lastAccountSyncTimestamp = t; });
-    } catch (...) {
-    }
+    if (const auto t = parseInt(ts)) updateCreds([&](auth::AuthCreds& c) { c.lastAccountSyncTimestamp = *t; });
   } else if (type == "groups") {
     // handled by GroupsSocket
   } else {

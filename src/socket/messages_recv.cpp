@@ -1,6 +1,7 @@
 #include "socket/messages_recv.h"
 
 #include <cctype>
+#include <charconv>
 #include <map>
 #include <thread>
 
@@ -8,6 +9,7 @@
 #include "auth/validate_connection.h"
 #include "binary/jid.h"
 #include "binary/node_utils.h"
+#include "common.h"
 #include "json.h"
 #include "logger.h"
 #include "utils/decode_wa_message.h"
@@ -40,11 +42,7 @@ std::optional<std::string> optAttr(const BinaryNode& n, const char* k) {
 }
 
 int64_t toInt(const std::string& s, int64_t fallback = 0) {
-  try {
-    return std::stoll(s);
-  } catch (...) {
-    return fallback;
-  }
+  return parseInt(s).value_or(fallback);
 }
 
 std::string contentText(const BinaryNode& n) {
@@ -122,7 +120,8 @@ MessagesRecvSocket::MessagesRecvSocket(auth::Config cfg, auth::AuthState& auth)
       if (pending) {
         try {
           flushTcTokenIndex();
-        } catch (...) {  // best effort
+        } catch (const std::exception& e) {  // best effort
+          log::debug(std::string("tc-token index not saved: ") + e.what());
         }
       }
       sendActiveReceipts_ = false;
@@ -575,7 +574,8 @@ void MessagesRecvSocket::handleMessage(const BinaryNode& n) {
     if (!acked) {
       try {
         sendMessageAck(n, utils::NackReason::UnhandledError);
-      } catch (...) {
+      } catch (const std::exception& ackError) {
+        log::debug(std::string("nack not sent: ") + ackError.what());
       }
     }
   }
@@ -1221,10 +1221,8 @@ void MessagesRecvSocket::handleCall(const BinaryNode& n) {
       std::string v = attrOr(info, "latency");
       if (v.empty()) v = attrOr(info, "latency_ms");
       if (v.empty()) v = attrOr(info, "latency-ms");
-      try {
-        if (!v.empty()) call.latencyMs = std::stod(v);
-      } catch (...) {
-      }
+      double latency = 0;
+      if (std::from_chars(v.data(), v.data() + v.size(), latency).ec == std::errc()) call.latencyMs = latency;
     }
     if (call.status == "offer") {
       call.isVideo = getChild(info, "video") != nullptr;

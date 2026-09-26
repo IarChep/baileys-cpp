@@ -1,5 +1,6 @@
 #include "binary/node_utils.h"
 
+#include "common.h"
 #include "wa_error.h"
 
 namespace wa::binary {
@@ -39,11 +40,7 @@ std::optional<uint64_t> getChildUInt(const BinaryNode& node, std::string_view ta
 
 void assertNodeErrorFree(const BinaryNode& n) {
   if (const BinaryNode* err = getChild(n, "error")) {
-    int code = 0;
-    try {
-      code = std::stoi(attrOr(*err, "code", "0"));
-    } catch (...) {
-    }
+    const int code = static_cast<int>(parseInt(attrOr(*err, "code", "0")).value_or(0));
     throw WaError(attrOr(*err, "text", "Unknown error"), code, toString(*err));
   }
 }

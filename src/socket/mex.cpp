@@ -3,6 +3,7 @@
 
 #include "binary/jid.h"
 #include "binary/node_utils.h"
+#include "common.h"
 #include "json.h"
 #include "socket/socket.h"
 #include "wa_error.h"
@@ -57,10 +58,7 @@ ConnectionUpdate::ReachoutTimelock WASocket::fetchAccountReachoutTimelock() {
   if (yyjson_val* a = json::get(r, "is_active"); yyjson_is_bool(a)) t.isActive = yyjson_get_bool(a);
   if (yyjson_val* e = json::get(r, "time_enforcement_ends"); yyjson_is_str(e)) {
     const std::string s = json::getString(e);
-    try {
-      if (!s.empty() && s != "0") t.timeEnforcementEndsMs = std::stoll(s) * 1000;
-    } catch (...) {
-    }
+    if (const auto ends = parseInt(s); ends && *ends != 0) t.timeEnforcementEndsMs = *ends * 1000;
   }
   if (yyjson_val* et = json::get(r, "enforcement_type"); yyjson_is_str(et)) t.enforcementType = json::getString(et);
   ConnectionUpdate u;

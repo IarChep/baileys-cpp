@@ -5,6 +5,7 @@
 #include "auth/validate_connection.h"
 #include "binary/jid.h"
 #include "binary/node_utils.h"
+#include "common.h"
 #include "json.h"
 #include "logger.h"
 #include "utils/generics.h"
@@ -32,7 +33,8 @@ std::map<std::string, bool> decodeSenderKeyMemory(const std::optional<std::strin
     json::forEachMember(d.root(), [&](std::string_view k, yyjson_val* val) {
       out[std::string(k)] = yyjson_is_bool(val) && yyjson_get_bool(val);
     });
-  } catch (...) {
+  } catch (const std::exception& e) {  // unreadable = none recorded
+    log::debug(std::string("sender-key memory unreadable: ") + e.what());
   }
   return out;
 }
@@ -567,7 +569,8 @@ std::string MessagesSendSocket::relayMessage(const std::string& jid, const proto
           if (auto raw = keys().getOne(auth::KeyType::TcToken, tcTokenJid)) {
             try {
               existing = utils::decodeTcToken(*raw);
-            } catch (...) {
+            } catch (const std::exception& e) {
+              log::debug("tc-token of " + tcTokenJid + " unreadable: " + e.what());
             }
           }
         }
@@ -579,7 +582,8 @@ std::string MessagesSendSocket::relayMessage(const std::string& jid, const proto
             cleared = utils::encodeTcToken({{}, std::nullopt, existing->senderTimestamp});
           try {
             keys().setOne(auth::KeyType::TcToken, tcTokenJid, cleared);
-          } catch (...) {
+          } catch (const std::exception& e) {
+            log::debug("expired tc-token of " + tcTokenJid + " not cleared: " + e.what());
           }
         }
         if (!tcToken.empty() && serverProps().privacyTokenOn1to1) content.push_back(node("tctoken", {}, tcToken));
@@ -754,17 +758,11 @@ MessagesSendSocket::MediaConnInfo MessagesSendSocket::refreshMediaConn(bool forc
   for (const BinaryNode* h : binary::getChildren(*mc, "host")) {
     MediaConnInfo::Host host;
     host.hostname = binary::attrOr(*h, "hostname");
-    try {
-      host.maxContentLengthBytes = std::stoull(binary::attrOr(*h, "maxContentLengthBytes", "0"));
-    } catch (...) {
-    }
+    host.maxContentLengthBytes = parseUint(binary::attrOr(*h, "maxContentLengthBytes", "0")).value_or(0);
     info.hosts.push_back(host);
   }
   info.auth = binary::attrOr(*mc, "auth");
-  try {
-    info.ttl = std::stoll(binary::attrOr(*mc, "ttl", "0"));
-  } catch (...) {
-  }
+  info.ttl = parseInt(binary::attrOr(*mc, "ttl", "0")).value_or(info.ttl);
   info.fetchDate = now;
   if (!info.hosts.empty()) mediaHost_ = info.hosts.front().hostname;
   mediaConn_ = info;
@@ -798,7 +796,7 @@ utils::MediaUploadResult MessagesSendSocket::waUploadToServer(const Bytes& data,
       std::optional<json::Doc> doc;
       try {
         doc.emplace(r.body);
-      } catch (...) {
+      } catch (const std::exception&) {  // not JSON: handled as a failed upload below
       }
       auto field = [&](const char* k) {
         yyjson_val* v = doc ? json::get(doc->root(), k) : nullptr;
@@ -813,7 +811,7 @@ utils::MediaUploadResult MessagesSendSocket::waUploadToServer(const Bytes& data,
         res.metaHmac = field("meta_hmac");
         res.fbid = field("fbid");
         const std::string ts = field("ts");
-        if (!ts.empty()) res.ts = std::stoll(ts);
+        res.ts = parseInt(ts).value_or(0);
         return res;
       }
       uploadInfo = refreshMediaConn(true);

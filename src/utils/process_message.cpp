@@ -340,7 +340,8 @@ void processMessage(const WAMessage& message, ProcessMessageContext& ctx) {
       for (const auto& p : params) {
         try {
           participants.push_back(GroupParticipant::fromJson(p));
-        } catch (...) {
+        } catch (const std::exception& e) {  // Baileys skips entries it cannot parse
+          log::debug(std::string("stub participant skipped: ") + e.what());
         }
       }
     };
@@ -449,7 +450,7 @@ void processMessage(const WAMessage& message, ProcessMessageContext& ctx) {
           json::Doc d(p0);
           if (auto* v = json::get(d.root(), "lid"); v && yyjson_is_str(v)) r.participant = json::getString(v);
           if (auto* v = json::get(d.root(), "pn"); v && yyjson_is_str(v)) r.participantPn = json::getString(v);
-        } catch (...) {
+        } catch (const std::exception&) {  // a plain JID, not JSON: keep the parameter as is
         }
         ev.emit(r);
         break;

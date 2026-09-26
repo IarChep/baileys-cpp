@@ -1,6 +1,9 @@
 #include "common.h"
 
 #include <array>
+#include <cctype>
+#include <charconv>
+#include <limits>
 
 namespace wa {
 namespace {
@@ -113,6 +116,40 @@ Bytes fromHex(const std::string& hex) {
     }
   }
   return out;
+}
+
+namespace {
+std::string_view skipSpaceAndPlus(std::string_view t, bool& negative) {
+  while (!t.empty() && std::isspace(static_cast<unsigned char>(t.front()))) t.remove_prefix(1);
+  negative = false;
+  if (!t.empty() && (t.front() == '+' || t.front() == '-')) {
+    negative = t.front() == '-';
+    t.remove_prefix(1);
+  }
+  return t;
+}
+}  // namespace
+
+std::optional<int64_t> parseInt(std::string_view text, int base) {
+  bool negative = false;
+  const std::string_view t = skipSpaceAndPlus(text, negative);
+  uint64_t magnitude = 0;
+  const auto [end, ec] = std::from_chars(t.data(), t.data() + t.size(), magnitude, base);
+  if (ec != std::errc() || end == t.data()) return std::nullopt;
+  constexpr uint64_t kMax = static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
+  if (magnitude > kMax + (negative ? 1 : 0)) return std::nullopt;
+  if (negative) return magnitude == kMax + 1 ? std::numeric_limits<int64_t>::min() : -static_cast<int64_t>(magnitude);
+  return static_cast<int64_t>(magnitude);
+}
+
+std::optional<uint64_t> parseUint(std::string_view text, int base) {
+  bool negative = false;
+  const std::string_view t = skipSpaceAndPlus(text, negative);
+  if (negative) return std::nullopt;
+  uint64_t value = 0;
+  const auto [end, ec] = std::from_chars(t.data(), t.data() + t.size(), value, base);
+  if (ec != std::errc() || end == t.data()) return std::nullopt;
+  return value;
 }
 
 }  // namespace wa

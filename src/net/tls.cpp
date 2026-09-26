@@ -207,7 +207,7 @@ class TlsStream final : public Stream {
         case Io::Eof:
           return MBEDTLS_ERR_NET_CONN_RESET;
       }
-    } catch (...) {
+    } catch (...) {  // nothing may unwind through mbedTLS (C)
     }
     return MBEDTLS_ERR_NET_SEND_FAILED;
   }
@@ -225,7 +225,7 @@ class TlsStream final : public Stream {
         case Io::Eof:
           return 0;
       }
-    } catch (...) {
+    } catch (...) {  // nothing may unwind through mbedTLS (C)
     }
     return MBEDTLS_ERR_NET_RECV_FAILED;
   }

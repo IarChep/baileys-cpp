@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 
+#include "common.h"
 #include "signal/errors.h"
 
 namespace wa::signal {
@@ -116,7 +117,9 @@ SessionEntry SessionEntry::deserialize(yyjson_val* data) {
     if (yyjson_val* k = get(ck, "key"); k && yyjson_is_str(k)) chain.chainKey.key = unb64(k);
     chain.chainType = static_cast<ChainType>(num(require(c, "chainType")));
     json::forEachMember(require(c, "messageKeys"), [&](std::string_view idx, yyjson_val* key) {
-      chain.messageKeys[std::stoll(std::string(idx))] = unb64(key);
+      const auto counter = parseInt(idx);
+      if (!counter) throw std::runtime_error("bad message key index: " + std::string(idx));
+      chain.messageKeys[*counter] = unb64(key);
     });
     obj.chains_.set(std::string(id), std::move(chain));
   });

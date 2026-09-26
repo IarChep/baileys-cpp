@@ -2,6 +2,7 @@
 
 #include "binary/jid.h"
 #include "binary/node_utils.h"
+#include "common.h"
 #include "wa_error.h"
 
 namespace wa::utils {
@@ -19,11 +20,7 @@ std::string statusOf(const BinaryNode& p) {  // p.attrs.error || '200'
   return e.empty() ? "200" : e;
 }
 std::optional<int64_t> num(const BinaryNode& n, const char* key) {
-  try {
-    return std::stoll(attrOr(n, key));
-  } catch (...) {
-    return std::nullopt;  // +undefined = NaN
-  }
+  return parseInt(attrOr(n, key));  // +undefined = NaN
 }
 }  // namespace
 
@@ -43,11 +40,7 @@ GroupMetadata extractGroupMetadata(const BinaryNode& result) {
   const BinaryNode* group = getChild(result, "group");
   if (!group) {
     if (const BinaryNode* err = getChild(result, "error")) {
-      int code = 500;
-      try {
-        code = std::stoi(attrOr(*err, "code", "500"));
-      } catch (...) {
-      }
+      const int code = static_cast<int>(parseInt(attrOr(*err, "code", "500")).value_or(500));
       throw WaError(attrOr(*err, "text", "group metadata query failed"), code);
     }
     throw WaError("Invalid group metadata response: missing <group> node");

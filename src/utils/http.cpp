@@ -7,6 +7,7 @@
 #include <memory>
 #include <stdexcept>
 
+#include "common.h"
 #include "net/net.h"
 
 namespace wa::utils {
@@ -209,7 +210,9 @@ HttpResult httpRequest(const std::string& method, const std::string& url, const 
       if (lower(lowerHeaders["transfer-encoding"]).find("chunked") != std::string::npos) {
         for (;;) {
           const std::string sizeLine = r.line();
-          const size_t size = std::stoull(sizeLine.substr(0, sizeLine.find(';')), nullptr, 16);
+          const auto chunk = parseUint(std::string_view(sizeLine).substr(0, sizeLine.find(';')), 16);
+          if (!chunk) throw net::NetError("bad chunk size: " + sizeLine.substr(0, 40));
+          const size_t size = *chunk;
           if (size == 0) {
             while (!r.line().empty()) {  // trailers
             }
@@ -225,7 +228,9 @@ HttpResult httpRequest(const std::string& method, const std::string& url, const 
           if (!r.line().empty()) throw net::NetError("bad chunked encoding");
         }
       } else if (lowerHeaders.count("content-length")) {
-        size_t left = std::stoull(lowerHeaders["content-length"]);
+        const auto length = parseUint(lowerHeaders["content-length"]);
+        if (!length) throw net::NetError("bad Content-Length: " + lowerHeaders["content-length"]);
+        size_t left = *length;
         while (left > 0) {
           const std::string piece = r.some(std::min<size_t>(left, 64 * 1024));
           if (piece.empty()) throw net::NetError("connection closed before the end of the body");

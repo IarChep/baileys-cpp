@@ -1,5 +1,7 @@
 #include "json.h"
 
+#include "common.h"
+
 #include <algorithm>
 #include <cstdlib>
 #include <vector>
@@ -55,7 +57,9 @@ Bytes getBuffer(yyjson_val* v) {
     if (yyjson_val* data = get(v, "data")) return getBuffer(data);
     std::vector<std::pair<long, uint8_t>> items;  // Uint8Array JSON: {"0":1,"1":2}
     forEachMember(v, [&](std::string_view k, yyjson_val* e) {
-      items.emplace_back(std::stol(std::string(k)), static_cast<uint8_t>(getInt(e)));
+      const auto index = parseInt(k);
+      if (!index) throw std::runtime_error("bad byte index: " + std::string(k));
+      items.emplace_back(static_cast<long>(*index), static_cast<uint8_t>(getInt(e)));
     });
     std::sort(items.begin(), items.end());
     Bytes out;

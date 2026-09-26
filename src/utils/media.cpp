@@ -5,6 +5,7 @@
 
 #include "binary/jid.h"
 #include "binary/node_utils.h"
+#include "common.h"
 #include "utils/generics.h"
 #include "utils/http.h"
 #include "wa_error.h"
@@ -418,11 +419,7 @@ MediaRetryUpdate decodeMediaRetryNode(const BinaryNode& n) {
     ev.key.participant = binary::attrOr(*rmr, "participant");
   }
   if (const BinaryNode* err = binary::getChild(n, "error")) {
-    int code = 0;
-    try {
-      code = std::stoi(binary::attrOr(*err, "code", "0"));
-    } catch (...) {
-    }
+    const int code = static_cast<int>(parseInt(binary::attrOr(*err, "code", "0")).value_or(0));
     ev.error = "Failed to re-upload media (" + std::to_string(code) + ")";
     ev.errorCode = getStatusCodeForMediaRetry(code);
   } else {

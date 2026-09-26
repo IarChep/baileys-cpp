@@ -5,6 +5,7 @@
 
 #include "binary/jid.h"
 #include "binary/node_utils.h"
+#include "common.h"
 #include "json.h"
 #include "utils/generics.h"
 
@@ -91,11 +92,8 @@ bool isTcTokenExpired(std::optional<int64_t> ts) {
 
 bool isTcTokenExpired(const std::optional<std::string>& ts) {
   if (!ts) return true;
-  try {
-    return isTcTokenExpired(std::optional<int64_t>(std::stoll(*ts)));
-  } catch (...) {
-    return true;
-  }
+  const auto parsed = parseInt(*ts);
+  return !parsed || isTcTokenExpired(parsed);
 }
 
 bool shouldSendNewTcToken(std::optional<int64_t> senderTimestamp) {
@@ -157,15 +155,8 @@ void storeTcTokensFromIqResult(const BinaryNode& result, const std::string& fall
     std::optional<TcTokenEntry> existing;
     if (auto raw = keys.getOne(auth::KeyType::TcToken, storageJid)) existing = decodeTcToken(*raw);
 
-    int64_t existingTs = 0, incomingTs = 0;
-    try {
-      if (existing && existing->timestamp) existingTs = std::stoll(*existing->timestamp);
-    } catch (...) {
-    }
-    try {
-      incomingTs = std::stoll(attrOr(*t, "t", "0"));
-    } catch (...) {
-    }
+    const int64_t existingTs = existing && existing->timestamp ? parseInt(*existing->timestamp).value_or(0) : 0;
+    const int64_t incomingTs = parseInt(attrOr(*t, "t", "0")).value_or(0);
     if (!incomingTs) continue;
     if (existingTs > 0 && existingTs > incomingTs) continue;
 

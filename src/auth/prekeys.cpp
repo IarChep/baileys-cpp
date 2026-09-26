@@ -2,6 +2,7 @@
 
 #include "binary/jid.h"
 #include "binary/node_utils.h"
+#include "common.h"
 
 namespace wa::auth {
 
@@ -44,7 +45,7 @@ std::map<uint32_t, crypto::KeyPair> getNextPreKeys(AuthState& state, uint32_t co
     ids.push_back(std::to_string(id));
   std::map<uint32_t, crypto::KeyPair> out;
   for (const auto& [id, text] : state.keys->get(KeyType::PreKey, ids))
-    out[static_cast<uint32_t>(std::stoul(id))] = decodeKeyPair(text);
+    out[static_cast<uint32_t>(parseUint(id).value_or(0))] = decodeKeyPair(text);  // ids we asked for
   return out;
 }
 

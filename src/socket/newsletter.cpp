@@ -3,6 +3,7 @@
 #include <cctype>
 
 #include "binary/node_utils.h"
+#include "common.h"
 #include "json.h"
 #include "socket/mex.h"
 #include "utils/image.h"
@@ -28,12 +29,7 @@ std::optional<std::string> str(yyjson_val* v) {
 }
 std::optional<int64_t> integer(yyjson_val* v) {  // a number or a numeric string (parseInt)
   if (yyjson_is_num(v)) return json::getInt(v);
-  if (yyjson_is_str(v)) {
-    try {
-      return std::stoll(json::getString(v));
-    } catch (...) {
-    }
-  }
+  if (yyjson_is_str(v)) return parseInt(json::getString(v));
   return std::nullopt;
 }
 std::optional<std::string> text(yyjson_val* v) {  // {text: ...} or a plain string

@@ -1,5 +1,7 @@
 #include "binary/jid.h"
 
+#include "common.h"
+
 namespace wa::binary {
 
 // Ported from Baileys/src/WABinary/jid-utils.ts jidEncode.
@@ -28,7 +30,7 @@ FullJid jidDecode(std::string_view jid) {
     userAgent = userCombined.substr(0, colon);
     std::string dev(userCombined.substr(colon + 1));
     if (!dev.empty()) {
-      r.device = std::stoi(dev);
+      r.device = static_cast<int>(parseInt(dev).value_or(0));
       r.hasDevice = true;
     }
   }
@@ -38,7 +40,7 @@ FullJid jidDecode(std::string_view jid) {
   auto us = userAgent.find('_');
   if (us != std::string_view::npos) {
     user = userAgent.substr(0, us);
-    r.agent = std::stoi(std::string(userAgent.substr(us + 1)));
+    r.agent = static_cast<int>(parseInt(userAgent.substr(us + 1)).value_or(0));
   }
   r.user = std::string(user);
 

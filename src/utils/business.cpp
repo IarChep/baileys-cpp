@@ -1,6 +1,7 @@
 #include "utils/business.h"
 
 #include "binary/node_utils.h"
+#include "common.h"
 
 namespace wa::utils {
 
@@ -12,11 +13,7 @@ using binary::getChildString;
 namespace {
 Bytes bytes(const std::string& s) { return Bytes(s.begin(), s.end()); }
 int64_t number(const std::optional<std::string>& s) {  // +str (NaN -> 0)
-  try {
-    if (s) return std::stoll(*s);
-  } catch (...) {
-  }
-  return 0;
+  return s ? parseInt(*s).value_or(0) : 0;
 }
 std::optional<std::string> childString(const BinaryNode* n, std::string_view tag) {
   return n ? getChildString(*n, tag) : std::nullopt;
