@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
+#include <cstring>
 #include <stdexcept>
 #include <utility>
 
@@ -35,6 +36,21 @@ std::string trim(const std::string& s) {
   return s.substr(b, s.find_last_not_of(" \t") - b + 1);
 }
 
+// Masking keys (RFC 6455 5.3: unpredictable), drawn from the CSPRNG in
+// batches.
+void maskKey(uint8_t out[4]) {
+  static std::mutex m;
+  static Bytes pool;
+  static size_t used = 0;
+  std::lock_guard<std::mutex> lk(m);
+  if (used + 4 > pool.size()) {
+    pool = crypto::randomBytes(1024);
+    used = 0;
+  }
+  std::memcpy(out, pool.data() + used, 4);
+  used += 4;
+}
+
 // Client frames are always masked (RFC 6455 5.3).
 std::string encodeFrame(uint8_t opcode, const uint8_t* data, size_t len) {
   std::string f;
@@ -50,8 +66,9 @@ std::string encodeFrame(uint8_t opcode, const uint8_t* data, size_t len) {
     f.push_back(static_cast<char>(0x80 | 127));
     for (int i = 7; i >= 0; --i) f.push_back(static_cast<char>((static_cast<uint64_t>(len) >> (8 * i)) & 0xff));
   }
-  const Bytes mask = crypto::randomBytes(4);
-  f.append(reinterpret_cast<const char*>(mask.data()), 4);
+  uint8_t mask[4];
+  maskKey(mask);
+  f.append(reinterpret_cast<const char*>(mask), 4);
   const size_t off = f.size();
   f.append(reinterpret_cast<const char*>(data), len);
   for (size_t i = 0; i < len; ++i) f[off + i] = static_cast<char>(f[off + i] ^ mask[i % 4]);
@@ -64,6 +81,39 @@ std::string closeFrame(uint16_t code, const std::string& reason = "") {
   payload.push_back(static_cast<char>(code & 0xff));
   payload += reason.substr(0, 123);
   return encodeFrame(kOpClose, reinterpret_cast<const uint8_t*>(payload.data()), payload.size());
+}
+
+// RFC 6455 7.4: codes a peer may send.
+bool validCloseCode(uint16_t c) {
+  return (c >= 1000 && c <= 1003) || (c >= 1007 && c <= 1014) || (c >= 3000 && c <= 4999);
+}
+
+// Well-formed UTF-8 (RFC 3629: no overlongs, surrogates or > U+10FFFF).
+bool validUtf8(const uint8_t* s, size_t n) {
+  size_t i = 0;
+  while (i < n) {
+    const uint8_t c = s[i];
+    if (c < 0x80) {
+      ++i;
+      continue;
+    }
+    size_t len;
+    uint32_t cp;
+    if ((c & 0xE0) == 0xC0) len = 2, cp = c & 0x1F;
+    else if ((c & 0xF0) == 0xE0) len = 3, cp = c & 0x0F;
+    else if ((c & 0xF8) == 0xF0) len = 4, cp = c & 0x07;
+    else return false;
+    if (i + len > n) return false;
+    for (size_t k = 1; k < len; ++k) {
+      if ((s[i + k] & 0xC0) != 0x80) return false;
+      cp = (cp << 6) | (s[i + k] & 0x3F);
+    }
+    if ((len == 2 && cp < 0x80) || (len == 3 && cp < 0x800) || (len == 4 && cp < 0x10000) || cp > 0x10FFFF ||
+        (cp >= 0xD800 && cp <= 0xDFFF))
+      return false;
+    i += len;
+  }
+  return true;
 }
 
 std::string acceptKey(const std::string& key) {
@@ -111,9 +161,16 @@ Bytes upgrade(net::Stream& s, const net::Url& u, const WsOptions& opts, net::Dea
       headers[lower(trim(line.substr(0, colon)))] = trim(line.substr(colon + 1));
     pos = next;
   }
+  // RFC 6455 4.1: the client checks all of these
   if (lower(headers["upgrade"]) != "websocket") throw net::NetError("WebSocket handshake: bad Upgrade header");
+  if (lower(headers["connection"]).find("upgrade") == std::string::npos)
+    throw net::NetError("WebSocket handshake: bad Connection header");
   if (headers["sec-websocket-accept"] != acceptKey(key))
     throw net::NetError("WebSocket handshake: bad Sec-WebSocket-Accept");
+  if (!headers["sec-websocket-extensions"].empty())  // none offered
+    throw net::NetError("WebSocket handshake: unrequested extension " + headers["sec-websocket-extensions"]);
+  if (!headers["sec-websocket-protocol"].empty())  // none offered
+    throw net::NetError("WebSocket handshake: unrequested subprotocol " + headers["sec-websocket-protocol"]);
   return rest;
 }
 
@@ -145,11 +202,21 @@ void WsClient::connect() {
 
 void WsClient::send(const Bytes& data) {
   if (!open_) return;
-  {
-    std::lock_guard<std::mutex> lk(outMtx_);
-    outQueue_ += encodeFrame(kOpBinary, data.data(), data.size());
+  std::string frame = encodeFrame(kOpBinary, data.data(), data.size());
+  std::lock_guard<std::mutex> lk(ioMtx_);
+  if (!stream_ || closeSent_) return;
+  const bool idle = outOff_ == out_.size();
+  out_ += frame;
+  // Written right here when nothing is queued (no hop to the I/O thread);
+  // what the socket does not take yet is left to the I/O thread.
+  if (idle) {
+    try {
+      flushLocked(*stream_);
+    } catch (const std::exception&) {
+      // the I/O thread hits the same error on its next call and closes
+    }
   }
-  wake();
+  if (outOff_ != out_.size()) wake();
 }
 
 bool WsClient::isOpen() const { return open_; }
@@ -187,6 +254,17 @@ void WsClient::run() {
       stream = net::connect(u.host, u.port, u.scheme == "wss", co, deadline);
       rx = upgrade(*stream, u, opts_, deadline);
     }
+    struct Detach {  // send() stops touching the stream when it goes away
+      WsClient& c;
+      ~Detach() {
+        std::lock_guard<std::mutex> lk(c.ioMtx_);
+        c.stream_ = nullptr;
+      }
+    } detach{*this};
+    {
+      std::lock_guard<std::mutex> lk(ioMtx_);
+      stream_ = stream.get();  // from here on send() writes (onOpen sends the Noise hello)
+    }
     open_ = true;
     if (onOpen) {
       try {
@@ -211,35 +289,46 @@ void WsClient::run() {
   }
 }
 
-// The I/O loop. mbedTLS rule: after ssl_write returns WANT_*, the same write
-// (same length) must be retried before anything else touches the session,
-// so a half-done write blocks reading until it completes.
+net::Io WsClient::flushLocked(net::Stream& s) {
+  while (outOff_ < out_.size()) {
+    const net::IoResult r = s.write(reinterpret_cast<const uint8_t*>(out_.data()) + outOff_, out_.size() - outOff_);
+    if (r.status != net::Io::Ok) return r.status;
+    outOff_ += r.n;
+  }
+  out_.clear();
+  outOff_ = 0;
+  return net::Io::Ok;
+}
+
+// The I/O loop: under ioMtx_ it writes what the socket takes (send() also
+// writes directly when idle) and reads what is there; then it hands complete
+// messages to onBytes without the lock and waits for the socket or the wake
+// pipe (send() blocked, close()). A write that could not finish is retried
+// from the same offset (net::Stream's contract).
 void WsClient::loop(net::Stream& s, Bytes rx) {
-  std::string out;     // encoded frames being written
-  size_t outOff = 0;   // written prefix of `out`
-  size_t pending = 0;  // length of a write that returned WantRead/WantWrite
-  bool pendingWantsRead = false;
-  bool readWantsWrite = false;
-  bool closeSent = false, peerClosed = false;
+  bool peerClosed = false;
   net::Clock::time_point closeDeadline{};
   Bytes message;  // fragments of the current data message
   bool inMessage = false;
+  bool textMessage = false;
+  std::vector<Bytes> inbox;  // complete messages, delivered outside the lock
   uint8_t buf[16 * 1024];
 
   auto finish = [&](uint16_t code, std::string why) {
     closeCode_ = code;
     closeReason_ = std::move(why);
   };
+  // (ioMtx_ held) fails the connection: close frame with `code`, then go.
   auto protocolError = [&](uint16_t code, const std::string& why) {
     finish(code, why);
-    if (!closeSent) {
-      out += closeFrame(code, why);
-      closeSent = true;
-      peerClosed = true;  // don't wait for an answer, just flush and go
+    if (!closeSent_) {
+      out_ += closeFrame(code, why);
+      closeSent_ = true;
     }
+    peerClosed = true;  // don't wait for an answer, just flush and go
   };
 
-  // Parses whole frames off `rx`; returns false once the session is over.
+  // (ioMtx_ held) parses whole frames off `rx`.
   auto parseFrames = [&]() {
     size_t off = 0;
     while (!peerClosed) {
@@ -262,13 +351,10 @@ void WsClient::loop(net::Stream& s, Bytes rx) {
         hdr = 10;
       }
       if (p[0] & 0x70) return protocolError(1002, "reserved bits set");
+      if (masked) return protocolError(1002, "masked frame from the server");  // RFC 6455 5.1
       if (len > kMaxMessage) return protocolError(1009, "frame too large");
-      const size_t maskOff = hdr;
-      if (masked) hdr += 4;
       if (avail < hdr + len) break;
-      Bytes payload(p + hdr, p + hdr + len);
-      if (masked)
-        for (size_t i = 0; i < payload.size(); ++i) payload[i] ^= p[maskOff + i % 4];
+      const uint8_t* payload = p + hdr;
       off += hdr + len;
 
       if (op >= 0x8) {  // control frames
@@ -276,18 +362,22 @@ void WsClient::loop(net::Stream& s, Bytes rx) {
         if (op == kOpClose) {
           uint16_t code = 1005;  // no status
           std::string why;
-          if (payload.size() >= 2) {
+          if (len == 1) return protocolError(1002, "bad close frame");
+          if (len >= 2) {
             code = static_cast<uint16_t>((payload[0] << 8) | payload[1]);
-            why.assign(payload.begin() + 2, payload.end());
+            why.assign(payload + 2, payload + len);
+            if (!validCloseCode(code)) return protocolError(1002, "bad close code");
+            if (!validUtf8(reinterpret_cast<const uint8_t*>(why.data()), why.size()))
+              return protocolError(1007, "close reason is not UTF-8");
           }
           finish(code, why);
-          if (!closeSent) {
-            out += code == 1005 ? encodeFrame(kOpClose, nullptr, 0) : closeFrame(code);
-            closeSent = true;
+          if (!closeSent_) {
+            out_ += code == 1005 ? encodeFrame(kOpClose, nullptr, 0) : closeFrame(code);
+            closeSent_ = true;
           }
           peerClosed = true;
         } else if (op == kOpPing) {
-          if (!closeSent) out += encodeFrame(kOpPong, payload.data(), payload.size());
+          if (!closeSent_) out_ += encodeFrame(kOpPong, payload, len);
         } else if (op != kOpPong) {
           return protocolError(1002, "unknown opcode");
         }
@@ -295,98 +385,108 @@ void WsClient::loop(net::Stream& s, Bytes rx) {
       }
       if (op == kOpContinuation) {
         if (!inMessage) return protocolError(1002, "unexpected continuation frame");
-        message.insert(message.end(), payload.begin(), payload.end());
-        if (message.size() > kMaxMessage) return protocolError(1009, "message too large");
+        if (message.size() + len > kMaxMessage) return protocolError(1009, "message too large");
+        message.insert(message.end(), payload, payload + len);
       } else if (op == kOpText || op == kOpBinary) {
         if (inMessage) return protocolError(1002, "expected a continuation frame");
-        message = std::move(payload);
+        message.assign(payload, payload + len);
         inMessage = true;
+        textMessage = op == kOpText;
       } else {
         return protocolError(1002, "unknown opcode");
       }
       if (fin) {
         inMessage = false;
-        if (onBytes && !closeSent) {
-          try {
-            onBytes(std::move(message));
-          } catch (const std::exception& e) {
-            log::error(std::string("WebSocket onBytes handler threw: ") + e.what());
-          }
-        }
-        message.clear();
+        if (textMessage && !validUtf8(message.data(), message.size()))
+          return protocolError(1007, "text message is not UTF-8");
+        if (!closeSent_) inbox.push_back(std::move(message));
+        message = Bytes();
       }
     }
-    rx.erase(rx.begin(), rx.begin() + static_cast<long>(off));
+    if (off == rx.size()) rx.clear();
+    else if (off) rx.erase(rx.begin(), rx.begin() + static_cast<long>(off));
   };
 
-  parseFrames();  // frames that arrived with the handshake response
-  for (;;) {
-    {
-      std::lock_guard<std::mutex> lk(outMtx_);
-      if (!closeSent) out += outQueue_;
-      outQueue_.clear();
-    }
-    if (stop_ && !closeSent) {
-      out += closeFrame(1000);
-      closeSent = true;
-      open_ = false;
-      finish(1000, "Normal closure");
-      closeDeadline = net::Clock::now() + std::chrono::milliseconds(kCloseWaitMs);
-    }
-
-    // --- write
-    bool writeBlocked = false;
-    while (outOff < out.size()) {
-      const size_t len = pending ? pending : out.size() - outOff;
-      const net::IoResult r = s.write(reinterpret_cast<const uint8_t*>(out.data()) + outOff, len);
-      if (r.status == net::Io::Ok) {
-        outOff += r.n;
-        pending = 0;
-      } else if (r.status == net::Io::Eof) {
-        if (!closeSent) finish(1006, "connection closed by the server");
-        return;
-      } else {
-        pending = len;
-        pendingWantsRead = r.status == net::Io::WantRead;
-        writeBlocked = true;
-        break;
+  auto deliver = [&]() {
+    for (Bytes& m : inbox) {
+      if (!onBytes) break;
+      try {
+        onBytes(std::move(m));
+      } catch (const std::exception& e) {
+        log::error(std::string("WebSocket onBytes handler threw: ") + e.what());
       }
     }
-    if (outOff == out.size()) {
-      out.clear();
-      outOff = 0;
-    }
-    if (peerClosed && out.empty()) return;  // close handshake done (our reply is out)
-    if (closeSent && !peerClosed && net::Clock::now() >= closeDeadline) return;
+    inbox.clear();
+  };
 
-    // --- read (never while a write is half done)
-    readWantsWrite = false;
-    if (!pending) {
-      for (;;) {
+  {
+    std::lock_guard<std::mutex> lk(ioMtx_);
+    parseFrames();  // frames that arrived with the handshake response
+  }
+  deliver();
+
+  for (;;) {
+    bool writeWantsOut = false, readWantsOut = false, ended = false, newOutput = false, pending = false;
+    bool moreToRead = false;
+    {
+      std::lock_guard<std::mutex> lk(ioMtx_);
+      if (stop_ && !closeSent_) {
+        out_ += closeFrame(1000);
+        closeSent_ = true;
+        open_ = false;
+        finish(1000, "Normal closure");
+        closeDeadline = net::Clock::now() + std::chrono::milliseconds(kCloseWaitMs);
+      }
+      // --- write as much as the socket takes (a blocked write never stops
+      // reading: the peer may itself be blocked writing to us)
+      const net::Io w = flushLocked(s);
+      if (w == net::Io::Eof) {
+        if (!closeSent_) finish(1006, "connection closed by the server");
+        return;
+      }
+      writeWantsOut = w == net::Io::WantWrite;
+      if (outOff_ > (1u << 20)) {  // keep only the unsent tail
+        out_.erase(0, outOff_);
+        outOff_ = 0;
+      }
+      if (peerClosed && out_.empty()) ended = true;  // close handshake done (our reply is out)
+      else if (closeSent_ && !peerClosed && net::Clock::now() >= closeDeadline) ended = true;
+
+      // --- read what is there (bounded, so messages get delivered promptly)
+      for (int reads = 0; !ended; ++reads) {
+        if (reads == 64) {
+          moreToRead = true;
+          break;
+        }
         const net::IoResult r = s.read(buf, sizeof buf);
         if (r.status == net::Io::Ok) {
+          const size_t before = out_.size();
           rx.insert(rx.end(), buf, buf + r.n);
           parseFrames();
-          if (peerClosed || !out.empty()) break;  // answer pings / the close first
+          if (out_.size() != before) newOutput = true;  // pongs / the close reply
+          if (peerClosed) break;
           continue;
         }
         if (r.status == net::Io::Eof) {
-          if (!closeSent) finish(1006, "connection closed by the server");
-          return;
+          if (!closeSent_) finish(1006, "connection closed by the server");
+          ended = true;
+          break;
         }
-        readWantsWrite = r.status == net::Io::WantWrite;
+        readWantsOut = r.status == net::Io::WantWrite;
         break;
       }
-      if (!out.empty() || peerClosed) continue;
-      if (s.hasPending()) continue;
+      pending = s.hasPending() || (!writeWantsOut && outOff_ != out_.size());
     }
+    deliver();
+    if (ended) return;
+    // The socket was read dry: go straight to poll() rather than taking the
+    // lock again, which would stall a send() right after a delivery.
+    if (peerClosed || newOutput || pending || moreToRead) continue;
 
-    // --- wait
-    short events;
-    if (writeBlocked) events = pendingWantsRead ? POLLIN : POLLOUT;
-    else events = static_cast<short>(POLLIN | (readWantsWrite ? POLLOUT : 0));
+    // --- wait for the socket, or for send() (blocked) / close()
+    const short events = static_cast<short>(POLLIN | (writeWantsOut || readWantsOut ? POLLOUT : 0));
     int timeout = -1;
-    if (closeSent)
+    if (closeSent_)
       timeout = static_cast<int>(std::max<long long>(
           0, std::chrono::duration_cast<std::chrono::milliseconds>(closeDeadline - net::Clock::now()).count()));
     pollfd fds[2] = {{s.fd(), events, 0}, {wakeRead_, POLLIN, 0}};

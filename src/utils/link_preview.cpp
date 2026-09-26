@@ -316,15 +316,13 @@ std::optional<UrlInfo> getUrlInfo(const std::string& text, const UrlInfoOptions&
     r = httpRequest("GET", url, "", http);
     if (r.status == 0) throw WaError("link preview fetch failed: " + r.error, 408);
     if (r.status < 300 || r.status >= 400 || hop >= 10) break;
-    auto loc = r.headers.find("Location");
-    if (loc == r.headers.end()) loc = r.headers.find("location");
+    const auto loc = r.headers.find("Location");
     if (loc == r.headers.end()) break;
     url = resolveUrl(loc->second, url);
     if (!isValidPreviewUrl(url, opts.allowPrivateHosts)) throw WaError("link preview redirected to a blocked URL", 400);
   }
-  std::string contentType;
-  for (const auto& [k, v] : r.headers)
-    if (lower(k) == "content-type") contentType = lower(v);
+  const auto ct = r.headers.find("Content-Type");
+  const std::string contentType = ct == r.headers.end() ? "" : lower(ct->second);
   if (!contentType.empty() && contentType.rfind("text/", 0) != 0) return std::nullopt;  // images, audio, ...: no title
 
   const LinkPreviewInfo info = parseLinkPreviewHtml(r.body, url);

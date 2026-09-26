@@ -143,6 +143,7 @@ HttpResult httpRequest(const std::string& method, const std::string& url, const 
       if (!lowerNames.count("host")) req += "Host: " + net::hostHeader(u) + "\r\n";
       req += "Connection: close\r\n";
       if (opts.decompress && !lowerNames.count("accept-encoding")) req += "Accept-Encoding: gzip, deflate\r\n";
+      if (!lowerNames.count("accept")) req += "Accept: */*\r\n";  // as fetch sends
       if (!lowerNames.count("user-agent")) req += "User-Agent: baileys-cpp\r\n";
       for (const auto& [k, v] : opts.headers) {
         if (lower(k) == "content-length") continue;
@@ -160,7 +161,8 @@ HttpResult httpRequest(const std::string& method, const std::string& url, const 
 
       Reader r(*s, timeoutMs);
       int status = 0;
-      std::map<std::string, std::string> headers, lowerHeaders;
+      HttpHeaders headers;
+      std::map<std::string, std::string> lowerHeaders;
       do {  // skip interim 1xx responses
         headers.clear();
         lowerHeaders.clear();

@@ -12,6 +12,7 @@
 
 namespace wa::net {
 class Stream;
+enum class Io;
 }
 
 namespace wa::socket {
@@ -61,6 +62,7 @@ class WsClient {
   void run();
   void loop(net::Stream& s, Bytes rx);
   void wake();
+  net::Io flushLocked(net::Stream& s);  // writes out_ as far as possible
 
   std::string url_;
   WsOptions opts_;
@@ -68,8 +70,13 @@ class WsClient {
   int wakeRead_ = -1, wakeWrite_ = -1;
   std::atomic<bool> open_{false};
   std::atomic<bool> stop_{false};
-  std::mutex outMtx_;
-  std::string outQueue_;  // encoded frames waiting for the I/O thread
+  // Guards the stream (a TLS session is not thread-safe) and the output
+  // buffer: the I/O thread reads/writes under it, send() writes under it.
+  std::mutex ioMtx_;
+  net::Stream* stream_ = nullptr;  // set while the connection is open
+  std::string out_;                // encoded frames not yet written
+  size_t outOff_ = 0;              // written prefix of out_
+  bool closeSent_ = false;
   uint16_t closeCode_ = 1006;  // set by loop(): what onClose reports
   std::string closeReason_;
 };

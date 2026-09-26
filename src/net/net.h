@@ -39,7 +39,9 @@ struct IoResult {
 };
 
 // A byte stream: TCP, or TLS over another stream. read/write never block;
-// they report WantRead / WantWrite instead (then poll fd()). Errors throw
+// they report WantRead / WantWrite instead (then poll fd()). After a write
+// reported WantRead/WantWrite, the next write must start at the same data
+// offset (it may pass more bytes); reads may happen in between. Errors throw
 // NetError.
 class Stream {
  public:

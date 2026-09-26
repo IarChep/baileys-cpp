@@ -5,7 +5,9 @@
 #include <mbedtls/ssl.h>
 #include <mbedtls/x509_crt.h>
 #include <psa/crypto.h>
+#include <arpa/inet.h>
 
+#include <algorithm>
 #include <cstring>
 #include <mutex>
 
@@ -55,6 +57,7 @@ class TlsStream final : public Stream {
     try {
       setup(host, caFile);
       handshake(host, deadline);
+      if (verifyIp_) verifyIpHost(host);
     } catch (...) {
       release();
       throw;
@@ -79,11 +82,34 @@ class TlsStream final : public Stream {
     }
   }
 
+  // When mbedtls_ssl_write returns WANT_*, the record is already encrypted in
+  // its output buffer and the same write (same length) must be repeated to
+  // flush it. That rule stays in here: after WantWrite the caller retries at
+  // the same offset with any length, and may read in between (in stream TLS
+  // mbedtls_ssl_read only writes to send an alert, which flushes the pending
+  // record first; that case is detected through out_left). After the
+  // handshake, WANT_* from a write always means "record buffered".
   IoResult write(const uint8_t* buf, size_t len) override {
+    if (pendingLen_) {
+      if (ssl_.MBEDTLS_PRIVATE(out_left) == 0) {  // flushed by a read meanwhile
+        const size_t n = pendingLen_;
+        pendingLen_ = 0;
+        return {n, Io::Ok};
+      }
+      len = pendingLen_;  // `buf` is not read again: the record is buffered
+    } else {
+      const int maxLen = mbedtls_ssl_get_max_out_record_payload(&ssl_);
+      if (maxLen > 0) len = std::min(len, static_cast<size_t>(maxLen));
+    }
     const int rc = mbedtls_ssl_write(&ssl_, buf, len);
-    if (rc >= 0) return {static_cast<size_t>(rc), Io::Ok};
-    if (rc == MBEDTLS_ERR_SSL_WANT_READ) return {0, Io::WantRead};
-    if (rc == MBEDTLS_ERR_SSL_WANT_WRITE) return {0, Io::WantWrite};
+    if (rc >= 0) {
+      pendingLen_ = 0;
+      return {static_cast<size_t>(rc), Io::Ok};
+    }
+    if (rc == MBEDTLS_ERR_SSL_WANT_READ || rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
+      pendingLen_ = len;
+      return {0, rc == MBEDTLS_ERR_SSL_WANT_READ ? Io::WantRead : Io::WantWrite};
+    }
     throw NetError("TLS write failed: " + mbedError(rc));
   }
 
@@ -109,13 +135,39 @@ class TlsStream final : public Stream {
       // at least one did.
       if (rc < 0 || ca_.version == 0) throw NetError("cannot load TLS CA bundle " + caFile + ": " + mbedError(rc));
       mbedtls_ssl_conf_ca_chain(&conf_, &ca_, nullptr);
-      mbedtls_ssl_conf_authmode(&conf_, MBEDTLS_SSL_VERIFY_REQUIRED);
+      // An IP address may not go into SNI (RFC 6066 3), and mbedTLS matches
+      // names only through the SNI host name: for IPs the chain is checked
+      // in the handshake and the address after it (verifyIpHost).
+      verifyIp_ = isIpLiteral(host);
+      mbedtls_ssl_conf_authmode(&conf_, verifyIp_ ? MBEDTLS_SSL_VERIFY_OPTIONAL : MBEDTLS_SSL_VERIFY_REQUIRED);
     }
     rc = mbedtls_ssl_setup(&ssl_, &conf_);
     if (rc) throw NetError("TLS setup failed: " + mbedError(rc));
-    rc = mbedtls_ssl_set_hostname(&ssl_, host.c_str());  // SNI + certificate name check
+    // SNI + certificate name check; none for IP addresses
+    rc = mbedtls_ssl_set_hostname(&ssl_, isIpLiteral(host) ? nullptr : host.c_str());
     if (rc) throw NetError("TLS host name failed: " + mbedError(rc));
     mbedtls_ssl_set_bio(&ssl_, inner_.get(), sendCallback, recvCallback, nullptr);
+  }
+
+  static bool isIpLiteral(const std::string& host) {
+    unsigned char buf[16];
+    return inet_pton(AF_INET, host.c_str(), buf) == 1 || inet_pton(AF_INET6, host.c_str(), buf) == 1;
+  }
+
+  // The peer's chain against our CAs with the IP address as the expected
+  // name (mbedTLS matches it against iPAddress subjectAltNames).
+  void verifyIpHost(const std::string& host) {
+    const mbedtls_x509_crt* peer = mbedtls_ssl_get_peer_cert(&ssl_);
+    uint32_t flags = 0;
+    const int rc = peer ? mbedtls_x509_crt_verify(const_cast<mbedtls_x509_crt*>(peer), &ca_, nullptr, host.c_str(),
+                                                  &flags, nullptr, nullptr)
+                        : -1;
+    if (rc == 0) return;
+    char info[512] = "no peer certificate";
+    if (flags) mbedtls_x509_crt_verify_info(info, sizeof info, "", flags);
+    std::string why = info;
+    while (!why.empty() && (why.back() == '\n' || why.back() == ' ')) why.pop_back();
+    throw NetError("TLS handshake with " + host + " failed: certificate verification failed [" + why + "]");
   }
 
   void handshake(const std::string& host, Deadline deadline) {
@@ -188,6 +240,8 @@ class TlsStream final : public Stream {
   mbedtls_ssl_context ssl_;
   mbedtls_ssl_config conf_;
   mbedtls_x509_crt ca_;
+  size_t pendingLen_ = 0;  // length of a buffered record still being flushed
+  bool verifyIp_ = false;  // IP host: name checked after the handshake
 };
 
 }  // namespace

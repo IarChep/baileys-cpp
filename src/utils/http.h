@@ -1,4 +1,6 @@
 #pragma once
+#include <algorithm>
+#include <cctype>
 #include <functional>
 #include <map>
 #include <string>
@@ -23,10 +25,20 @@ struct HttpOptions {
   bool decompress = false;
 };
 
+// Header names compare case-insensitively (as HTTP says).
+struct CaseInsensitiveLess {
+  bool operator()(const std::string& a, const std::string& b) const {
+    return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(), [](char x, char y) {
+      return std::tolower(static_cast<unsigned char>(x)) < std::tolower(static_cast<unsigned char>(y));
+    });
+  }
+};
+using HttpHeaders = std::map<std::string, std::string, CaseInsensitiveLess>;
+
 struct HttpResult {
   int status = 0;  // 0 when the request failed before a response
   std::string body;  // empty when a chunk callback consumed it
-  std::map<std::string, std::string> headers;
+  HttpHeaders headers;  // repeated fields joined with ", "
   std::string error;
 };
 

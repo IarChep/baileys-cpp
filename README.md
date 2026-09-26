@@ -70,7 +70,10 @@ reaction helpers of `Utils/messages.ts`.
 built on mbedTLS (`src/net/`) and go through proxies like Baileys' `agent` /
 `fetchAgent`: HTTP CONNECT (to the proxy in clear or over TLS), SOCKS4/4a and
 SOCKS5/5h, with credentials. `options.headers` are added to the WebSocket
-handshake and HTTP requests. The socket's caches (`msgRetryCounterCache`,
+handshake and HTTP requests. Compared with the IXWebSocket client it replaced,
+it matches or beats it in every benchmark (same latency, several times the
+throughput on small messages) and sends what Baileys sends
+([bench/README.md](bench/README.md)). The socket's caches (`msgRetryCounterCache`,
 `userDevicesCache`, `callOfferCache`, `placeholderResendCache`, as
 `utils::CacheStore`), its Signal layer (`makeSignalRepository`) and its logger
 (`Config::logger`) can be replaced.
@@ -125,6 +128,7 @@ The build produces one library, `libbaileys-cpp` (CMake target
 | `BAILEYS_SHARED` | OFF | build `libbaileys-cpp.so` instead of a static archive |
 | `BAILEYS_WITH_OPUS` | ON | Opus decoding for exact voice-note duration/waveform |
 | `BAILEYS_INSTALL` | ON when top-level | `cmake --install` rules (library + headers) |
+| `BAILEYS_BUILD_BENCH` | OFF | networking benchmarks against IXWebSocket ([bench/README.md](bench/README.md)) |
 
 Tests and examples build by default when baileys-cpp is the top-level project. To
 bump a dependency, check out the new tag inside its submodule, then commit the

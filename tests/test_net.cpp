@@ -4,6 +4,7 @@
 // HTTP servers and proxies in net_test_util.h).
 #include <gtest/gtest.h>
 #include <ixwebsocket/IXWebSocketServer.h>
+#include <mbedtls/sha1.h>
 #include <zlib.h>
 
 #include <chrono>
@@ -93,6 +94,10 @@ struct HttpApp {
     } else if (path == "/interim") {
       c.writeAll("HTTP/1.1 100 Continue\r\n\r\n");
       respond("200 OK", "", "after 100");
+    } else if (path == "/lower") {  // HTTP/1.0, lower-case names, body until close
+      c.writeAll("HTTP/1.0 200 OK\r\ncontent-type: text/plain\r\nx-dup: a\r\nX-Dup: b\r\n\r\nlower-case");
+    } else if (path == "/both") {  // Transfer-Encoding wins over Content-Length (RFC 9112 6.3)
+      c.writeAll("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n");
     } else if (path == "/silent") {
       uint8_t b;
       c.read(&b, 1);  // never answers
@@ -299,6 +304,24 @@ TEST(Net, HttpBodiesRedirectsAndCompression) {
     std::lock_guard<std::mutex> lk(s.app.m);
     EXPECT_NE(s.app.lastHead.find("Host: localhost:" + std::to_string(s.server.port()) + "\r\n"), std::string::npos);
     EXPECT_NE(s.app.lastHead.find("Connection: close\r\n"), std::string::npos);
+    EXPECT_NE(s.app.lastHead.find("Accept: */*\r\n"), std::string::npos);
+    EXPECT_EQ(s.app.lastHead.find("Content-Length"), std::string::npos);  // GET without a body
+    EXPECT_EQ(s.app.lastHead.find("Content-Type"), std::string::npos);
+    EXPECT_EQ(s.app.lastHead.rfind("GET /length HTTP/1.1\r\n", 0), 0u);
+  }
+  r = get(s.url("/lower"));
+  EXPECT_EQ(r.status, 200);
+  EXPECT_EQ(r.body, "lower-case");
+  EXPECT_EQ(r.headers["Content-Type"], "text/plain");  // names are case-insensitive
+  EXPECT_EQ(r.headers["X-DUP"], "a, b");                // repeated fields join
+  EXPECT_EQ(get(s.url("/both")).body, "hello");
+  r = utils::httpRequest("HEAD", s.url("/length"), "", {});
+  EXPECT_EQ(r.status, 200);
+  EXPECT_TRUE(r.body.empty());  // Content-Length describes the GET body
+  r = get(s.url("/length?a=1&b=%20#frag"));
+  {
+    std::lock_guard<std::mutex> lk(s.app.m);
+    EXPECT_EQ(s.app.lastHead.rfind("GET /length?a=1&b=%20 HTTP/1.1\r\n", 0), 0u);  // no fragment on the wire
   }
   EXPECT_EQ(get(s.url("/chunked")).body, "hello chunk");
   EXPECT_EQ(get(s.url("/eof")).body, "until the end");
@@ -413,6 +436,16 @@ TEST(Net, TlsVerifiesCertificatesAndNames) {
   r = get(other.url("/length"), otherCa);
   EXPECT_EQ(r.status, 0);
   EXPECT_NE(r.error.find("CN"), std::string::npos) << r.error;  // "The certificate Common Name (CN) does not match"
+
+  // IP address hosts: no SNI (RFC 6066), the address is matched against the
+  // certificate's iPAddress SAN after the handshake
+  EXPECT_EQ(get(s.url("/length", "127.0.0.1")).status, 200);
+  r = get(other.url("/length", "127.0.0.1"), otherCa);  // no IP SAN
+  EXPECT_EQ(r.status, 0);
+  EXPECT_NE(r.error.find("certificate verification failed"), std::string::npos) << r.error;
+  r = get(s.url("/length", "127.0.0.1"), wrongCa);  // wrong chain
+  EXPECT_EQ(r.status, 0);
+  EXPECT_NE(r.error.find("failed"), std::string::npos) << r.error;
 
   utils::HttpOptions missing;
   missing.tlsCaFile = "/nonexistent/ca.pem";
@@ -579,4 +612,244 @@ TEST(Net, WebSocketCloseCodesAndCancellation) {
     ASSERT_TRUE(probe.waitFor([&] { return probe.closed; }, 5000));
     EXPECT_NE(probe.reason.find("timed out"), std::string::npos) << probe.reason;
   }
+}
+
+// ======================================== RFC 6455 conformance (scripted)
+
+namespace {
+
+std::string frame(uint8_t opcode, const std::string& payload, bool fin = true, uint8_t rsv = 0, bool mask = false) {
+  std::string f;
+  f.push_back(static_cast<char>((fin ? 0x80 : 0) | (rsv << 4) | opcode));
+  const uint8_t m = mask ? 0x80 : 0;
+  if (payload.size() < 126) {
+    f.push_back(static_cast<char>(m | payload.size()));
+  } else if (payload.size() <= 0xffff) {
+    f.push_back(static_cast<char>(m | 126));
+    f.push_back(static_cast<char>(payload.size() >> 8));
+    f.push_back(static_cast<char>(payload.size() & 0xff));
+  } else {
+    f.push_back(static_cast<char>(m | 127));
+    for (int i = 7; i >= 0; --i) f.push_back(static_cast<char>((uint64_t(payload.size()) >> (8 * i)) & 0xff));
+  }
+  if (mask) f += std::string("\0\0\0\0", 4);  // zero key: payload unchanged
+  return f + payload;
+}
+std::string closePayload(uint16_t code, const std::string& reason = "") {
+  return std::string{static_cast<char>(code >> 8), static_cast<char>(code & 0xff)} + reason;
+}
+
+struct ClientFrame {
+  bool fin;
+  uint8_t opcode;
+  bool masked;
+  std::string payload;  // unmasked
+};
+
+// Accepts one WebSocket client, answers the upgrade with `response` (or a
+// valid one), sends `script`, then records the client's frames until it
+// closes the connection or sends a close frame.
+struct ScriptedServer {
+  ScriptedServer(std::string script, std::function<std::string(const std::string& accept)> response = {},
+                 bool bytewise = false)
+      : server([this, script, response, bytewise](int fd) {
+          Conn c(fd);
+          const std::string head = c.readHead();
+          const size_t k = head.find("Sec-WebSocket-Key: ");
+          if (k == std::string::npos) return;
+          const std::string key = head.substr(k + 19, head.find("\r\n", k) - k - 19);
+          const std::string in = key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+          unsigned char digest[20];
+          mbedtls_sha1(reinterpret_cast<const unsigned char*>(in.data()), in.size(), digest);
+          const std::string accept = base64Encode(Bytes(digest, digest + 20));
+          std::string reply = response ? response(accept)
+                                       : "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                                         "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
+          reply += script;  // frames in the same write as the 101
+          if (bytewise) {
+            for (char ch : reply) {
+              c.writeAll(reinterpret_cast<const uint8_t*>(&ch), 1);
+              std::this_thread::sleep_for(std::chrono::microseconds(50));
+            }
+          } else {
+            c.writeAll(reply);
+          }
+          for (;;) {
+            uint8_t h[2];
+            if (!c.readExact(h, 2)) break;
+            uint64_t len = h[1] & 0x7f;
+            if (len == 126 || len == 127) {
+              uint8_t ext[8];
+              const size_t n = len == 126 ? 2 : 8;
+              if (!c.readExact(ext, n)) break;
+              len = 0;
+              for (size_t i = 0; i < n; ++i) len = (len << 8) | ext[i];
+            }
+            uint8_t key4[4] = {0, 0, 0, 0};
+            if ((h[1] & 0x80) && !c.readExact(key4, 4)) break;
+            std::string p(len, '\0');
+            if (!c.readExact(reinterpret_cast<uint8_t*>(p.data()), len)) break;
+            for (size_t i = 0; i < p.size(); ++i) p[i] = static_cast<char>(p[i] ^ key4[i % 4]);
+            std::lock_guard<std::mutex> lk(m);
+            frames.push_back({(h[0] & 0x80) != 0, static_cast<uint8_t>(h[0] & 0x0f), (h[1] & 0x80) != 0, p});
+            if ((h[0] & 0x0f) == 0x8) break;  // the client's close ends the script
+          }
+          std::lock_guard<std::mutex> lk(m);
+          done = true;
+          cv.notify_all();
+        }) {}
+  std::string url() const { return "ws://127.0.0.1:" + std::to_string(server.port()) + "/"; }
+  // The client's frames, once the server side is done reading.
+  std::vector<ClientFrame> clientFrames() {
+    std::unique_lock<std::mutex> lk(m);
+    cv.wait_for(lk, std::chrono::seconds(5), [&] { return done; });
+    return frames;
+  }
+  std::mutex m;
+  std::condition_variable cv;
+  bool done = false;
+  std::vector<ClientFrame> frames;
+  TcpServer server;
+};
+
+// Connects, waits for onClose, returns the probe.
+std::unique_ptr<WsProbe> runScript(ScriptedServer& s, int ms = 5000) {
+  auto probe = std::make_unique<WsProbe>();
+  socket::WsClient ws(s.url());
+  probe->attach(ws);
+  ws.connect();
+  probe->waitFor([&] { return probe->closed; }, ms);
+  ws.close();
+  return probe;
+}
+
+}  // namespace
+
+TEST(WebSocketRfc, FragmentsPingsAndLengthBoundaries) {
+  std::string script = frame(0x2, "ab", false) + frame(0x9, "p1") + frame(0x0, "cd", false) + frame(0x0, "ef");
+  const std::vector<size_t> sizes = {0, 125, 126, 65535, 65536};
+  for (size_t n : sizes) script += frame(0x2, std::string(n, static_cast<char>('a' + n % 26)));
+  script += frame(0x1, "h\xC3\xA9llo \xF0\x9F\x98\x80");  // valid UTF-8 text
+  script += frame(0x8, closePayload(1001, "going away"));
+  ScriptedServer s(script);
+  auto p = runScript(s);
+  ASSERT_TRUE(p->closed);
+  ASSERT_EQ(p->messages.size(), 2 + sizes.size());
+  EXPECT_EQ(std::string(p->messages[0].begin(), p->messages[0].end()), "abcdef");  // one message, ping in between
+  for (size_t i = 0; i < sizes.size(); ++i)
+    EXPECT_EQ(p->messages[1 + i], Bytes(sizes[i], static_cast<uint8_t>('a' + sizes[i] % 26))) << sizes[i];
+  EXPECT_EQ(p->code, 1001);
+  EXPECT_EQ(p->reason, "going away");
+  const auto frames = s.clientFrames();
+  ASSERT_EQ(frames.size(), 2u);
+  EXPECT_EQ(frames[0].opcode, 0xA);  // pong, same payload
+  EXPECT_EQ(frames[0].payload, "p1");
+  EXPECT_EQ(frames[1].opcode, 0x8);  // close echoes the code
+  EXPECT_EQ(frames[1].payload, closePayload(1001));
+  for (const auto& f : frames) {
+    EXPECT_TRUE(f.masked);
+    EXPECT_TRUE(f.fin);
+  }
+}
+
+TEST(WebSocketRfc, SplitDeliveryAndEmptyClose) {
+  // every byte in its own TCP write, and a close without a status code
+  ScriptedServer s(frame(0x2, std::string(300, 'x')) + frame(0x8, ""), {}, /*bytewise=*/true);
+  auto p = runScript(s);
+  ASSERT_EQ(p->messages.size(), 1u) << p->code << " " << p->reason;
+  EXPECT_EQ(p->messages[0], Bytes(300, 'x'));
+  EXPECT_EQ(p->code, 1005);
+  const auto frames = s.clientFrames();
+  ASSERT_EQ(frames.size(), 1u);
+  EXPECT_EQ(frames[0].opcode, 0x8);
+  EXPECT_EQ(frames[0].payload, "");  // no code back either
+}
+
+TEST(WebSocketRfc, ProtocolErrorsFailTheConnection) {
+  struct Case {
+    const char* name;
+    std::string script;
+    uint16_t code;
+  };
+  const std::vector<Case> cases = {
+      {"rsv bit", frame(0x2, "x", true, 4), 1002},
+      {"masked server frame", frame(0x2, "x", true, 0, true), 1002},
+      {"unknown data opcode", frame(0x3, "x"), 1002},
+      {"unknown control opcode", frame(0xB, "x"), 1002},
+      {"fragmented ping", frame(0x9, "x", false), 1002},
+      {"ping over 125 bytes", frame(0x9, std::string(126, 'p')), 1002},
+      {"continuation without start", frame(0x0, "x"), 1002},
+      {"data frame inside a fragmented message", frame(0x2, "a", false) + frame(0x2, "b"), 1002},
+      {"close with 1 byte", frame(0x8, "x"), 1002},
+      {"close code 1005 on the wire", frame(0x8, closePayload(1005)), 1002},
+      {"close code 999", frame(0x8, closePayload(999)), 1002},
+      {"close reason not UTF-8", frame(0x8, closePayload(1000, "\xFF")), 1007},
+      {"text not UTF-8", frame(0x1, "ok\xC3"), 1007},
+      {"text with a surrogate", frame(0x1, "\xED\xA0\x80"), 1007},
+      {"fragmented text split inside a character is fine, broken at the end is not",
+       frame(0x1, "\xC3", false) + frame(0x0, "\xA9") + frame(0x1, "\xC3", false) + frame(0x0, "x"), 1007},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.name);
+    ScriptedServer s(c.script);
+    auto p = runScript(s);
+    ASSERT_TRUE(p->closed);
+    EXPECT_EQ(p->code, c.code) << p->reason;
+    const auto frames = s.clientFrames();
+    ASSERT_FALSE(frames.empty());
+    EXPECT_EQ(frames.back().opcode, 0x8);
+    EXPECT_EQ(frames.back().payload.substr(0, 2), closePayload(c.code));
+  }
+}
+
+TEST(WebSocketRfc, HandshakeIsValidated) {
+  struct Case {
+    const char* name;
+    std::function<std::string(const std::string&)> response;
+    const char* error;
+  };
+  const std::vector<Case> cases = {
+      {"wrong accept",
+       [](const std::string&) {
+         return "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                "Sec-WebSocket-Accept: AAAAAAAAAAAAAAAAAAAAAAAAAAA=\r\n\r\n";
+       },
+       "Sec-WebSocket-Accept"},
+      {"no Connection: Upgrade",
+       [](const std::string& a) {
+         return "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: " + a + "\r\n\r\n";
+       },
+       "Connection"},
+      {"extension not offered",
+       [](const std::string& a) {
+         return "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                "Sec-WebSocket-Accept: " + a + "\r\nSec-WebSocket-Extensions: permessage-deflate\r\n\r\n";
+       },
+       "unrequested extension"},
+      {"subprotocol not offered",
+       [](const std::string& a) {
+         return "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                "Sec-WebSocket-Accept: " + a + "\r\nSec-WebSocket-Protocol: chat\r\n\r\n";
+       },
+       "unrequested subprotocol"},
+      {"not 101", [](const std::string&) { return std::string("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"); },
+       "Unexpected server response: HTTP/1.1 403"},
+  };
+  for (const Case& c : cases) {
+    SCOPED_TRACE(c.name);
+    ScriptedServer s("", c.response);
+    auto p = runScript(s);
+    ASSERT_TRUE(p->closed);
+    EXPECT_FALSE(p->opened);
+    EXPECT_EQ(p->code, 1006);
+    EXPECT_NE(p->reason.find(c.error), std::string::npos) << p->reason;
+  }
+  // header names and values are case-insensitive where RFC 6455 says so
+  ScriptedServer relaxed(frame(0x8, closePayload(1000)), [](const std::string& a) {
+    return "HTTP/1.1 101 Switching Protocols\r\nupgrade: WebSocket\r\nconnection: keep-alive, UPGRADE\r\n"
+           "sec-websocket-accept: " + a + "\r\n\r\n";
+  });
+  auto p = runScript(relaxed);
+  EXPECT_TRUE(p->opened) << p->reason;
+  EXPECT_EQ(p->code, 1000);
 }
