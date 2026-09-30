@@ -97,7 +97,9 @@ TEST(E2E, PairThenReloginFromDisk) {
     sock.ev.on<socket::ConnectionUpdate>(std::ref(up));
     sock.connect();
     // "open" is emitted after pre-keys, passive/active and digest are done.
-    EXPECT_TRUE(up.waitFor([&] { return up.open; })) << "relogin never reached open";
+    // The first login writes 812 pre-key files, each synced to disk, which a
+    // busy disk (a parallel ctest right after a build) can stretch past 10 s.
+    EXPECT_TRUE(up.waitFor([&] { return up.open; }, 60s)) << "relogin never reached open";
     EXPECT_TRUE(up.qrs.empty());  // no QR on relogin
     EXPECT_EQ(sock.creds().me->lid, std::optional<std::string>("123456789@lid"));
   }
