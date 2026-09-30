@@ -163,6 +163,7 @@ reconnect with backoff, Ctrl+C to quit.
 | `command_bot` | `!ping !react !poll !location !contact !typing !edit !delete !mention !time !group`; tallies poll votes |
 | `send_message` | One-shot sender: `text image video voice audio document sticker location poll link`, exits after the server ack |
 | `media_downloader` | Streams every incoming photo/video/voice/document/sticker to `OUT/<chat>/<id>.<ext>` |
+| `old_media` | Media of old chats (history sync, a `history_dump` archive, or `--older N` on-demand history): expired links are re-uploaded by the phone, then saved to `OUT/<chat>/<id>.<ext>`; resumable |
 | `group_manager` | `list info create add remove promote demote subject description invite revoke join announce open lock unlock requests leave` |
 | `history_dump` | History sync and later events as JSON Lines (`chats`, `contacts`, `messages`), via batched `ev.process` |
 | `presence_watch` | Is the number on WhatsApp, its about text, online / last seen / typing |
@@ -179,6 +180,8 @@ reconnect with backoff, Ctrl+C to quit.
 ./build/examples/send_message 79001234567 image cat.jpg "a cat"
 ./build/examples/group_manager create "C++ fans" 79001234567 79007654321
 ./build/examples/history_dump dump/
+./build/examples/old_media --from dump/messages.jsonl saved/     # media of the archived chats
+./build/examples/old_media --from dump/messages.jsonl --chat 79001234567 --older 50  # + 50 older ones
 ```
 
 Each command-style example prints its usage with `--help`. Set
