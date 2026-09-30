@@ -850,8 +850,15 @@ WAMessage MessagesSendSocket::updateMediaMessage(const WAMessage& message) {
 
   const utils::MediaRetryUpdate update = utils::decodeMediaRetryNode(reply);
   if (update.error) throw WaError(*update.error, update.errorCode ? update.errorCode : 500);
-  const proto::MediaRetryNotification media =
-      utils::decryptMediaRetryData(*update.ciphertext, *update.iv, mediaKey, id);
+  proto::MediaRetryNotification media;
+  try {
+    media = utils::decryptMediaRetryData(*update.ciphertext, *update.iv, mediaKey, id);
+  } catch (const std::exception& e) {
+    // Seen for media from before a chat's move to LID addressing: the phone
+    // answers under a key other than this message's (WhiskeySockets/Baileys#2714).
+    throw WaError(std::string("media re-upload reply could not be decrypted with the message's media key: ") + e.what(),
+                  412);
+  }
   if (media.result() != proto::MediaRetryNotification_ResultType_SUCCESS) {
     const int status = utils::getStatusCodeForMediaRetry(media.result());
     throw WaError(
@@ -895,8 +902,10 @@ void MessagesSendSocket::downloadMediaMessage(const WAMessage& message, const ut
   try {
     utils::downloadContentFromMessage(media.downloadable, media.mediaType, sink, opts);
   } catch (const WaError& e) {
-    if (e.statusCode != 404 && e.statusCode != 410) throw;
-    log::info("sending reupload media request for " + message.key.id);
+    // 404/410, or the 403 an expired link gets (e.data: the link requested)
+    if (!utils::mediaReuploadRequired(e.statusCode, e.data, utils::unixTimestampSeconds())) throw;
+    log::info("media gone from the CDN (HTTP " + std::to_string(e.statusCode) + "), requesting a re-upload of " +
+              message.key.id);
     const WAMessage updated = updateMediaMessage(message);
     const utils::MediaContent fresh = utils::assertMediaContent(updated.message());
     utils::downloadContentFromMessage(fresh.downloadable, fresh.mediaType, sink, opts);

@@ -103,8 +103,10 @@ class MessagesSendSocket : public NewsletterSocket {
   // Asks the phone to re-upload expired media; returns the message with its
   // new directPath/url (also emitted as messages.update). Any thread.
   WAMessage updateMediaMessage(const WAMessage& message);
-  // Downloads + decrypts a media message; on 404/410 asks for a re-upload
-  // and retries once (Baileys downloadMediaMessage with reuploadRequest).
+  // Downloads + decrypts a media message. When the file is gone from the CDN
+  // (utils::mediaReuploadRequired: 404/410, or 403 on an expired link) it asks
+  // the phone for a re-upload and retries once (Baileys downloadMediaMessage
+  // with reuploadRequest).
   Bytes downloadMediaMessage(const WAMessage& message, utils::MediaDownloadOptions opts = {});
   void downloadMediaMessage(const WAMessage& message, const utils::MediaDecryptor::Sink& sink,
                             utils::MediaDownloadOptions opts = {});

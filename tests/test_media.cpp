@@ -203,6 +203,34 @@ TEST(Media, RetryRequestAndNotificationMatchBaileys) {
   EXPECT_EQ(e.errorCode, 404);
 }
 
+// Old media: the CDN answers 403 once a link's `oe` (hex unix seconds) has
+// passed; only then, or on 404/410, is a re-upload worth asking for.
+TEST(Media, ReuploadNeededForGoneOrExpiredLinks) {
+  const int64_t now = 0x6A000000;
+  const std::string base = "https://mmg.whatsapp.net/v/t62.7118-24/12345_67890.enc?ccb=11-4&oh=01_Q5Aa&";
+  EXPECT_EQ(utils::mediaUrlExpiry(base + "oe=69FFFFFF&_nc_sid=5e03e0"), 0x69FFFFFF);
+  EXPECT_EQ(utils::mediaUrlExpiry(base + "oe=6a0000ff"), 0x6A0000FF);
+  EXPECT_EQ(utils::mediaUrlExpiry(base + "o%65=69FFFFFF"), 0x69FFFFFF);  // percent-encoded name
+  EXPECT_EQ(utils::mediaUrlExpiry(base + "oe=69FFFFFF#oe=1"), 0x69FFFFFF);
+  EXPECT_FALSE(utils::mediaUrlExpiry(base + "oe=0x69FFFFFF"));            // prefix
+  EXPECT_FALSE(utils::mediaUrlExpiry(base + "oe=69FFFFFF&oe=6A0000FF"));  // repeated
+  EXPECT_FALSE(utils::mediaUrlExpiry(base + "oe="));
+  EXPECT_FALSE(utils::mediaUrlExpiry(base + "oe=-1"));
+  EXPECT_FALSE(utils::mediaUrlExpiry(base + "OE=69FFFFFF"));  // the name is case-sensitive
+  EXPECT_FALSE(utils::mediaUrlExpiry(base + "noe=69FFFFFF"));
+  EXPECT_FALSE(utils::mediaUrlExpiry("https://mmg.whatsapp.net/v/x.enc#oe=69FFFFFF"));  // fragment only
+  EXPECT_FALSE(utils::mediaUrlExpiry("/v/t62.7118-24/12345.enc"));
+
+  const std::string expired = base + "oe=69FFFFFF", valid = base + "oe=6A0000FF";
+  EXPECT_TRUE(utils::mediaReuploadRequired(404, valid, now));
+  EXPECT_TRUE(utils::mediaReuploadRequired(410, valid, now));
+  EXPECT_TRUE(utils::mediaReuploadRequired(403, expired, now));
+  EXPECT_FALSE(utils::mediaReuploadRequired(403, valid, now));  // forbidden for another reason
+  EXPECT_FALSE(utils::mediaReuploadRequired(403, base, now));
+  EXPECT_FALSE(utils::mediaReuploadRequired(500, expired, now));
+  EXPECT_FALSE(utils::mediaReuploadRequired(401, expired, now));
+}
+
 TEST(Media, MediaContentOfMessages) {
   proto::Message m;
   auto* img = m.mutable_ephemeralmessage()->mutable_message()->mutable_imagemessage();

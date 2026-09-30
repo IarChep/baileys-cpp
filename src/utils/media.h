@@ -132,9 +132,10 @@ struct MediaDownloadOptions {
                                                const std::string& scheme = "https");
 
 // downloadContentFromMessage: fetches + decrypts, streaming plaintext into
-// `sink`. Throws WaError with the HTTP status (404/410 = re-upload needed).
-// Nothing reaches the sink for a failed request; a failure after 64 KiB of
-// output (connection drop, bad MAC) means discarding what it received.
+// `sink`. Throws WaError with the HTTP status and, in `data`, the link it
+// requested (see mediaReuploadRequired). Nothing reaches the sink for a
+// failed request; a failure after 64 KiB of output (connection drop, bad MAC)
+// means discarding what it received.
 void downloadContentFromMessage(const DownloadableMessage& media, const MediaType& type,
                                 const MediaDecryptor::Sink& sink, const MediaDownloadOptions& opts = {});
 [[nodiscard]] Bytes downloadContentFromMessage(const DownloadableMessage& media, const MediaType& type,
@@ -152,6 +153,17 @@ struct MediaContent {
 [[nodiscard]] std::optional<MediaContent> getMediaContent(const proto::Message& message);
 // assertMediaContent: as above, throws WaError(400) when there is no media.
 [[nodiscard]] MediaContent assertMediaContent(const proto::Message& message);
+
+// Old media: the CDN drops files after a while, and the phone that has the
+// message can upload it again (the socket's updateMediaMessage).
+// The expiry of a media link: its `oe` query parameter, hex unix seconds.
+// nullopt when missing, repeated or not plain hex.
+[[nodiscard]] std::optional<int64_t> mediaUrlExpiry(const std::string& url);
+// Whether a failed download (`status`, `failedUrl` = the link requested)
+// means the file is gone and a re-upload should be requested: 404 or 410,
+// or 403 on a link whose `oe` has passed, which is what the CDN answers for
+// old media (WhiskeySockets/Baileys#2835).
+[[nodiscard]] bool mediaReuploadRequired(int status, const std::string& failedUrl, int64_t nowSeconds);
 
 // downloadMediaMessage without re-upload handling (see the socket's
 // downloadMediaMessage for the automatic re-upload on 404/410).
