@@ -75,6 +75,13 @@ if(BAILEYS_WITH_OPUS)
   set(OPUS_BUILD_SHARED_LIBRARY OFF CACHE BOOL "" FORCE)
   set(OPUS_INSTALL_PKG_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
   set(OPUS_INSTALL_CMAKE_CONFIG_MODULE OFF CACHE BOOL "" FORCE)
+  # Windows on ARM: opus has no run-time CPU detection for MinGW on ARM
+  # (armcpu.c: "no CPU detection method"), and its CMake cannot presume NEON
+  # without it (the NEON prototypes need OPUS_ARM_MAY_HAVE_NEON_INTR). Plain C:
+  # opus only decodes voice notes for their waveform here.
+  if(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^arm")
+    set(OPUS_DISABLE_INTRINSICS ON CACHE BOOL "" FORCE)
+  endif()
   set(CMAKE_POSITION_INDEPENDENT_CODE ON)
   add_subdirectory(opus EXCLUDE_FROM_ALL)
 endif()
