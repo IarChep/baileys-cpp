@@ -69,6 +69,7 @@ class WsClient {
   std::string url_;
   WsOptions opts_;
   std::thread thread_;
+  // The wake pair (net/sockets.h): a pipe on POSIX, a loopback TCP pair on Windows.
   int wakeRead_ = -1, wakeWrite_ = -1;
   std::atomic<bool> open_{false};
   std::atomic<bool> stop_{false};

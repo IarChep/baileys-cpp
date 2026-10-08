@@ -1,9 +1,6 @@
 #include "socket/ws_client.h"
 
-#include <fcntl.h>
 #include <mbedtls/sha1.h>
-#include <poll.h>
-#include <unistd.h>
 
 #include <algorithm>
 #include <cctype>
@@ -15,6 +12,7 @@
 #include "crypto/cipher.h"
 #include "logger.h"
 #include "net/net.h"
+#include "net/sockets.h"
 
 namespace wa::socket {
 
@@ -179,20 +177,13 @@ Bytes upgrade(net::Stream& s, const net::Url& u, const WsOptions& opts, net::Dea
 std::string resolveTlsCaFile(const std::string& configured) { return net::resolveTlsCaFile(configured); }
 
 WsClient::WsClient(std::string url, WsOptions opts) : url_(std::move(url)), opts_(std::move(opts)) {
-  int p[2];
-  if (::pipe(p) != 0) throw std::runtime_error("pipe() failed");
-  for (int fd : p) {
-    ::fcntl(fd, F_SETFD, FD_CLOEXEC);
-    ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
-  }
-  wakeRead_ = p[0];
-  wakeWrite_ = p[1];
+  if (!net::sock::wakePair(wakeRead_, wakeWrite_)) throw std::runtime_error("cannot make the wake pair");
 }
 
 WsClient::~WsClient() {
   close();
-  ::close(wakeRead_);
-  ::close(wakeWrite_);
+  net::sock::close(wakeRead_);
+  net::sock::close(wakeWrite_);
 }
 
 void WsClient::connect() {
@@ -232,10 +223,7 @@ void WsClient::close() {
   else thread_.join();
 }
 
-void WsClient::wake() {
-  const uint8_t b = 1;
-  [[maybe_unused]] const ssize_t n = ::write(wakeWrite_, &b, 1);  // full pipe = already woken
-}
+void WsClient::wake() { net::sock::wakeSignal(wakeWrite_); }
 
 void WsClient::run() {
   log::ThreadSinkScope logScope(&opts_.logger);
@@ -484,18 +472,16 @@ void WsClient::loop(net::Stream& s, Bytes rx) {
     if (peerClosed || newOutput || pending || moreToRead) continue;
 
     // --- wait for the socket, or for send() (blocked) / close()
-    const short events = static_cast<short>(POLLIN | (writeWantsOut || readWantsOut ? POLLOUT : 0));
+    const short events =
+        static_cast<short>(net::sock::kReadable | (writeWantsOut || readWantsOut ? net::sock::kWritable : 0));
     int timeout = -1;
     if (closeSent_)
       timeout = static_cast<int>(std::max<long long>(
           0, std::chrono::duration_cast<std::chrono::milliseconds>(closeDeadline - net::Clock::now()).count()));
-    pollfd fds[2] = {{s.fd(), events, 0}, {wakeRead_, POLLIN, 0}};
-    const int rc = ::poll(fds, 2, timeout);
-    if (rc < 0 && errno != EINTR) throw net::NetError("poll failed");
-    if (rc > 0 && fds[1].revents) {
-      uint8_t drain[64];
-      while (::read(wakeRead_, drain, sizeof drain) > 0) {}
-    }
+    net::sock::PollFd fds[2] = {{s.fd(), events, 0}, {wakeRead_, net::sock::kReadable, 0}};
+    const int rc = net::sock::poll(fds, 2, timeout);
+    if (rc < 0 && !net::sock::interrupted(net::sock::lastError())) throw net::NetError("poll failed");
+    if (rc > 0 && fds[1].revents) net::sock::wakeDrain(wakeRead_);
   }
 }
 
