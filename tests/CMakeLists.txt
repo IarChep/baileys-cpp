@@ -4,6 +4,10 @@ add_executable(test_sockets test_sockets.cpp)
 target_link_libraries(test_sockets PRIVATE baileys-cpp GTest::gtest_main)
 add_test(NAME sockets COMMAND test_sockets)
 
+add_executable(test_files test_files.cpp)
+target_link_libraries(test_files PRIVATE baileys-cpp GTest::gtest_main)
+add_test(NAME files COMMAND test_files)
+
 add_executable(test_curve test_curve.cpp)
 target_link_libraries(test_curve PRIVATE baileys-cpp GTest::gtest_main)
 add_test(NAME curve COMMAND test_curve)

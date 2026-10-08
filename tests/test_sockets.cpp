@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <string>
 
 #include "net/net.h"
 #include "net/sockets.h"
@@ -16,9 +17,19 @@ TEST(Sockets, ConnectToClosedPortFailsFast) {
   const sock::Fd l = sock::listenLoopback(port);
   ASSERT_GE(l, 0);
   sock::close(l);
+  // A refusal, not the deadline: Windows itself retries a refused SYN twice,
+  // ~0.5 s apart, so "fast" is well under the 10 s deadline, not instant. On
+  // NT 6.3 a WSAPoll-based wait would never see the refusal and time out.
   const auto t0 = std::chrono::steady_clock::now();
-  EXPECT_THROW((void)connect("127.0.0.1", port, false, ConnectOptions{}, deadlineIn(5000)), NetError);
-  EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::seconds(2));
+  std::string what;
+  try {
+    (void)connect("127.0.0.1", port, false, ConnectOptions{}, deadlineIn(10000));
+  } catch (const NetError& e) {
+    what = e.what();
+  }
+  EXPECT_FALSE(what.empty());
+  EXPECT_EQ(what.find("timed out"), std::string::npos) << what;
+  EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::seconds(5));
 }
 
 TEST(Sockets, WakePairWakesPoll) {

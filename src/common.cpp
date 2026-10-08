@@ -167,6 +167,10 @@ void setThreadName(const char* name) noexcept {
   ::prctl(PR_SET_NAME, buf, 0, 0, 0);
 #elif defined(__APPLE__)
   pthread_setname_np(name);
+#elif defined(_WIN32)
+  // SetThreadDescription is Windows 10 1607+; the phone is NT 6.3. Names are
+  // for debuggers only.
+  (void)name;
 #else
   (void)name;
 #endif

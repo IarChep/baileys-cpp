@@ -1,9 +1,14 @@
 #include "auth/keys.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#endif
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <fstream>
@@ -99,6 +104,67 @@ void MemoryKeyStore::clear() {
 
 // ------------------------------------------------------------- file helpers
 
+#ifdef _WIN32
+// Win32 file calls on the wide path: a narrow path would go through the ANSI
+// code page. MoveFileExW replaces the target (rename() does not on Windows) and,
+// with WRITE_THROUGH, returns once the rename is on disk. `mode` has no
+// equivalent: the file inherits the folder's ACL (the daemon's private folder).
+namespace {
+std::string shown(const std::filesystem::path& p) {
+  const std::u8string u = p.u8string();
+  return std::string(u.begin(), u.end());
+}
+}  // namespace
+
+void writeFileAtomic(const std::filesystem::path& path, std::string_view data, unsigned mode, bool sync) {
+  (void)mode;
+  std::filesystem::path tmp = path;
+  tmp += L".tmp";
+  const HANDLE h = ::CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) throw std::runtime_error("failed to open " + shown(tmp));
+  size_t off = 0;
+  while (off < data.size()) {
+    DWORD n = 0;
+    const DWORD chunk = static_cast<DWORD>(std::min<size_t>(data.size() - off, 1u << 30));
+    if (!::WriteFile(h, data.data() + off, chunk, &n, nullptr)) {
+      ::CloseHandle(h);
+      ::DeleteFileW(tmp.c_str());
+      throw std::runtime_error("failed to write " + shown(tmp));
+    }
+    off += n;
+  }
+  const bool flushed = !sync || ::FlushFileBuffers(h);
+  if (!::CloseHandle(h) || !flushed) {
+    ::DeleteFileW(tmp.c_str());
+    throw std::runtime_error("failed to flush " + shown(tmp));
+  }
+  if (!::MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+    ::DeleteFileW(tmp.c_str());
+    throw std::runtime_error("failed to replace " + shown(path));
+  }
+}
+
+std::optional<std::string> readFile(const std::filesystem::path& path) {
+  const HANDLE h = ::CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                 nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return std::nullopt;
+  std::string out;
+  LARGE_INTEGER size{};
+  if (::GetFileSizeEx(h, &size) && size.QuadPart > 0) out.reserve(static_cast<size_t>(size.QuadPart));
+  char buf[16 * 1024];
+  for (;;) {
+    DWORD n = 0;
+    if (!::ReadFile(h, buf, sizeof buf, &n, nullptr)) {
+      ::CloseHandle(h);
+      return std::nullopt;
+    }
+    if (n == 0) break;
+    out.append(buf, n);
+  }
+  ::CloseHandle(h);
+  return out;
+}
+#else
 void writeFileAtomic(const std::filesystem::path& path, std::string_view data, unsigned mode, bool sync) {
   // Created with `mode` from the start (keys are secrets) and renamed into
   // place, so a crash never leaves a truncated file behind.
@@ -147,6 +213,7 @@ std::optional<std::string> readFile(const std::filesystem::path& path) {
   ::close(fd);
   return out;
 }
+#endif
 
 // ------------------------------------------------------------- FileKeyStore
 
