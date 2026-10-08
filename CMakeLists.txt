@@ -82,7 +82,7 @@ set(BAILEYS_SOURCES
   # Noise XX handshake + transport framing
   src/noise/noise_handler.cpp
   # networking: TCP, proxies (agent/fetchAgent), TLS (mbedTLS)
-  src/net/net.cpp src/net/tls.cpp
+  src/net/net.cpp src/net/sockets.cpp src/net/tls.cpp
   # auth: creds, key store + auth folder, pre-keys, registration/login/pairing
   src/auth/creds_init.cpp src/auth/creds_store.cpp src/auth/keys.cpp src/auth/auth_state.cpp
   src/auth/prekeys.cpp src/auth/validate_connection.cpp
@@ -125,6 +125,16 @@ target_link_libraries(baileys-cpp
 if(WIN32)
   target_sources(baileys-cpp PRIVATE src/utils/video_thumbnail_mf.cpp)
   target_link_libraries(baileys-cpp PRIVATE mfplat mfreadwrite mfuuid shlwapi ole32)
+endif()
+if(WIN32)
+  target_link_libraries(baileys-cpp PUBLIC ws2_32)
+endif()
+# MinGW compilers predefine the macro WIN32, and WAProto has an enum value of
+# that name (ClientPayload.WebInfo.WebSubPlatform.WIN32): every file that sees
+# WAProto.pb.h would fail. Nothing here tests WIN32 (only _WIN32).
+if(MINGW)
+  target_compile_options(wa_proto PUBLIC -UWIN32)
+  target_compile_options(baileys-cpp PUBLIC -UWIN32)
 endif()
 if(BAILEYS_WITH_GSTREAMER)
   find_package(PkgConfig REQUIRED)

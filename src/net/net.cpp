@@ -1,13 +1,6 @@
 #include "net/net.h"
 
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <netinet/tcp.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include "net/sockets.h"
 
 #include <algorithm>
 #include <cctype>
@@ -47,8 +40,6 @@ uint16_t defaultPort(const std::string& scheme) {
   if (scheme.rfind("socks", 0) == 0) return 1080;
   return 0;
 }
-
-std::string errnoText(int err) { return std::strerror(err); }
 
 }  // namespace
 
@@ -119,13 +110,14 @@ bool waitFd(int fd, bool forWrite, Deadline deadline) {
   for (;;) {
     const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
     if (left <= 0) return false;
-    pollfd p[2] = {{fd, static_cast<short>(forWrite ? POLLOUT : POLLIN), 0}, {tCancelFd, POLLIN, 0}};
-    const int rc = ::poll(p, tCancelFd >= 0 ? 2 : 1, static_cast<int>(std::min<long long>(left, 1 << 30)));
+    sock::PollFd p[2] = {{fd, forWrite ? sock::kWritable : sock::kReadable, 0}, {tCancelFd, sock::kReadable, 0}};
+    const int rc = sock::poll(p, tCancelFd >= 0 ? 2 : 1, static_cast<int>(std::min<long long>(left, 1 << 30)));
     if (rc > 0) {
       if (tCancelFd >= 0 && p[1].revents) throw NetError("cancelled");
       return true;  // ready, or an error/hang-up the next call reports
     }
-    if (rc < 0 && errno != EINTR) throw NetError("poll failed: " + errnoText(errno));
+    if (rc < 0 && !sock::interrupted(sock::lastError()))
+      throw NetError("poll failed: " + sock::errorText(sock::lastError()));
   }
 }
 
@@ -184,33 +176,30 @@ namespace {
 class TcpStream final : public Stream {
  public:
   explicit TcpStream(int fd) : fd_(fd) {}
-  ~TcpStream() override { ::close(fd_); }
+  ~TcpStream() override { sock::close(fd_); }
   TcpStream(const TcpStream&) = delete;
   TcpStream& operator=(const TcpStream&) = delete;
 
   IoResult read(std::span<uint8_t> buf) override {
     for (;;) {
-      const ssize_t n = ::recv(fd_, buf.data(), buf.size(), 0);
+      const long n = sock::recv(fd_, buf.data(), buf.size());
       if (n > 0) return {static_cast<size_t>(n), Io::Ok};
       if (n == 0) return {0, Io::Eof};
-      if (errno == EINTR) continue;
-      if (errno == EAGAIN || errno == EWOULDBLOCK) return {0, Io::WantRead};
-      throw NetError("recv failed: " + errnoText(errno));
+      const int err = sock::lastError();
+      if (sock::interrupted(err)) continue;
+      if (sock::wouldBlock(err)) return {0, Io::WantRead};
+      throw NetError("recv failed: " + sock::errorText(err));
     }
   }
 
   IoResult write(std::span<const uint8_t> data) override {
-#ifdef MSG_NOSIGNAL
-    constexpr int kFlags = MSG_NOSIGNAL;  // a closed peer must not kill us with SIGPIPE
-#else
-    constexpr int kFlags = 0;  // SO_NOSIGPIPE is set on the socket instead
-#endif
     for (;;) {
-      const ssize_t n = ::send(fd_, data.data(), data.size(), kFlags);
+      const long n = sock::send(fd_, data.data(), data.size());
       if (n >= 0) return {static_cast<size_t>(n), Io::Ok};
-      if (errno == EINTR) continue;
-      if (errno == EAGAIN || errno == EWOULDBLOCK) return {0, Io::WantWrite};
-      throw NetError("send failed: " + errnoText(errno));
+      const int err = sock::lastError();
+      if (sock::interrupted(err)) continue;
+      if (sock::wouldBlock(err)) return {0, Io::WantWrite};
+      throw NetError("send failed: " + sock::errorText(err));
     }
   }
 
@@ -231,6 +220,7 @@ struct AddrInfo {
 };
 
 void resolve(const std::string& host, uint16_t port, int family, AddrInfo& out) {
+  sock::startup();
   addrinfo hints{};
   hints.ai_family = family;
   hints.ai_socktype = SOCK_STREAM;
@@ -243,36 +233,28 @@ std::unique_ptr<Stream> tcpConnect(const std::string& host, uint16_t port, Deadl
   resolve(host, port, AF_UNSPEC, ai);
   std::string lastError = "no address";
   for (addrinfo* a = ai.list; a; a = a->ai_next) {
-    const int fd = ::socket(a->ai_family, a->ai_socktype, a->ai_protocol);
+    const sock::Fd fd = sock::open(a->ai_family, a->ai_socktype, a->ai_protocol);
     if (fd < 0) {
-      lastError = errnoText(errno);
+      lastError = sock::errorText(sock::lastError());
       continue;
     }
-    ::fcntl(fd, F_SETFD, FD_CLOEXEC);
-    ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
-#ifdef SO_NOSIGPIPE
-    const int on = 1;
-    ::setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
-#endif
-    int rc = ::connect(fd, a->ai_addr, a->ai_addrlen);
-    if (rc < 0 && errno == EINPROGRESS) {
-      if (!waitFd(fd, true, deadline)) {
-        ::close(fd);
-        throw NetError("connecting to " + host + ":" + std::to_string(port) + " timed out");
+    int err = 0;
+    if (::connect(fd, a->ai_addr, static_cast<int>(a->ai_addrlen)) != 0) {
+      err = sock::lastError();
+      if (sock::connectPending(err)) {
+        if (!waitFd(fd, true, deadline)) {
+          sock::close(fd);
+          throw NetError("connecting to " + host + ":" + std::to_string(port) + " timed out");
+        }
+        err = sock::socketError(fd);
       }
-      int err = 0;
-      socklen_t errLen = sizeof err;
-      ::getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &errLen);
-      rc = err ? -1 : 0;
-      errno = err;
     }
-    if (rc == 0) {
-      const int one = 1;
-      ::setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof one);
+    if (err == 0) {
+      sock::setNoDelay(fd);
       return std::make_unique<TcpStream>(fd);
     }
-    lastError = errnoText(errno);
-    ::close(fd);
+    lastError = sock::errorText(err);
+    sock::close(fd);
   }
   throw NetError("cannot connect to " + host + ":" + std::to_string(port) + ": " + lastError);
 }

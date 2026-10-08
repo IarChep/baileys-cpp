@@ -1,5 +1,9 @@
 # Built when BAILEYS_BUILD_TESTS=ON (default for a top-level build).
 
+add_executable(test_sockets test_sockets.cpp)
+target_link_libraries(test_sockets PRIVATE baileys-cpp GTest::gtest_main)
+add_test(NAME sockets COMMAND test_sockets)
+
 add_executable(test_curve test_curve.cpp)
 target_link_libraries(test_curve PRIVATE baileys-cpp GTest::gtest_main)
 add_test(NAME curve COMMAND test_curve)

@@ -1,6 +1,6 @@
 // TLS client sessions (mbedTLS) over any net::Stream: a TCP socket, or
 // another TLS stream when an https:// proxy tunnels to a TLS target.
-#include <arpa/inet.h>
+#include "net/sockets.h"
 #include <mbedtls/error.h>
 #include <mbedtls/net_sockets.h>
 #include <mbedtls/ssl.h>
