@@ -169,7 +169,7 @@ struct WsEcho {
         if (up < 0) return;
         Conn upstream(up);
         nettest::pipeBoth(c, upstream);
-        ::close(up);
+        nettest::closeSock(up);
       });
     }
   }
@@ -582,7 +582,7 @@ TEST(Net, WebSocketCloseCodesAndCancellation) {
   {  // close() while the upgrade hangs returns at once (no connect timeout wait)
     TcpServer silent([](int fd) {
       uint8_t b[1024];
-      while (::recv(fd, b, sizeof b, 0) > 0) {}
+      while (nettest::recvSome(fd, b, sizeof b) > 0) {}
     });
     socket::WsOptions o;
     o.connectTimeoutMs = 30'000;
@@ -600,7 +600,7 @@ TEST(Net, WebSocketCloseCodesAndCancellation) {
   {  // the connect timeout applies to the upgrade too
     TcpServer silent([](int fd) {
       uint8_t b[1024];
-      while (::recv(fd, b, sizeof b, 0) > 0) {}
+      while (nettest::recvSome(fd, b, sizeof b) > 0) {}
     });
     socket::WsOptions o;
     o.connectTimeoutMs = 300;
@@ -756,7 +756,9 @@ TEST(WebSocketRfc, FragmentsPingsAndLengthBoundaries) {
 TEST(WebSocketRfc, SplitDeliveryAndEmptyClose) {
   // every byte in its own TCP write, and a close without a status code
   ScriptedServer s(frame(0x2, std::string(300, 'x')) + frame(0x8, ""), {}, /*bytewise=*/true);
-  auto p = runScript(s);
+  // ~440 one-byte writes: Windows rounds the 50 us pause up to its timer tick
+  // (~15.6 ms), so the script takes ~7 s there.
+  auto p = runScript(s, 20000);
   ASSERT_EQ(p->messages.size(), 1u) << p->code << " " << p->reason;
   EXPECT_EQ(p->messages[0], Bytes(300, 'x'));
   EXPECT_EQ(p->code, 1005);

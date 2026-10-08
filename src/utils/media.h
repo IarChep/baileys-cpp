@@ -7,7 +7,7 @@
 #include <span>
 #include <string>
 
-#include "WAProto.pb.h"
+#include "wa_proto.h"
 #include "binary/node.h"
 #include "common.h"
 #include "crypto/cipher.h"

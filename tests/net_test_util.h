@@ -2,17 +2,11 @@
 // Test servers for the networking code: a threaded TCP server, a TLS server
 // wrapper (mbedTLS, blocking), and proxies (HTTP CONNECT over TCP or TLS,
 // SOCKS4/4a, SOCKS5 with optional RFC 1929 auth).
-#include <arpa/inet.h>
 #include <mbedtls/pk.h>
 #include <mbedtls/ssl.h>
 #include <mbedtls/ssl_ciphersuites.h>
 #include <mbedtls/x509_crt.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <poll.h>
 #include <psa/crypto.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -26,6 +20,7 @@
 
 #include "common.h"
 #include "crypto/cipher.h"
+#include "socket_compat.h"
 #include "test_certs.h"
 
 namespace nettest {
@@ -45,10 +40,10 @@ class Conn {
  public:
   explicit Conn(int fd) : fd_(fd) {}
   virtual ~Conn() = default;
-  virtual long read(uint8_t* buf, size_t len) { return ::recv(fd_, buf, len, 0); }  // <= 0: closed
+  virtual long read(uint8_t* buf, size_t len) { return recvSome(fd_, buf, len); }  // <= 0: closed
   virtual bool writeAll(const uint8_t* buf, size_t len) {
     while (len) {
-      const ssize_t n = ::send(fd_, buf, len, MSG_NOSIGNAL);
+      const long n = sendSome(fd_, buf, len);
       if (n <= 0) return false;
       buf += n;
       len -= static_cast<size_t>(n);
@@ -137,11 +132,11 @@ class TlsConn : public Conn {
     return 0;
   }
   static int send(void* ctx, const unsigned char* buf, size_t len) {
-    const ssize_t n = ::send(*static_cast<int*>(ctx), buf, len, MSG_NOSIGNAL);
+    const long n = sendSome(*static_cast<int*>(ctx), buf, len);
     return n < 0 ? MBEDTLS_ERR_SSL_INTERNAL_ERROR : static_cast<int>(n);
   }
   static int recv(void* ctx, unsigned char* buf, size_t len) {
-    const ssize_t n = ::recv(*static_cast<int*>(ctx), buf, len, 0);
+    const long n = recvSome(*static_cast<int*>(ctx), buf, len);
     return n < 0 ? MBEDTLS_ERR_SSL_INTERNAL_ERROR : static_cast<int>(n);
   }
   mbedtls_ssl_context ssl_;
@@ -156,9 +151,10 @@ class TcpServer {
  public:
   explicit TcpServer(std::function<void(int fd)> handler) : handler_(std::move(handler)) {
     warmUpMbedTls();
-    listen_ = ::socket(AF_INET, SOCK_STREAM, 0);
+    wa::net::sock::startup();
+    listen_ = static_cast<int>(::socket(AF_INET, SOCK_STREAM, 0));
     const int one = 1;
-    ::setsockopt(listen_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    ::setsockopt(listen_, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char*>(&one), sizeof one);
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -171,15 +167,15 @@ class TcpServer {
   }
   ~TcpServer() {
     stop_ = true;
-    ::shutdown(listen_, SHUT_RDWR);
+    stopListening(listen_);
     acceptor_.join();
     {
       std::lock_guard<std::mutex> lk(m_);
       for (int fd : fds_) ::shutdown(fd, SHUT_RDWR);
     }
     for (auto& t : threads_) t.join();
-    for (int fd : fds_) ::close(fd);
-    ::close(listen_);
+    for (int fd : fds_) closeSock(fd);
+    closeSock(listen_);
   }
   uint16_t port() const { return port_; }
   int connections() const { return connections_; }
@@ -187,7 +183,7 @@ class TcpServer {
  private:
   void acceptLoop() {
     while (!stop_) {
-      const int fd = ::accept(listen_, nullptr, nullptr);
+      const int fd = static_cast<int>(::accept(listen_, nullptr, nullptr));
       if (fd < 0) {
         if (stop_) return;
         continue;
@@ -217,12 +213,13 @@ inline int dial(const std::string& host, uint16_t port) {
   hints.ai_family = AF_UNSPEC;
   hints.ai_socktype = SOCK_STREAM;
   addrinfo* res = nullptr;
+  wa::net::sock::startup();
   if (getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &res) != 0) return -1;
   int fd = -1;
   for (addrinfo* a = res; a; a = a->ai_next) {
-    fd = ::socket(a->ai_family, a->ai_socktype, a->ai_protocol);
-    if (fd >= 0 && ::connect(fd, a->ai_addr, a->ai_addrlen) == 0) break;
-    if (fd >= 0) ::close(fd);
+    fd = static_cast<int>(::socket(a->ai_family, a->ai_socktype, a->ai_protocol));
+    if (fd >= 0 && ::connect(fd, a->ai_addr, static_cast<int>(a->ai_addrlen)) == 0) break;
+    if (fd >= 0) closeSock(fd);
     fd = -1;
   }
   freeaddrinfo(res);
@@ -233,8 +230,8 @@ inline int dial(const std::string& host, uint16_t port) {
 inline void pipeBoth(Conn& a, Conn& b) {
   uint8_t buf[16 * 1024];
   for (;;) {
-    pollfd p[2] = {{a.fd(), POLLIN, 0}, {b.fd(), POLLIN, 0}};
-    if (!a.pending() && !b.pending() && ::poll(p, 2, -1) <= 0) return;
+    PollFd p[2] = {pollIn(a.fd()), pollIn(b.fd())};
+    if (!a.pending() && !b.pending() && pollSocks(p, 2, -1) <= 0) return;
     for (int i = 0; i < 2; ++i) {
       Conn& from = i == 0 ? a : b;
       Conn& to = i == 0 ? b : a;
@@ -297,7 +294,7 @@ class Proxy {
     Conn upstream(up);
     reply(*c, true);
     pipeBoth(*c, upstream);
-    ::close(up);
+    closeSock(up);
   }
 
   void reply(Conn& c, bool ok) {

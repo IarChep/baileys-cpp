@@ -6,13 +6,9 @@
 // test certificate chain; the client pins the test root via
 // Config::noiseCertRootKey. Everything else (framing, WABinary, ClientPayload,
 // pairing crypto, creds persistence, reconnect decision) is production code.
-#include <arpa/inet.h>
 #include <gtest/gtest.h>
 #include <ixwebsocket/IXHttpServer.h>
 #include <ixwebsocket/IXWebSocketServer.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
 #include <zlib.h>
 #include "fake_wa_server.h"
 #include "net_test_util.h"
@@ -29,7 +25,7 @@
 #include <set>
 #include <sstream>
 
-#include "WAProto.pb.h"
+#include "wa_proto.h"
 #include "auth/auth_state.h"
 #include "auth/validate_connection.h"
 #include "binary/binary.h"
@@ -632,17 +628,18 @@ TEST(E2E, SendsMessagesToContactsAndGroupsAndResendsOnRetry) {
 namespace {
 
 int freeLocalPort() {
-  int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+  wa::net::sock::startup();
+  int fd = static_cast<int>(::socket(AF_INET, SOCK_STREAM, 0));
   sockaddr_in a{};
   a.sin_family = AF_INET;
   a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
   socklen_t len = sizeof(a);
   if (::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0 ||
       ::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len) != 0) {
-    ::close(fd);
+    nettest::closeSock(fd);
     throw std::runtime_error("no free port");
   }
-  ::close(fd);
+  nettest::closeSock(fd);
   return ntohs(a.sin_port);
 }
 

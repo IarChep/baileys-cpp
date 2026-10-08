@@ -1,5 +1,5 @@
 #include <gtest/gtest.h>
-#include "WAProto.pb.h"
+#include "wa_proto.h"
 
 TEST(Proto, HandshakeClientHelloRoundTrip) {
   proto::HandshakeMessage msg;

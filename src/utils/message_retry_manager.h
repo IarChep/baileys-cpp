@@ -7,7 +7,7 @@
 #include <optional>
 #include <string>
 
-#include "WAProto.pb.h"
+#include "wa_proto.h"
 #include "common.h"
 #include "utils/cache.h"
 

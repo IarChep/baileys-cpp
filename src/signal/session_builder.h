@@ -1,7 +1,7 @@
 #pragma once
 #include <optional>
 
-#include "WAProto.pb.h"
+#include "wa_proto.h"
 #include "signal/protocol_address.h"
 #include "signal/session_record.h"
 #include "signal/storage.h"

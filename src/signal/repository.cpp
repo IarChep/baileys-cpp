@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-#include "WAProto.pb.h"
+#include "wa_proto.h"
 #include "binary/jid.h"
 #include "binary/node_utils.h"
 #include "common.h"

@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-#include "WAProto.pb.h"
+#include "wa_proto.h"
 #include "binary/node.h"
 
 // Port of Baileys/src/WABinary/generic-utils.ts (+ small attr helpers).

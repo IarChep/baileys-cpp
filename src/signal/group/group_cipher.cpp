@@ -1,6 +1,6 @@
 #include "signal/group/group_cipher.h"
 
-#include "WAProto.pb.h"
+#include "wa_proto.h"
 #include "crypto/cipher.h"
 #include "signal/errors.h"
 

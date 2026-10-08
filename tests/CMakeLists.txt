@@ -55,12 +55,14 @@ target_link_libraries(test_signal PRIVATE baileys-cpp GTest::gtest_main)
 target_compile_definitions(test_signal PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
 add_test(NAME signal COMMAND test_signal)
 
+if(NOT WIN32)  # needs fork() and node: POSIX hosts only
 # Live interop against the JS reference stack (skips without node + npm ci).
 add_executable(test_signal_interop test_signal_interop.cpp)
 target_link_libraries(test_signal_interop PRIVATE baileys-cpp GTest::gtest_main)
 target_compile_definitions(test_signal_interop PRIVATE WA_INTEROP_DIR="${CMAKE_CURRENT_SOURCE_DIR}/interop")
 add_test(NAME signal_interop COMMAND test_signal_interop)
 set_tests_properties(signal_interop PROPERTIES TIMEOUT 120)
+endif()
 
 # Auth state: Baileys-compatible auth folder, key store, transactions, pre-keys.
 add_executable(test_auth_state test_auth_state.cpp)

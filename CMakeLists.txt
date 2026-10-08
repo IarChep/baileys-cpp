@@ -130,11 +130,10 @@ if(WIN32)
   target_link_libraries(baileys-cpp PUBLIC ws2_32)
 endif()
 # MinGW compilers predefine the macro WIN32, and WAProto has an enum value of
-# that name (ClientPayload.WebInfo.WebSubPlatform.WIN32): every file that sees
-# WAProto.pb.h would fail. Nothing here tests WIN32 (only _WIN32).
+# that name: the generated WAProto.pb.cc is compiled without it. Everything
+# else includes WAProto.pb.h through src/wa_proto.h, which sets it aside.
 if(MINGW)
-  target_compile_options(wa_proto PUBLIC -UWIN32)
-  target_compile_options(baileys-cpp PUBLIC -UWIN32)
+  target_compile_options(wa_proto PRIVATE -UWIN32)
 endif()
 if(BAILEYS_WITH_GSTREAMER)
   find_package(PkgConfig REQUIRED)

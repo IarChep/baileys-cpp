@@ -616,7 +616,11 @@ TEST(VideoThumbnail, CustomChainsAndFiles) {
   std::filesystem::remove(file);
 
   EXPECT_TRUE(auth::Config{}.videoThumbnailer);                // on by default
+#ifdef _WIN32
+  EXPECT_TRUE(utils::makeMediaFoundationVideoThumbnailer());
+#else
   EXPECT_FALSE(utils::makeMediaFoundationVideoThumbnailer());  // Windows only
+#endif
 }
 
 TEST(Audio, DurationFromContainers) {

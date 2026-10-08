@@ -12,7 +12,7 @@
 #include <string>
 #include <thread>
 
-#include "WAProto.pb.h"
+#include "wa_proto.h"
 #include "auth/auth_state.h"
 #include "binary/node.h"
 #include "config.h"

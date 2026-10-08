@@ -3,7 +3,7 @@
 #include <string>
 #include <vector>
 
-#include "WAProto.pb.h"
+#include "wa_proto.h"
 
 // Types/Message.ts: WAMessageKey, WAMessage and friends.
 //

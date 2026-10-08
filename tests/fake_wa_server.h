@@ -3,12 +3,8 @@
 // chain, pairing, login and a small directory (USync, pre-key bundles,
 // groups, media host). Uses gtest assertions; include in one file per binary.
 #pragma once
-#include <arpa/inet.h>
 #include <gtest/gtest.h>
 #include <ixwebsocket/IXWebSocketServer.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 #include <chrono>
 #include <condition_variable>
@@ -21,13 +17,14 @@
 #include <string>
 #include <vector>
 
-#include "WAProto.pb.h"
+#include "wa_proto.h"
 #include "auth/auth_state.h"
 #include "binary/binary.h"
 #include "binary/node_utils.h"
 #include "crypto/cipher.h"
 #include "crypto/curve.h"
 #include "signal/repository.h"
+#include "socket_compat.h"
 #include "socket/make_socket.h"
 #include "socket/socket.h"
 #include "types/events.h"
@@ -496,17 +493,18 @@ class FakeWaServer {
 
   // IXWebSocketServer cannot listen on port 0, so ask the kernel for a free one.
   static int freePort() {
-    int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    wa::net::sock::startup();
+    int fd = static_cast<int>(::socket(AF_INET, SOCK_STREAM, 0));
     sockaddr_in a{};
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     socklen_t len = sizeof(a);
     if (::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0 ||
         ::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len) != 0) {
-      ::close(fd);
+      nettest::closeSock(fd);
       throw std::runtime_error("no free port");
     }
-    ::close(fd);
+    nettest::closeSock(fd);
     return ntohs(a.sin_port);
   }
 

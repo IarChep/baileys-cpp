@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-#include "WAProto.pb.h"
+#include "wa_proto.h"
 #include "common.h"
 #include "types/contact.h"
 #include "types/message.h"

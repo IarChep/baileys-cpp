@@ -1,12 +1,14 @@
 // Auth state: Baileys-compatible creds.json / auth folder, key store,
 // transactions, pre-key generation.
 #include <gtest/gtest.h>
+#ifndef _WIN32
 #include <sys/stat.h>
+#endif
 
 #include <cstdio>
 #include <filesystem>
 
-#include "WAProto.pb.h"
+#include "wa_proto.h"
 #include "auth/auth_state.h"
 #include "auth/prekeys.h"
 #include "binary/node_utils.h"
@@ -126,9 +128,11 @@ TEST(AuthState, FileKeyStoreNamesPermissionsAndDeletes) {
   store.setOne(KeyType::Session, "123:4@lid", std::string("{\"a\":1}"));
   const auto path = dir / "session-123-4@lid.json";
   ASSERT_TRUE(std::filesystem::exists(path));
+#ifndef _WIN32  // Windows: the file inherits its folder's ACL; there are no mode bits to check.
   struct stat st {};
   ASSERT_EQ(::stat(path.c_str(), &st), 0);
   EXPECT_EQ(st.st_mode & 0777, 0600u);
+#endif
   EXPECT_EQ(store.getOne(KeyType::Session, "123:4@lid"), std::optional<std::string>("{\"a\":1}"));
   store.setOne(KeyType::Session, "123:4@lid", std::nullopt);
   EXPECT_FALSE(std::filesystem::exists(path));

@@ -1,4 +1,4 @@
-#include "WAProto.pb.h"
+#include "wa_proto.h"
 #include "auth/creds.h"
 #include "auth/keys.h"
 #include "json.h"

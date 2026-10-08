@@ -2,7 +2,7 @@
 #include <functional>
 #include <optional>
 
-#include "WAProto.pb.h"
+#include "wa_proto.h"
 #include "common.h"
 #include "crypto/curve.h"
 

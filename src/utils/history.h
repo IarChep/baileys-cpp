@@ -2,7 +2,7 @@
 #include <functional>
 #include <map>
 
-#include "WAProto.pb.h"
+#include "wa_proto.h"
 #include "types/events.h"
 #include "utils/media.h"
 
