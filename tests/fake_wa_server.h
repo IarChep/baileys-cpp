@@ -31,10 +31,16 @@
 #include "utils/generics.h"
 
 using namespace wa;
+
 using namespace std::chrono_literals;
 using binary::BinaryNode;
 
 namespace wa_test {
+
+// How long a test waits for the client to get somewhere. A relogin writes 812
+// pre-key files, each flushed to disk: ~4 s of the ~6 s it takes on Windows
+// (FlushFileBuffers), with outliers past 10 s. Only a failing test waits it out.
+inline constexpr std::chrono::seconds kWait{30};
 
 inline Bytes toBytes(const std::string& s) { return Bytes(s.begin(), s.end()); }
 inline std::string toStr(const Bytes& b) { return std::string(b.begin(), b.end()); }
@@ -241,7 +247,7 @@ class FakeWaServer {
   }
   // Waits for a stanza from the client matching `pred`; returns a copy.
   template <class Pred>
-  std::optional<BinaryNode> waitForNode(Pred pred, std::chrono::seconds t = 10s) {
+  std::optional<BinaryNode> waitForNode(Pred pred, std::chrono::seconds t = kWait) {
     std::unique_lock<std::mutex> lk(mtx_);
     std::optional<BinaryNode> found;
     receivedCv.wait_for(lk, t, [&]() {
@@ -533,7 +539,7 @@ struct Updates {
     cv.notify_all();
   }
   template <class Pred>
-  bool waitFor(Pred p, std::chrono::seconds t = 10s) {
+  bool waitFor(Pred p, std::chrono::seconds t = kWait) {
     std::unique_lock<std::mutex> lk(m);
     return cv.wait_for(lk, t, p);
   }
@@ -615,7 +621,7 @@ struct MessageEvents {
     cv.notify_all();
   }
   template <class Pred>
-  bool waitFor(Pred p, std::chrono::seconds t = 10s) {
+  bool waitFor(Pred p, std::chrono::seconds t = kWait) {
     std::unique_lock<std::mutex> lk(m);
     return cv.wait_for(lk, t, p);
   }
