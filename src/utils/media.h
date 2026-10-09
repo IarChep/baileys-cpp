@@ -125,7 +125,15 @@ struct MediaDownloadOptions {
   std::string proxy;  // Config::fetchAgent
   int timeoutSecs = 60;
   std::map<std::string, std::string> headers;
+  // Encrypted bytes received so far, as they arrive (the sink's plaintext
+  // lags up to 64 KiB behind): for progress.
+  std::function<void(uint64_t received)> onReceived;
 };
+
+// Where to download from: a url on the media host as it is (Baileys'
+// isValidMediaUrl: "/o1/..." links whose directPath lacks the "/o1"), else
+// the directPath on opts.host (default: the url's host).
+[[nodiscard]] std::string mediaDownloadUrl(const DownloadableMessage& media, const MediaDownloadOptions& opts);
 
 [[nodiscard]] std::string getUrlFromDirectPath(const std::string& directPath,
                                                const std::string& host = kDefaultMediaHost,

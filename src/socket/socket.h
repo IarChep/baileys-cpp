@@ -191,6 +191,10 @@ class WASocket {
                                    std::chrono::milliseconds timeout, const std::function<void()>& start = {});
 
   bool isOpen() const;  // the WebSocket is open
+  // With Config::keepAliveIntervalMs = 0 the app keeps the connection alive:
+  // a ping now (any thread), and how long the server has been quiet.
+  void sendKeepAlive();
+  std::chrono::milliseconds sinceLastReceived() const;
   const auth::Config& config() const { return cfg_; }
   // HTTP settings from the config: CA bundle, fetchAgent proxy, options.headers.
   utils::HttpOptions httpOptions() const;

@@ -693,6 +693,11 @@ void processSyncAction(const ChatMutation& mutation, SyncActionContext& ctx) {
     if (!l.username().empty()) c.username = l.username();
     c.lid = id;
     ev.emit(ContactsUpsert{{c}});
+  } else if ((hasValue && action.has_stickeraction()) || type == "favoriteSticker") {
+    StickerActionUpdate u;
+    u.index = mutation.index;
+    if (hasValue && action.has_stickeraction()) u.action = action.stickeraction();
+    ev.emit(u);
   } else if (hasValue && action.has_privacysettingchannelspersonalisedrecommendationaction()) {
     ev.emit(SettingsUpdate{"channelsPersonalisedRecommendation",
                            protoToJson(action.privacysettingchannelspersonalisedrecommendationaction())});

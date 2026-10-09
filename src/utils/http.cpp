@@ -5,7 +5,11 @@
 #include <cctype>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
+#include <vector>
+
+#include <poll.h>
 
 #include "common.h"
 #include "net/net.h"
@@ -118,6 +122,48 @@ std::string resolveLocation(const net::Url& base, const std::string& loc) {
   return origin + dir + loc;
 }
 
+// Idle keep-alive connections, shared by every thread (each one is used by
+// one request at a time: taken out, put back when its response is read).
+struct Idle {
+  std::string key;
+  std::unique_ptr<net::Stream> stream;
+  net::Clock::time_point since;
+};
+std::mutex idleMtx;
+std::vector<Idle> idle;
+constexpr auto kIdleFor = std::chrono::seconds(60);
+constexpr size_t kIdlePerKey = 2;
+
+// An idle connection has nothing to say: readable = the server closed it (or junk).
+bool stillOpen(net::Stream& s) {
+  if (s.hasPending()) return false;
+  pollfd p{s.fd(), POLLIN, 0};
+  return ::poll(&p, 1, 0) == 0;
+}
+
+std::unique_ptr<net::Stream> takeIdle(const std::string& key) {
+  std::lock_guard<std::mutex> lk(idleMtx);
+  const auto now = net::Clock::now();
+  for (size_t i = 0; i < idle.size();) {
+    if (now - idle[i].since > kIdleFor || idle[i].key != key) {
+      if (now - idle[i].since > kIdleFor) idle.erase(idle.begin() + static_cast<long>(i));
+      else ++i;
+      continue;
+    }
+    std::unique_ptr<net::Stream> s = std::move(idle[i].stream);
+    idle.erase(idle.begin() + static_cast<long>(i));
+    if (stillOpen(*s)) return s;
+  }
+  return nullptr;
+}
+
+void putIdle(const std::string& key, std::unique_ptr<net::Stream> s) {
+  std::lock_guard<std::mutex> lk(idleMtx);
+  size_t same = 0;
+  for (const Idle& i : idle) same += i.key == key;
+  if (same < kIdlePerKey) idle.push_back({key, std::move(s), net::Clock::now()});
+}
+
 bool isRedirect(int status) {
   return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
 }
@@ -138,13 +184,16 @@ HttpResult httpRequest(const std::string& method, const std::string& url, const 
       net::ConnectOptions co;
       co.proxy = opts.proxy;
       co.tlsCaFile = opts.tlsCaFile;
-      auto s = net::connect(u.host, u.port, u.scheme == "https", co, net::deadlineIn(timeoutMs));
+      const std::string poolKey = u.scheme + "://" + net::hostHeader(u) + "|" + opts.proxy + "|" + opts.tlsCaFile;
+      std::unique_ptr<net::Stream> s = opts.keepAlive ? takeIdle(poolKey) : nullptr;
+      const bool reused = s != nullptr;
+      if (!s) s = net::connect(u.host, u.port, u.scheme == "https", co, net::deadlineIn(timeoutMs));
 
       std::string req = curMethod + " " + u.target + " HTTP/1.1\r\n";
       std::map<std::string, std::string> lowerNames;
       for (const auto& [k, v] : opts.headers) lowerNames[lower(k)] = v;
       if (!lowerNames.count("host")) req += "Host: " + net::hostHeader(u) + "\r\n";
-      req += "Connection: close\r\n";
+      req += opts.keepAlive ? "Connection: keep-alive\r\n" : "Connection: close\r\n";
       if (opts.decompress && !lowerNames.count("accept-encoding")) req += "Accept-Encoding: gzip, deflate\r\n";
       if (!lowerNames.count("accept")) req += "Accept: */*\r\n";  // as fetch sends
       if (!lowerNames.count("user-agent")) req += "User-Agent: baileys-cpp\r\n";
@@ -159,17 +208,40 @@ HttpResult httpRequest(const std::string& method, const std::string& url, const 
         if (!curBody.empty() && !lowerNames.count("content-type")) req += "Content-Type: application/octet-stream\r\n";
       }
       req += "\r\n";
-      net::writeAll(*s, req, net::deadlineIn(timeoutMs));
-      if (!curBody.empty()) net::writeAll(*s, curBody, net::deadlineIn(timeoutMs));
-
-      Reader r(*s, timeoutMs);
+      std::unique_ptr<Reader> reader;
+      std::string firstLine;
+      auto send = [&] {
+        net::writeAll(*s, req, net::deadlineIn(timeoutMs));
+        const std::string_view all(curBody);
+        for (size_t at = 0; at < all.size();) {  // in pieces: each has its own deadline and reports progress
+          const size_t n = std::min<size_t>(64 * 1024, all.size() - at);
+          net::writeAll(*s, all.substr(at, n), net::deadlineIn(timeoutMs));
+          at += n;
+          if (opts.onSent) opts.onSent(at, all.size());
+        }
+        reader = std::make_unique<Reader>(*s, timeoutMs);
+        firstLine = reader->line();
+      };
+      try {
+        send();
+      } catch (const net::NetError&) {
+        // A reused connection the server closed meanwhile: once more on a new
+        // one, when repeating the request is harmless.
+        if (!reused || (curMethod != "GET" && curMethod != "HEAD")) throw;
+        s = net::connect(u.host, u.port, u.scheme == "https", co, net::deadlineIn(timeoutMs));
+        send();
+      }
+      Reader& r = *reader;
       int status = 0;
       HttpHeaders headers;
       std::map<std::string, std::string> lowerHeaders;
+      std::string statusLine = std::move(firstLine);
+      bool firstResponse = true;
       do {  // skip interim 1xx responses
         headers.clear();
         lowerHeaders.clear();
-        const std::string statusLine = r.line();
+        if (!firstResponse) statusLine = r.line();
+        firstResponse = false;
         const size_t sp = statusLine.find(' ');
         if (statusLine.rfind("HTTP/", 0) != 0 || sp == std::string::npos)
           throw net::NetError("bad HTTP status line: " + statusLine.substr(0, 80));
@@ -208,7 +280,12 @@ HttpResult httpRequest(const std::string& method, const std::string& url, const 
         else out.body += data;
       };
 
-      if (curMethod == "HEAD" || status == 204 || status == 304) return out;
+      const bool keep = opts.keepAlive && statusLine.rfind("HTTP/1.1", 0) == 0 &&
+                        lower(lowerHeaders["connection"]).find("close") == std::string::npos;
+      if (curMethod == "HEAD" || status == 204 || status == 304) {
+        if (keep) putIdle(poolKey, std::move(s));
+        return out;
+      }
       if (lower(lowerHeaders["transfer-encoding"]).find("chunked") != std::string::npos) {
         for (;;) {
           const std::string sizeLine = r.line();
@@ -241,7 +318,9 @@ HttpResult httpRequest(const std::string& method, const std::string& url, const 
         }
       } else {
         for (std::string piece = r.some(64 * 1024); !piece.empty(); piece = r.some(64 * 1024)) deliver(piece);
+        return out;  // read to the end: nothing to reuse
       }
+      if (keep) putIdle(poolKey, std::move(s));
       return out;
     }
   } catch (const std::exception& e) {

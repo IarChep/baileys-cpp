@@ -52,9 +52,17 @@ struct HttpApp {
   std::string lastHead;
   std::string lastBody;
 
+  std::atomic<bool> closeAfterOne{false};  // a server that drops idle connections at once
+
+  // Several requests per connection while the client asks for keep-alive.
   void serve(Conn& c) {
+    while (serveOne(c) && !closeAfterOne) {
+    }
+  }
+
+  bool serveOne(Conn& c) {
     const std::string head = c.readHead();
-    if (head.empty()) return;
+    if (head.empty()) return false;
     std::string body;
     if (const size_t cl = head.find("Content-Length: "); cl != std::string::npos) {
       body.resize(std::stoul(head.substr(cl + 16)));
@@ -105,6 +113,7 @@ struct HttpApp {
     } else {
       respond("404 Not Found", "", "nope");
     }
+    return head.find("Connection: keep-alive") != std::string::npos && path != "/eof" && path != "/lower";
   }
 };
 
@@ -366,6 +375,53 @@ TEST(Net, HttpBodiesRedirectsAndCompression) {
   r = get(s.url("/missing"));
   EXPECT_EQ(r.status, 404);
   EXPECT_EQ(r.body, "nope");
+}
+
+TEST(Net, HttpKeepAliveReusesTheConnection) {
+  HttpServer s;
+  utils::HttpOptions o;
+  o.keepAlive = true;
+  for (int i = 0; i < 3; ++i) {
+    const auto r = get(s.url("/length", "127.0.0.1"), o);
+    EXPECT_EQ(r.status, 200);
+    EXPECT_EQ(r.body, "hello length");
+  }
+  EXPECT_EQ(get(s.url("/chunked", "127.0.0.1"), o).body, "hello chunk");
+  EXPECT_EQ(s.server.connections(), 1);  // one TCP connection (with TLS: one handshake)
+}
+
+TEST(Net, HttpWithoutKeepAliveClosesEachTime) {
+  HttpServer s;
+  for (int i = 0; i < 3; ++i) EXPECT_EQ(get(s.url("/length", "127.0.0.1")).body, "hello length");
+  EXPECT_EQ(s.server.connections(), 3);
+}
+
+TEST(Net, HttpKeepAliveSurvivesAServerThatClosed) {
+  HttpServer s;
+  s.app.closeAfterOne = true;
+  utils::HttpOptions o;
+  o.keepAlive = true;
+  EXPECT_EQ(get(s.url("/length", "127.0.0.1"), o).body, "hello length");
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));  // the server's close arrives
+  EXPECT_EQ(get(s.url("/length", "127.0.0.1"), o).body, "hello length");
+  EXPECT_EQ(s.server.connections(), 2);
+}
+
+TEST(Net, HttpKeepAliveRetriesARacedClose) {
+  HttpServer s;
+  s.app.closeAfterOne = true;
+  utils::HttpOptions o;
+  o.keepAlive = true;
+  for (int i = 0; i < 20; ++i) EXPECT_EQ(get(s.url("/length", "127.0.0.1"), o).body, "hello length");  // no pause
+}
+
+TEST(Net, HttpKeepAliveNotReusedAfterConnectionClose) {
+  HttpServer s;
+  utils::HttpOptions o;
+  o.keepAlive = true;
+  EXPECT_EQ(get(s.url("/eof", "127.0.0.1"), o).body, "until the end");
+  EXPECT_EQ(get(s.url("/length", "127.0.0.1"), o).body, "hello length");
+  EXPECT_EQ(s.server.connections(), 2);
 }
 
 TEST(Net, HttpStreamsLargeBodiesAndReportsErrors) {

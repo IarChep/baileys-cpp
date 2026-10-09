@@ -231,11 +231,16 @@ std::string hostOfUrl(const std::string& url) {
 }
 }  // namespace
 
+std::string mediaDownloadUrl(const DownloadableMessage& media, const MediaDownloadOptions& opts) {
+  const bool onMediaHost = opts.host.empty() && media.url.rfind("https://" + std::string(kDefaultMediaHost) + "/", 0) == 0;
+  if (onMediaHost || media.directPath.empty()) return media.url;
+  const std::string host = !opts.host.empty() ? opts.host : hostOfUrl(media.url);
+  return getUrlFromDirectPath(media.directPath, host, opts.scheme);
+}
+
 void downloadContentFromMessage(const DownloadableMessage& media, const MediaType& type,
                                 const MediaDecryptor::Sink& sink, const MediaDownloadOptions& opts) {
-  const std::string host = !opts.host.empty() ? opts.host : hostOfUrl(media.url);
-  const std::string url =
-      !media.directPath.empty() ? getUrlFromDirectPath(media.directPath, host, opts.scheme) : media.url;
+  const std::string url = mediaDownloadUrl(media, opts);
   if (url.empty()) throw WaError("No valid media URL or directPath present in message", 400);
 
   // IXWebSocket streams the body before the status is known, so an error
@@ -256,6 +261,7 @@ void downloadContentFromMessage(const DownloadableMessage& media, const MediaTyp
   };
   MediaDecryptor dec(getMediaKeys(media.mediaKey, type), gated, opts.startByte, opts.endByte);
   HttpOptions http;
+  http.keepAlive = true;  // media hosts serve many downloads: one TLS handshake
   http.tlsCaFile = opts.tlsCaFile;
   http.proxy = opts.proxy;
   http.timeoutSecs = opts.timeoutSecs;
@@ -265,7 +271,10 @@ void downloadContentFromMessage(const DownloadableMessage& media, const MediaTyp
 
   bool decrypting = true;
   std::exception_ptr failure;
+  uint64_t received = 0;
   const HttpResult r = httpRequest("GET", url, "", http, [&](const std::string& chunk) {
+    received += chunk.size();
+    if (opts.onReceived) opts.onReceived(received);
     if (!decrypting) return;
     try {
       dec.update({reinterpret_cast<const uint8_t*>(chunk.data()), chunk.size()});
@@ -274,9 +283,10 @@ void downloadContentFromMessage(const DownloadableMessage& media, const MediaTyp
       decrypting = false;
     }
   });
-  if (r.status < 200 || r.status >= 300)
+  // A body cut short (timeout, dropped connection) keeps the 2xx status: its error wins over the MAC check.
+  if (r.status < 200 || r.status >= 300 || !r.error.empty())
     throw WaError("failed to download media: " + (r.error.empty() ? "HTTP " + std::to_string(r.status) : r.error),
-                  r.status ? r.status : 500);
+                  r.status >= 200 && r.status < 300 ? 500 : (r.status ? r.status : 500));
   if (failure) std::rethrow_exception(failure);
   dec.finish();
   if (!held.empty()) sink(held.data(), held.size());

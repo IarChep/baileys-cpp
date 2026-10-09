@@ -665,6 +665,7 @@ class FakeMediaServer {
   std::mutex mtx;
   std::map<std::string, std::string> blobs;  // direct path -> stored bytes
   std::set<std::string> expired;
+  std::set<std::string> forbidden;  // what the real host answers for months-old media
   std::vector<std::string> uploadPaths;              // request paths of the uploads
   std::map<std::string, std::string> uploadHeaders;  // of the last upload
   std::vector<std::string> ranges;                   // Range headers of downloads
@@ -702,6 +703,7 @@ class FakeMediaServer {
       h["Content-Type"] = t->second;
       return respond(200, blobs[path], h);
     }
+    if (forbidden.count(path)) return respond(403, "Forbidden");
     if (expired.count(path) || !blobs.count(path)) return respond(404, "Not Found: expired media");
     const std::string& blob = blobs[path];
     auto it = req.headers.find("Range");
@@ -841,10 +843,26 @@ TEST(E2E, SendsDownloadsAndReuploadsMedia) {
   docMsg.key = sentDoc.key;
   *docMsg.mutableMessage() = gotDoc;
   EXPECT_EQ(sock->downloadMediaMessage(docMsg), doc);
+  {
+    // Progress follows the network: bytes are reported as they arrive, before
+    // the plaintext held back for the error-page check reaches the sink.
+    std::string order;
+    uint64_t received = 0;
+    utils::MediaDownloadOptions o;
+    o.onReceived = [&](uint64_t n) {
+      received = n;
+      order += 'r';
+    };
+    sock->downloadMediaMessage(docMsg, [&](const uint8_t*, size_t) { order += 's'; }, o);
+    ASSERT_FALSE(order.empty());
+    EXPECT_EQ(order.front(), 'r');
+    EXPECT_GE(received, doc.size());
+  }
 
   // ---- expired media: ask the phone to re-upload, then download ----
   const std::string oldPath = im.directpath();
   const std::string newPath = "/v/t62.7118-24/reuploaded";
+  std::string retryPath = newPath;  // what the phone's re-upload answers
   const Bytes mediaKey(im.mediakey().begin(), im.mediakey().end());
   {
     std::lock_guard<std::mutex> lk(media.mtx);
@@ -861,7 +879,7 @@ TEST(E2E, SendsDownloadsAndReuploadsMedia) {
       EXPECT_EQ(binary::attrOr(*rmr, "jid"), peerJid);
       proto::MediaRetryNotification r;
       r.set_stanzaid(id);
-      r.set_directpath(newPath);
+      r.set_directpath(retryPath);
       r.set_result(proto::MediaRetryNotification_ResultType_SUCCESS);
       const std::string plain = r.SerializeAsString();
       const Bytes iv = crypto::randomBytes(12);
@@ -883,6 +901,17 @@ TEST(E2E, SendsDownloadsAndReuploadsMedia) {
         if (x.key.id == sentImg.key.id && x.update.message().imagemessage().directpath() == newPath) return true;
     return false;
   }));
+
+  // ---- the same when the host answers 403 (months-old media on the real one) ----
+  const std::string newPath2 = "/v/t62.7118-24/reuploaded-2";
+  {
+    std::lock_guard<std::mutex> lk(media.mtx);
+    media.blobs[newPath2] = media.blobs[newPath];
+    media.expired.erase(oldPath);
+    media.forbidden.insert(oldPath);
+  }
+  retryPath = newPath2;
+  EXPECT_EQ(sock->downloadMediaMessage(incoming), photo);  // 403 -> re-upload -> new path
   {
     std::lock_guard<std::mutex> lk(server.mtx_);
     server.stanzaHook = nullptr;
@@ -2425,6 +2454,42 @@ struct CountingRepository : signal::SignalRepository {
   }
 };
 }  // namespace
+
+// keepAliveIntervalMs = 0: the app drives the pings (the N9 aligns them with
+// its IP heartbeat) — baileys sends none itself and does not drop a quiet
+// connection; sendKeepAlive() works from any thread.
+TEST(E2E, KeepAliveDrivenFromOutside) {
+  FakeWaServer server(Scenario::Normal);
+  const auto folder = tempDir("wa_e2e_keepalive");
+  {
+    auth::MultiFileAuthState pairingAuth(folder);
+    runPairing(server, pairingAuth);
+  }
+  auth::MultiFileAuthState auth(folder);
+  auth::Config cfg = noHistoryConfig(server);
+  cfg.keepAliveIntervalMs = 0;
+  auto sock = socket::makeWASocket(cfg, auth.state());
+  Updates up;
+  sock->ev.on<socket::ConnectionUpdate>(std::ref(up));
+  sock->connect();
+  ASSERT_TRUE(up.waitFor([&] { return up.open; }));
+  auto pings = [&] {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    return std::count_if(server.received.begin(), server.received.end(), [](const BinaryNode& n) {
+      return n.tag == "iq" && binary::attrOr(n, "xmlns") == "w:p";
+    });
+  };
+  std::this_thread::sleep_for(std::chrono::milliseconds(6500));  // past interval + 5 s
+  EXPECT_EQ(pings(), 0);
+  EXPECT_TRUE(sock->isOpen());
+  std::thread([&] { sock->sendKeepAlive(); }).join();
+  EXPECT_TRUE(server.waitForNode([](const BinaryNode& n) { return n.tag == "iq" && binary::attrOr(n, "xmlns") == "w:p"; },
+                                 std::chrono::seconds(5)));
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));  // the pong
+  EXPECT_LT(sock->sinceLastReceived(), std::chrono::milliseconds(2000));
+  sock.reset();
+  std::filesystem::remove_all(folder);
+}
 
 TEST(E2E, UsesConfiguredCachesRepositoryAndLogger) {
   FakeWaServer server(Scenario::Normal);
