@@ -695,8 +695,8 @@ WAMessage MessagesSendSocket::sendMessage(const std::string& jid, const utils::A
   if (!gen.mediaCache) gen.mediaCache = config().mediaCache;
   if (!gen.videoThumbnailer) gen.videoThumbnailer = config().videoThumbnailer;
   if (!gen.upload)
-    gen.upload = [this](const Bytes& data, const utils::MediaType& type, const std::string& sha) {
-      return waUploadToServer(data, type, sha);
+    gen.upload = [this, &options](const Bytes& data, const utils::MediaType& type, const std::string& sha) {
+      return waUploadToServer(data, type, sha, options.onUploadProgress);
     };
   if (gen.messageId.empty()) gen.messageId = utils::generateMessageIDV2(me->id);
   if (!gen.getUrlInfo && config().linkPreviews)
@@ -787,7 +787,8 @@ std::string MessagesSendSocket::mediaHost() {
 }
 
 utils::MediaUploadResult MessagesSendSocket::waUploadToServer(const Bytes& data, const utils::MediaType& type,
-                                                              const std::string& fileEncSha256B64) {
+                                                              const std::string& fileEncSha256B64,
+                                                              const std::function<void(uint64_t, uint64_t)>& onSent) {
   MediaConnInfo uploadInfo = refreshMediaConn(false);
   std::vector<std::string> hosts = config().customUploadHosts;
   for (const auto& h : uploadInfo.hosts) hosts.push_back(h.hostname);
@@ -796,6 +797,7 @@ utils::MediaUploadResult MessagesSendSocket::waUploadToServer(const Bytes& data,
   http.timeoutSecs = config().mediaUploadTimeoutMs ? std::max(1, config().mediaUploadTimeoutMs / 1000) : 60;
   http.headers["Content-Type"] = "application/octet-stream";
   http.headers["Origin"] = utils::kDefaultOrigin;
+  http.onSent = onSent;
   const std::string body(data.begin(), data.end());
 
   for (const std::string& hostname : hosts) {
@@ -895,7 +897,8 @@ void MessagesSendSocket::downloadMediaMessage(const WAMessage& message, const ut
   try {
     utils::downloadContentFromMessage(media.downloadable, media.mediaType, sink, opts);
   } catch (const WaError& e) {
-    if (e.statusCode != 404 && e.statusCode != 410) throw;
+    // 404/410 as Baileys; the media host also answers 403 for expired links.
+    if (e.statusCode != 403 && e.statusCode != 404 && e.statusCode != 410) throw;
     log::info("sending reupload media request for " + message.key.id);
     const WAMessage updated = updateMediaMessage(message);
     const utils::MediaContent fresh = utils::assertMediaContent(updated.message());

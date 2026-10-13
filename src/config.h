@@ -82,7 +82,7 @@ struct Config {
     std::map<std::string, std::string> headers;
   } options;
   int connectTimeoutMs = 20'000;       // Noise handshake must finish within this
-  int keepAliveIntervalMs = 30'000;    // ping cadence + dead-connection detection
+  int keepAliveIntervalMs = 30'000;    // ping cadence + dead-connection detection; 0: the app does both
   int defaultQueryTimeoutMs = 60'000;  // query() timeout
   int qrTimeoutMs = 0;                 // 0 = Baileys default: 60s first QR, 20s after
 

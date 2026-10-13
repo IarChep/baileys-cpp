@@ -147,6 +147,7 @@ void WASocket::shutdown() {
 
 utils::HttpOptions WASocket::httpOptions() const {
   utils::HttpOptions http;
+  http.keepAlive = true;  // uploads, profile pictures: reuse the media host connection
   http.tlsCaFile = cfg_.tlsCaFile;
   http.proxy = cfg_.fetchAgent;
   http.headers = cfg_.options.headers;
@@ -816,9 +817,17 @@ void WASocket::sendUnifiedSession() {
 
 void WASocket::logout(const std::string& msg) {
   if (auto me = user()) {
-    sendNode(node(
-        "iq", {{"to", kSWhatsAppNet}, {"type", "set"}, {"id", generateMessageTag()}, {"xmlns", "md"}},
-        std::vector<BinaryNode>{node("remove-companion-device", {{"jid", me->id}, {"reason", "user_initiated"}})}));
+    // As WA Web: the server's answer is waited for before the connection goes,
+    // so the request is surely out (not lost with the socket's unsent bytes)
+    // and the phone drops this device. No answer in 10 s: closed anyway.
+    try {
+      query(node("iq", {{"to", kSWhatsAppNet}, {"type", "set"}, {"xmlns", "md"}},
+                 std::vector<BinaryNode>{
+                     node("remove-companion-device", {{"jid", me->id}, {"reason", "user_initiated"}})}),
+            std::chrono::milliseconds(10000));
+    } catch (const std::exception& e) {
+      logError("logout: remove-companion-device not answered", e);
+    }
   }
   end(kLoggedOut, msg.empty() ? "Intentional Logout" : msg);
 }
@@ -959,6 +968,10 @@ void WASocket::timerLoop() {
     return;
   }
   const auto interval = std::chrono::milliseconds(cfg_.keepAliveIntervalMs);
+  if (interval.count() <= 0) {  // the app pings (sendKeepAlive) and judges silence (sinceLastReceived)
+    stateCv_.wait(lk, [this]() { return stopping_; });
+    return;
+  }
   while (!stopping_) {
     if (stateCv_.wait_for(lk, interval, [this]() { return stopping_; })) break;
     if (Clock::now() - lastRecv_ > interval + 5s) {
@@ -967,14 +980,23 @@ void WASocket::timerLoop() {
       return;
     }
     lk.unlock();
-    try {
-      sendNode(node("iq", {{"id", generateMessageTag()}, {"to", kSWhatsAppNet}, {"type", "get"}, {"xmlns", "w:p"}},
-                    std::vector<BinaryNode>{node("ping")}));
-    } catch (const std::exception& e) {  // the close path reports the failure
-      log::debug(std::string("keep-alive ping not sent: ") + e.what());
-    }
+    sendKeepAlive();
     lk.lock();
   }
+}
+
+void WASocket::sendKeepAlive() {
+  try {
+    sendNode(node("iq", {{"id", generateMessageTag()}, {"to", kSWhatsAppNet}, {"type", "get"}, {"xmlns", "w:p"}},
+                  std::vector<BinaryNode>{node("ping")}));
+  } catch (const std::exception& e) {  // the close path reports the failure
+    log::debug(std::string("keep-alive ping not sent: ") + e.what());
+  }
+}
+
+std::chrono::milliseconds WASocket::sinceLastReceived() const {
+  std::lock_guard<std::mutex> lk(stateMtx_);
+  return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - lastRecv_);
 }
 
 }  // namespace wa::socket

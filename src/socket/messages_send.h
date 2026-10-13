@@ -37,6 +37,8 @@ struct MessageRelayOptions {
 struct SendMessageOptions : utils::MessageGenerationOptions {
   std::vector<std::string> statusJidList;
   bool useCachedGroupMetadata = true;
+  // Media upload progress (bytes of the encrypted file sent), on the calling thread.
+  std::function<void(uint64_t sent, uint64_t total)> onUploadProgress;
 };
 
 // Signal/USync helper (Utils/signal.ts extractDeviceJids): devices to encrypt
@@ -99,7 +101,8 @@ class MessagesSendSocket : public NewsletterSocket {
   MediaConnInfo refreshMediaConn(bool forceGet = false);
   // getWAUploadToServer: POSTs `data` to the first media host that takes it.
   utils::MediaUploadResult waUploadToServer(const Bytes& data, const utils::MediaType& type,
-                                            const std::string& fileEncSha256B64);
+                                            const std::string& fileEncSha256B64,
+                                            const std::function<void(uint64_t, uint64_t)>& onSent = {});
   // Asks the phone to re-upload expired media; returns the message with its
   // new directPath/url (also emitted as messages.update). Any thread.
   WAMessage updateMediaMessage(const WAMessage& message);

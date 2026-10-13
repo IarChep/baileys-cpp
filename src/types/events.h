@@ -208,6 +208,12 @@ struct SettingsUpdate {
   std::string setting;
   std::string valueJson;
 };
+// A favorite (or recent) sticker set on another device (app state
+// StickerAction); action nullopt: removed. Not in Baileys (it drops them).
+struct StickerActionUpdate {
+  std::vector<std::string> index;  // the mutation's index, e.g. {"favoriteSticker", <hash>}
+  std::optional<proto::SyncActionValue_StickerAction> action;
+};
 // 'labels.edit'
 struct LabelsEdit {
   std::string id;

@@ -1,13 +1,14 @@
 #pragma once
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <string>
 
 // Small HTTP/1.1 client (TLS via mbedTLS, proxies via net::connect), used
 // for media upload/download, link previews and version fetches. One
-// connection per request (Connection: close).
+// connection per request (Connection: close) unless HttpOptions::keepAlive.
 namespace wa::utils {
 
 // A PEM bundle path: `configured` if set, else the first system bundle found.
@@ -23,6 +24,11 @@ struct HttpOptions {
   std::string proxy;
   // Sends Accept-Encoding: gzip, deflate and inflates such responses.
   bool decompress = false;
+  // Reuse connections (per scheme, host, port, proxy and CA bundle; a few idle
+  // ones kept for a minute): no TCP + TLS handshake per request.
+  bool keepAlive = false;
+  // Upload progress: body bytes written so far, of the whole body (64 KiB steps).
+  std::function<void(uint64_t sent, uint64_t total)> onSent;
 };
 
 // Header names compare case-insensitively (as HTTP says).

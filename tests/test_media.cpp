@@ -153,6 +153,25 @@ TEST(Media, UploadTokenAndUrls) {
   EXPECT_EQ(utils::mediaPath("md-msg-hist"), "/mms/md-app-state");
 }
 
+// Baileys' downloadContentFromMessage: a url on the media host is used as it
+// is (new "/o1/v/t24/..." links: the directPath lacks the "/o1" and answers 400),
+// otherwise the directPath on the (overridable) host.
+TEST(Media, DownloadUrlPrefersAMediaHostUrl) {
+  utils::DownloadableMessage m;
+  m.directPath = "/v/t24/f2/m233/AQN?ccb=9-4&oe=1";
+  m.url = "https://mmg.whatsapp.net/o1/v/t24/f2/m233/AQN?ccb=9-4&oe=1&_nc_sid=e6";
+  EXPECT_EQ(utils::mediaDownloadUrl(m, {}), m.url);
+  m.url = "https://example.com/elsewhere";  // not the media host: its directPath, on its host
+  EXPECT_EQ(utils::mediaDownloadUrl(m, {}), "https://example.com/v/t24/f2/m233/AQN?ccb=9-4&oe=1");
+  m.url = "https://mmg.whatsapp.net/o1/v/t24/x";
+  utils::MediaDownloadOptions local;  // tests: a host and scheme of their own
+  local.host = "127.0.0.1:8080";
+  local.scheme = "http";
+  EXPECT_EQ(utils::mediaDownloadUrl(m, local), "http://127.0.0.1:8080/v/t24/f2/m233/AQN?ccb=9-4&oe=1");
+  m.directPath.clear();
+  EXPECT_EQ(utils::mediaDownloadUrl(m, {}), m.url);
+}
+
 TEST(Media, RetryRequestAndNotificationMatchBaileys) {
   yyjson_val* req = M("retryRequest");
   const BinaryNode node = nodeFromJson(json::get(req, "node"));
