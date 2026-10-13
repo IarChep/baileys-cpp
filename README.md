@@ -163,6 +163,7 @@ reconnect with backoff, Ctrl+C to quit.
 | `command_bot` | `!ping !react !poll !location !contact !typing !edit !delete !mention !time !group`; tallies poll votes |
 | `send_message` | One-shot sender: `text image video voice audio document sticker location poll link`, exits after the server ack |
 | `media_downloader` | Streams every incoming photo/video/voice/document/sticker to `OUT/<chat>/<id>.<ext>` |
+| `old_media` | Media of old chats (history sync, a `history_dump` archive, or `--older N` on-demand history): expired links are re-uploaded by the phone, then saved to `OUT/<chat>/<id>.<ext>`; resumable |
 | `group_manager` | `list info create add remove promote demote subject description invite revoke join announce open lock unlock requests leave` |
 | `history_dump` | History sync and later events as JSON Lines (`chats`, `contacts`, `messages`), via batched `ev.process` |
 | `presence_watch` | Is the number on WhatsApp, its about text, online / last seen / typing |
@@ -179,6 +180,8 @@ reconnect with backoff, Ctrl+C to quit.
 ./build/examples/send_message 79001234567 image cat.jpg "a cat"
 ./build/examples/group_manager create "C++ fans" 79001234567 79007654321
 ./build/examples/history_dump dump/
+./build/examples/old_media --from dump/messages.jsonl saved/     # media of the archived chats
+./build/examples/old_media --from dump/messages.jsonl --chat 79001234567 --older 50  # + 50 older ones
 ```
 
 Each command-style example prints its usage with `--help`. Set
@@ -243,7 +246,8 @@ sock->sendMessage("15551234567@s.whatsapp.net", msg);
 wa::utils::AnyMessageContent photo;
 photo.image = wa::utils::MediaMessageInput{.media = wa::utils::MediaInput::fromFile("cat.jpg"), .caption = "cat"};
 sock->sendMessage("15551234567@s.whatsapp.net", photo);
-// in a MessagesUpsert listener: bytes of a received photo/video/document
+// in a MessagesUpsert listener: bytes of a received photo/video/document;
+// media the CDN no longer has (old chats) is re-uploaded by the phone first
 // wa::Bytes data = sock->downloadMediaMessage(message);
 // groups, chats, channels, business: the Baileys calls, same names
 auto meta = sock->groupMetadata("120363000000000000@g.us");
@@ -355,8 +359,10 @@ a delete, a poll, a group message (sender-key distribution + skmsg, then skmsg
 only), and the resend triggered by its retry receipt. For media, a local HTTP
 CDN takes uploads (auth + token checked) and serves downloads with byte
 ranges: an image and a document are sent, decrypted by the peer, downloaded,
-and after the CDN "expires" the image the socket asks the phone to re-upload
-it and downloads it from the new path. One test logs in through a SOCKS5 proxy
+and after the CDN "expires" the image (404, or the 403 old links get once
+their `oe` has passed) the socket asks the phone to re-upload it and downloads
+it from the new path; a 403 on a live link and the phone's NOT_FOUND come back
+as errors. One test logs in through a SOCKS5 proxy
 (`agent`) and moves media through an HTTP CONNECT proxy (`fetchAgent`);
 another plugs in its own caches, Signal repository and logger. It also checks that a bad HMAC is fatal and nothing gets saved,
 that `failure 401` stops reconnecting, and that a wrong certificate root is

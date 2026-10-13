@@ -11,6 +11,7 @@ foreach(example
     command_bot       # !ping !poll !location !edit ... and poll vote tallies
     send_message      # one message (text/media/voice/location/poll/link) and exit
     media_downloader  # saves incoming media, streaming
+    old_media         # media of old chats: history sync / archive, phone re-upload
     group_manager     # create/list/add/remove/promote/invite/settings
     history_dump      # history sync + events to JSON Lines (ev.process batches)
     presence_watch    # online / typing / last seen of contacts

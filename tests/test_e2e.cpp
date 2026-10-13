@@ -14,6 +14,7 @@
 #include "net_test_util.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -92,7 +93,9 @@ TEST(E2E, PairThenReloginFromDisk) {
     sock.ev.on<socket::ConnectionUpdate>(std::ref(up));
     sock.connect();
     // "open" is emitted after pre-keys, passive/active and digest are done.
-    EXPECT_TRUE(up.waitFor([&] { return up.open; })) << "relogin never reached open";
+    // The first login writes 812 pre-key files, each synced to disk, which a
+    // busy disk (a parallel ctest right after a build) can stretch past 10 s.
+    EXPECT_TRUE(up.waitFor([&] { return up.open; }, 60s)) << "relogin never reached open";
     EXPECT_TRUE(up.qrs.empty());  // no QR on relogin
     EXPECT_EQ(sock.creds().me->lid, std::optional<std::string>("123456789@lid"));
   }
@@ -662,7 +665,7 @@ class FakeMediaServer {
   std::mutex mtx;
   std::map<std::string, std::string> blobs;  // direct path -> stored bytes
   std::set<std::string> expired;
-  std::set<std::string> forbidden;  // what the real host answers for months-old media
+  std::set<std::string> forbidden;                   // 403, what the CDN answers for old media
   std::vector<std::string> uploadPaths;              // request paths of the uploads
   std::map<std::string, std::string> uploadHeaders;  // of the last upload
   std::vector<std::string> ranges;                   // Range headers of downloads
@@ -700,7 +703,7 @@ class FakeMediaServer {
       h["Content-Type"] = t->second;
       return respond(200, blobs[path], h);
     }
-    if (forbidden.count(path)) return respond(403, "Forbidden");
+    if (forbidden.count(path)) return respond(403, "URL signature expired");
     if (expired.count(path) || !blobs.count(path)) return respond(404, "Not Found: expired media");
     const std::string& blob = blobs[path];
     auto it = req.headers.find("Range");
@@ -866,17 +869,26 @@ TEST(E2E, SendsDownloadsAndReuploadsMedia) {
     media.blobs[newPath] = media.blobs[oldPath];
     media.expired.insert(oldPath);
   }
+  std::string reuploadTo = newPath;  // where the phone puts the file again (under server.mtx_)
+  std::atomic<bool> phoneFails{false};
+  std::atomic<int> retryRequests{0};
   {
     std::lock_guard<std::mutex> lk(server.mtx_);
     server.stanzaHook = [&](const BinaryNode& n) -> std::optional<BinaryNode> {
       if (n.tag != "receipt" || binary::attrOr(n, "type") != "server-error") return std::nullopt;
+      ++retryRequests;
       const std::string id = binary::attrOr(n, "id");
       const BinaryNode* rmr = binary::getChild(n, "rmr");
       EXPECT_TRUE(rmr);
       EXPECT_EQ(binary::attrOr(*rmr, "jid"), peerJid);
+      if (phoneFails)
+        return BinaryNode{"notification",
+                          {{"from", "@s.whatsapp.net"}, {"type", "mediaretry"}, {"id", id}, {"t", "1700000300"}},
+                          std::vector<BinaryNode>{binary::node("rmr", {{"jid", peerJid}, {"from_me", "true"}}),
+                                                  binary::node("error", {{"code", "2"}})}};  // NOT_FOUND
       proto::MediaRetryNotification r;
       r.set_stanzaid(id);
-      r.set_directpath(retryPath);
+      r.set_directpath(reuploadTo);
       r.set_result(proto::MediaRetryNotification_ResultType_SUCCESS);
       const std::string plain = r.SerializeAsString();
       const Bytes iv = crypto::randomBytes(12);
@@ -898,17 +910,50 @@ TEST(E2E, SendsDownloadsAndReuploadsMedia) {
         if (x.key.id == sentImg.key.id && x.update.message().imagemessage().directpath() == newPath) return true;
     return false;
   }));
+  EXPECT_EQ(retryRequests, 1);
 
-  // ---- the same when the host answers 403 (months-old media on the real one) ----
-  const std::string newPath2 = "/v/t62.7118-24/reuploaded-2";
+  // ---- old media: the CDN answers 403 once the link's `oe` has passed ----
+  auto withLink = [&](const std::string& path, int64_t expiry) {
+    char oe[32];
+    std::snprintf(oe, sizeof oe, "%llx", static_cast<unsigned long long>(expiry));
+    const std::string directPath = path + "?ccb=11-4&oh=01_Q5Aa&oe=" + oe + "&_nc_sid=5e03e0";
+    WAMessage m = incoming;
+    m.mutableMessage()->mutable_imagemessage()->set_directpath(directPath);
+    m.mutableMessage()->mutable_imagemessage()->set_url("http://" + media.host() + directPath);
+    return m;
+  };
+  const std::string oldPath403 = "/v/t62.7118-24/old403";
   {
     std::lock_guard<std::mutex> lk(media.mtx);
-    media.blobs[newPath2] = media.blobs[newPath];
-    media.expired.erase(oldPath);
-    media.forbidden.insert(oldPath);
+    media.blobs[oldPath403] = media.blobs[oldPath];
+    media.forbidden.insert(oldPath403);
+    media.blobs["/v/t62.7118-24/reuploaded403"] = media.blobs[oldPath];
   }
-  retryPath = newPath2;
-  EXPECT_EQ(sock->downloadMediaMessage(incoming), photo);  // 403 -> re-upload -> new path
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    reuploadTo = "/v/t62.7118-24/reuploaded403";
+  }
+  const int64_t now = utils::unixTimestampSeconds();
+  EXPECT_EQ(sock->downloadMediaMessage(withLink(oldPath403, now - 86400)), photo);  // 403 + expired -> re-upload
+  EXPECT_EQ(retryRequests, 2);
+  // a 403 on a link that has not expired is not about the file being gone
+  try {
+    (void)sock->downloadMediaMessage(withLink(oldPath403, now + 86400));
+    ADD_FAILURE() << "expected a 403";
+  } catch (const WaError& e) {
+    EXPECT_EQ(e.statusCode, 403);
+  }
+  EXPECT_EQ(retryRequests, 2);
+
+  // ---- the phone no longer has it: the error carries its status ----
+  phoneFails = true;
+  try {
+    (void)sock->downloadMediaMessage(incoming);  // 404 -> re-upload -> NOT_FOUND
+    ADD_FAILURE() << "expected the phone's NOT_FOUND";
+  } catch (const WaError& e) {
+    EXPECT_EQ(e.statusCode, 404);
+  }
+  EXPECT_EQ(retryRequests, 3);
   {
     std::lock_guard<std::mutex> lk(server.mtx_);
     server.stanzaHook = nullptr;

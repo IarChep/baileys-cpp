@@ -286,10 +286,72 @@ void downloadContentFromMessage(const DownloadableMessage& media, const MediaTyp
   // A body cut short (timeout, dropped connection) keeps the 2xx status: its error wins over the MAC check.
   if (r.status < 200 || r.status >= 300 || !r.error.empty())
     throw WaError("failed to download media: " + (r.error.empty() ? "HTTP " + std::to_string(r.status) : r.error),
-                  r.status >= 200 && r.status < 300 ? 500 : (r.status ? r.status : 500));
+                  r.status >= 200 && r.status < 300 ? 500 : (r.status ? r.status : 500), url);
   if (failure) std::rethrow_exception(failure);
   dec.finish();
   if (!held.empty()) sink(held.data(), held.size());
+}
+
+namespace {
+int hexDigit(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+// application/x-www-form-urlencoded, as URLSearchParams reads a query
+std::optional<std::string> percentDecode(std::string_view in) {
+  std::string out;
+  for (size_t i = 0; i < in.size(); ++i) {
+    if (in[i] != '%') {
+      out += in[i] == '+' ? ' ' : in[i];
+      continue;
+    }
+    if (i + 2 >= in.size()) return std::nullopt;
+    const int hi = hexDigit(in[i + 1]), lo = hexDigit(in[i + 2]);
+    if (hi < 0 || lo < 0) return std::nullopt;
+    out += static_cast<char>(hi * 16 + lo);
+    i += 2;
+  }
+  return out;
+}
+}  // namespace
+
+std::optional<int64_t> mediaUrlExpiry(const std::string& url) {
+  const size_t q = url.find('?');
+  if (q == std::string::npos) return std::nullopt;
+  const size_t hash = url.find('#', q);
+  const std::string_view query = std::string_view(url).substr(q + 1, hash == std::string::npos ? hash : hash - q - 1);
+  std::optional<std::string> value;
+  size_t start = 0;
+  while (start <= query.size()) {
+    const size_t amp = std::min(query.find('&', start), query.size());
+    const std::string_view pair = query.substr(start, amp - start);
+    const size_t eq = pair.find('=');
+    const auto name = percentDecode(pair.substr(0, eq));
+    if (name && *name == "oe") {
+      if (value || eq == std::string_view::npos) return std::nullopt;  // repeated or valueless
+      value = percentDecode(pair.substr(eq + 1));
+      if (!value) return std::nullopt;
+    }
+    start = amp + 1;
+  }
+  // plain hex only (no sign, prefix or spaces), small enough for int64
+  if (!value || value->empty() || value->size() > 15) return std::nullopt;
+  int64_t seconds = 0;
+  for (char c : *value) {
+    const int d = hexDigit(c);
+    if (d < 0) return std::nullopt;
+    seconds = seconds * 16 + d;
+  }
+  return seconds;
+}
+
+bool mediaReuploadRequired(int status, const std::string& failedUrl, int64_t nowSeconds) {
+  if (status == 404 || status == 410) return true;
+  if (status != 403) return false;
+  const auto expiry = mediaUrlExpiry(failedUrl);
+  return expiry && *expiry < nowSeconds;
 }
 
 Bytes downloadContentFromMessage(const DownloadableMessage& media, const MediaType& type,
