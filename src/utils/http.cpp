@@ -9,10 +9,9 @@
 #include <stdexcept>
 #include <vector>
 
-#include <poll.h>
-
 #include "common.h"
 #include "net/net.h"
+#include "net/sockets.h"
 
 namespace wa::utils {
 
@@ -137,8 +136,8 @@ constexpr size_t kIdlePerKey = 2;
 // An idle connection has nothing to say: readable = the server closed it (or junk).
 bool stillOpen(net::Stream& s) {
   if (s.hasPending()) return false;
-  pollfd p{s.fd(), POLLIN, 0};
-  return ::poll(&p, 1, 0) == 0;
+  net::sock::PollFd p{s.fd(), net::sock::kReadable, 0};
+  return net::sock::poll(&p, 1, 0) == 0;
 }
 
 std::unique_ptr<net::Stream> takeIdle(const std::string& key) {
