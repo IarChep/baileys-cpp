@@ -131,6 +131,7 @@ The build produces one library, `libbaileys-cpp` (CMake target
 | `BAILEYS_SHARED` | OFF | build `libbaileys-cpp.so` instead of a static archive |
 | `BAILEYS_WITH_OPUS` | ON | Opus decoding for exact voice-note duration/waveform |
 | `BAILEYS_WITH_SODIUM` | OFF | Curve25519 math (X25519, XEdDSA) through the system libsodium ≥ 1.0.18 instead of Monocypher: 2.5–4× faster curve operations, ~45% more group messages/s and 1.7× faster new sessions on 64-bit CPUs ([bench](bench/README.md#library-under-load)) |
+| `BAILEYS_NET_BACKEND` | by platform | socket backend: `posix`, `win32`, or the path of your own `.cpp` ([Socket backends](#socket-backends)) |
 | `BAILEYS_INSTALL` | ON when top-level | `cmake --install` rules (library + headers) |
 | `BAILEYS_BUILD_BENCH` | OFF | networking benchmarks against IXWebSocket ([bench/README.md](bench/README.md)) |
 | `BAILEYS_WARNINGS` | ON when top-level | `-Wall -Wextra -Wpedantic -Wshadow -Wold-style-cast ...` (`/W4` on MSVC) for our targets |
@@ -323,6 +324,34 @@ cfg.videoThumbnailer = wa::utils::makeFallbackVideoThumbnailer(
 Known issue: the system's gst-libav 1.24 (Ubuntu 24.04) leaks about 500 bytes
 per H.264/MPEG-4 decode inside `avdec_*`, with plain `gst-launch-1.0` too.
 
+### Socket backends
+
+Every OS call the library makes for networking (name resolution, TCP sockets,
+readiness waits, the wake pair that interrupts the WebSocket's wait) goes
+through `src/net/sockets.h`. Nothing else in the library includes a platform
+socket header. A backend is one `.cpp` file that defines those functions, and
+`-DBAILEYS_NET_BACKEND` picks it at configure time:
+
+| Backend | File | Platforms |
+|---|---|---|
+| `posix` (default off Windows) | `src/net/sockets_posix.cpp` | BSD sockets + `poll()`: Linux, Android, macOS, BSD |
+| `win32` (default on Windows) | `src/net/sockets_win32.cpp` | Winsock 2 + `select()`: Windows NT 6.3+ (Windows Phone 8.1 too) |
+| a path | your own `.cpp` | anything else: an RTOS stack (lwIP), a sandboxed or proxied socket API |
+
+The contract is in the header: sockets are small `int`s, non-blocking and
+never raising `SIGPIPE`; `poll()` must report a failed non-blocking connect
+instead of leaving it to the deadline; `wakeSignal()` may be called from any
+thread. The library stays non-blocking, so a backend only has to translate
+calls. Start from the closer of the two built-in files and run
+`tests/test_sockets.cpp`, the backend's conformance check:
+
+```sh
+cmake -B build -DBAILEYS_NET_BACKEND=platform/sockets_lwip.cpp   # relative to the top-level project
+```
+
+The file is compiled into `baileys-cpp` itself, so it can include
+`"net/sockets.h"` and `"net/net.h"` (for `NetError`, which `resolve()` throws).
+
 ## Tests
 
 | Suite | What it covers |
@@ -407,7 +436,8 @@ src/signal/   Signal protocol: sessions (X3DH, Double Ratchet), group sender key
 src/json.*    thin yyjson wrapper
 src/binary/   WABinary node codec, token dictionaries, JIDs
 src/noise/    Noise XX handshake + transport framing
-src/net/      TCP, proxies (HTTP CONNECT, SOCKS4/5), TLS client sessions (mbedTLS)
+src/net/      TCP, proxies (HTTP CONNECT, SOCKS4/5), TLS client sessions (mbedTLS);
+              sockets.h + sockets_<backend>.cpp: the OS socket calls (POSIX, Winsock)
 src/auth/     creds (Baileys creds.json), key store + auth folder, pre-keys, registration/login/pairing
 src/socket/   WebSocket client, WASocket (worker thread, query(), events, timers), USync,
               WA version fetch, mex (GraphQL); socket layers: chats, groups,

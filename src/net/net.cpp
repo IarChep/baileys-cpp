@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <cerrno>
 #include <cstring>
 #include <filesystem>
 #include <vector>
@@ -209,45 +208,21 @@ class TcpStream final : public Stream {
   int fd_;
 };
 
-struct AddrInfo {
-  addrinfo* list = nullptr;
-  AddrInfo() = default;
-  ~AddrInfo() {
-    if (list) freeaddrinfo(list);
-  }
-  AddrInfo(const AddrInfo&) = delete;
-  AddrInfo& operator=(const AddrInfo&) = delete;
-};
-
-void resolve(const std::string& host, uint16_t port, int family, AddrInfo& out) {
-  sock::startup();
-  addrinfo hints{};
-  hints.ai_family = family;
-  hints.ai_socktype = SOCK_STREAM;
-  const int rc = getaddrinfo(host.c_str(), std::to_string(port).c_str(), &hints, &out.list);
-  if (rc != 0 || !out.list) throw NetError("cannot resolve " + host + ": " + gai_strerror(rc));
-}
-
 std::unique_ptr<Stream> tcpConnect(const std::string& host, uint16_t port, Deadline deadline) {
-  AddrInfo ai;
-  resolve(host, port, AF_UNSPEC, ai);
   std::string lastError = "no address";
-  for (addrinfo* a = ai.list; a; a = a->ai_next) {
-    const sock::Fd fd = sock::open(a->ai_family, a->ai_socktype, a->ai_protocol);
+  for (const sock::Address& a : sock::resolve(host, port, sock::Family::Any)) {
+    const sock::Fd fd = sock::open(a.family);
     if (fd < 0) {
       lastError = sock::errorText(sock::lastError());
       continue;
     }
-    int err = 0;
-    if (::connect(fd, a->ai_addr, static_cast<int>(a->ai_addrlen)) != 0) {
-      err = sock::lastError();
-      if (sock::connectPending(err)) {
-        if (!waitFd(fd, true, deadline)) {
-          sock::close(fd);
-          throw NetError("connecting to " + host + ":" + std::to_string(port) + " timed out");
-        }
-        err = sock::socketError(fd);
+    int err = sock::connect(fd, a);
+    if (sock::connectPending(err)) {
+      if (!waitFd(fd, true, deadline)) {
+        sock::close(fd);
+        throw NetError("connecting to " + host + ":" + std::to_string(port) + " timed out");
       }
+      err = sock::socketError(fd);
     }
     if (err == 0) {
       sock::setNoDelay(fd);
@@ -321,39 +296,22 @@ void socks5Connect(Stream& s, const Url& proxy, const std::string& host, uint16_
   }
 
   std::vector<uint8_t> req{5, 1, 0};
-  in_addr v4{};
-  in6_addr v6{};
-  if (inet_pton(AF_INET, host.c_str(), &v4) == 1) {
-    req.push_back(1);
-    req.insert(req.end(), reinterpret_cast<uint8_t*>(&v4), reinterpret_cast<uint8_t*>(&v4) + 4);
-  } else if (inet_pton(AF_INET6, host.c_str(), &v6) == 1) {
-    req.push_back(4);
-    req.insert(req.end(), reinterpret_cast<uint8_t*>(&v6), reinterpret_cast<uint8_t*>(&v6) + 16);
+  auto pushAddress = [&req](const sock::Address& a) {
+    req.push_back(a.family == sock::Family::V4 ? 1 : 4);
+    req.insert(req.end(), a.ip, a.ip + (a.family == sock::Family::V4 ? 4 : 16));
+  };
+  if (const auto ip = sock::parseIp(host)) {
+    pushAddress(*ip);
   } else if (remoteDns) {
     if (host.size() > 255) throw NetError("host name too long for SOCKS5");
     req.push_back(3);
     req.push_back(static_cast<uint8_t>(host.size()));
     req.insert(req.end(), host.begin(), host.end());
   } else {
-    AddrInfo ai;
-    resolve(host, port, AF_UNSPEC, ai);
-    const addrinfo* pick = ai.list;  // IPv4 first: more proxies support it
-    for (const addrinfo* a = ai.list; a; a = a->ai_next)
-      if (a->ai_family == AF_INET) {
-        pick = a;
-        break;
-      }
-    if (pick->ai_family == AF_INET) {
-      const auto* sa = reinterpret_cast<const sockaddr_in*>(pick->ai_addr);
-      req.push_back(1);
-      req.insert(req.end(), reinterpret_cast<const uint8_t*>(&sa->sin_addr),
-                 reinterpret_cast<const uint8_t*>(&sa->sin_addr) + 4);
-    } else {
-      const auto* sa = reinterpret_cast<const sockaddr_in6*>(pick->ai_addr);
-      req.push_back(4);
-      req.insert(req.end(), reinterpret_cast<const uint8_t*>(&sa->sin6_addr),
-                 reinterpret_cast<const uint8_t*>(&sa->sin6_addr) + 16);
-    }
+    const auto addrs = sock::resolve(host, port, sock::Family::Any);
+    const auto v4 = std::find_if(addrs.begin(), addrs.end(),  // IPv4 first: more proxies support it
+                                 [](const sock::Address& a) { return a.family == sock::Family::V4; });
+    pushAddress(v4 != addrs.end() ? *v4 : addrs.front());
   }
   req.push_back(static_cast<uint8_t>(port >> 8));
   req.push_back(static_cast<uint8_t>(port & 0xff));
@@ -386,19 +344,17 @@ void socks5Connect(Stream& s, const Url& proxy, const std::string& host, uint16_
 void socks4Connect(Stream& s, const Url& proxy, const std::string& host, uint16_t port, bool socks4a,
                    Deadline deadline) {
   std::vector<uint8_t> req{4, 1, static_cast<uint8_t>(port >> 8), static_cast<uint8_t>(port & 0xff)};
-  in_addr v4{};
+  sock::Address v4{};
   bool sendHost = false;
-  if (inet_pton(AF_INET, host.c_str(), &v4) != 1) {
-    if (socks4a) {
-      sendHost = true;
-      inet_pton(AF_INET, "0.0.0.1", &v4);  // 4a: "resolve the name below"
-    } else {
-      AddrInfo ai;
-      resolve(host, port, AF_INET, ai);
-      v4 = reinterpret_cast<const sockaddr_in*>(ai.list->ai_addr)->sin_addr;
-    }
+  if (const auto ip = sock::parseIp(host); ip && ip->family == sock::Family::V4) {
+    v4 = *ip;
+  } else if (socks4a) {
+    sendHost = true;
+    v4.ip[3] = 1;  // 4a: 0.0.0.1, "resolve the name below"
+  } else {
+    v4 = sock::resolve(host, port, sock::Family::V4).front();
   }
-  req.insert(req.end(), reinterpret_cast<uint8_t*>(&v4), reinterpret_cast<uint8_t*>(&v4) + 4);
+  req.insert(req.end(), v4.ip, v4.ip + 4);
   req.insert(req.end(), proxy.user.begin(), proxy.user.end());
   req.push_back(0);
   if (sendHost) {

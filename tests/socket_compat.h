@@ -10,6 +10,8 @@
 #include "net/sockets.h"
 
 #ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0
 #endif
@@ -17,7 +19,11 @@
 #define SHUT_RDWR SD_BOTH
 #endif
 #else
+#include <arpa/inet.h>
+#include <netdb.h>
+#include <netinet/in.h>
 #include <poll.h>
+#include <sys/socket.h>
 #include <unistd.h>
 #endif
 
@@ -53,7 +59,8 @@ inline long recvSome(int fd, void* buf, size_t len) {
 
 inline long sendSome(int fd, const void* buf, size_t len) {
 #ifdef _WIN32
-  return ::send(static_cast<SOCKET>(static_cast<unsigned>(fd)), static_cast<const char*>(buf), static_cast<int>(len), 0);
+  return ::send(static_cast<SOCKET>(static_cast<unsigned>(fd)), static_cast<const char*>(buf), static_cast<int>(len),
+                0);
 #else
   return ::send(fd, buf, len, MSG_NOSIGNAL);
 #endif

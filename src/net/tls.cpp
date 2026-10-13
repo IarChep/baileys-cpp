@@ -1,6 +1,5 @@
 // TLS client sessions (mbedTLS) over any net::Stream: a TCP socket, or
 // another TLS stream when an https:// proxy tunnels to a TLS target.
-#include "net/sockets.h"
 #include <mbedtls/error.h>
 #include <mbedtls/net_sockets.h>
 #include <mbedtls/ssl.h>
@@ -13,6 +12,7 @@
 
 #include "crypto/cipher.h"
 #include "net/net.h"
+#include "net/sockets.h"
 
 namespace wa::net {
 
@@ -151,10 +151,7 @@ class TlsStream final : public Stream {
     mbedtls_ssl_set_bio(&ssl_, inner_.get(), sendCallback, recvCallback, nullptr);
   }
 
-  static bool isIpLiteral(const std::string& host) {
-    unsigned char buf[16];
-    return inet_pton(AF_INET, host.c_str(), buf) == 1 || inet_pton(AF_INET6, host.c_str(), buf) == 1;
-  }
+  static bool isIpLiteral(const std::string& host) { return sock::parseIp(host).has_value(); }
 
   // The peer's chain against our CAs with the IP address as the expected
   // name (mbedTLS matches it against iPAddress subjectAltNames).

@@ -20,6 +20,25 @@ option(BAILEYS_WARNINGS "Compiler warnings for the library, tests and examples" 
 option(BAILEYS_WERROR "Treat those warnings as errors (CI)" OFF)
 option(BAILEYS_BUILD_BENCH "Build the networking benchmarks against IXWebSocket (bench/)" OFF)
 option(BAILEYS_INSTALL "Generate install rules for the library and its headers" ${_baileys_top})
+# The socket backend (src/net/sockets.h): posix, win32, or the path of your own
+# implementation of that header (relative to the top-level source dir). Empty: by platform.
+set(BAILEYS_NET_BACKEND "" CACHE STRING "Socket backend: posix, win32 or a path to a .cpp implementing net/sockets.h")
+if(BAILEYS_NET_BACKEND STREQUAL "")
+  if(WIN32)
+    set(BAILEYS_NET_BACKEND win32)
+  else()
+    set(BAILEYS_NET_BACKEND posix)
+  endif()
+endif()
+if(BAILEYS_NET_BACKEND STREQUAL "posix" OR BAILEYS_NET_BACKEND STREQUAL "win32")
+  set(_baileys_net_backend_src src/net/sockets_${BAILEYS_NET_BACKEND}.cpp)
+else()
+  get_filename_component(_baileys_net_backend_src "${BAILEYS_NET_BACKEND}" ABSOLUTE BASE_DIR "${CMAKE_SOURCE_DIR}")
+  if(NOT EXISTS "${_baileys_net_backend_src}")
+    message(FATAL_ERROR "BAILEYS_NET_BACKEND: no such file: ${BAILEYS_NET_BACKEND}")
+  endif()
+endif()
+message(STATUS "baileys-cpp socket backend: ${BAILEYS_NET_BACKEND}")
 if(BAILEYS_SHARED)
   # the bundled third-party archives end up inside the shared library
   set(CMAKE_POSITION_INDEPENDENT_CODE ON)
@@ -82,7 +101,7 @@ set(BAILEYS_SOURCES
   # Noise XX handshake + transport framing
   src/noise/noise_handler.cpp
   # networking: TCP, proxies (agent/fetchAgent), TLS (mbedTLS)
-  src/net/net.cpp src/net/sockets.cpp src/net/tls.cpp
+  src/net/net.cpp ${_baileys_net_backend_src} src/net/tls.cpp
   # auth: creds, key store + auth folder, pre-keys, registration/login/pairing
   src/auth/creds_init.cpp src/auth/creds_store.cpp src/auth/keys.cpp src/auth/auth_state.cpp
   src/auth/prekeys.cpp src/auth/validate_connection.cpp
@@ -126,7 +145,7 @@ if(WIN32)
   target_sources(baileys-cpp PRIVATE src/utils/video_thumbnail_mf.cpp)
   target_link_libraries(baileys-cpp PRIVATE mfplat mfreadwrite mfuuid shlwapi ole32)
 endif()
-if(WIN32)
+if(WIN32)  # Winsock: the win32 backend, and the tests use it directly
   target_link_libraries(baileys-cpp PUBLIC ws2_32)
 endif()
 # MinGW compilers predefine the macro WIN32, and WAProto has an enum value of
