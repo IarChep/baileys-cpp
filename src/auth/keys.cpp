@@ -2,6 +2,8 @@
 
 #ifdef _WIN32
 #include <windows.h>
+// after windows.h
+#include <sddl.h>
 #else
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -107,20 +109,41 @@ void MemoryKeyStore::clear() {
 #ifdef _WIN32
 // Win32 file calls on the wide path: a narrow path would go through the ANSI
 // code page. MoveFileExW replaces the target (rename() does not on Windows) and,
-// with WRITE_THROUGH, returns once the rename is on disk. `mode` has no
-// equivalent: the file inherits the folder's ACL (the daemon's private folder).
+// with WRITE_THROUGH, returns once the rename is on disk (keeping the
+// temporary file's DACL). An owner-only `mode` (no group/other bits, as 0600)
+// becomes a protected DACL instead of the folder's inherited one: the file's
+// owner, SYSTEM, and app containers (an AppContainer process needs that ACE
+// on top of the owner's to open its own files; other users still fail the
+// owner check). Other modes inherit the folder's ACL.
 namespace {
 std::string shown(const std::filesystem::path& p) {
   const std::u8string u = p.u8string();
   return std::string(u.begin(), u.end());
 }
+
+struct OwnerOnly {
+  PSECURITY_DESCRIPTOR sd = nullptr;
+  SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), nullptr, FALSE};
+  OwnerOnly() {
+    if (!::ConvertStringSecurityDescriptorToSecurityDescriptorW(L"D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;FA;;;AC)",
+                                                                SDDL_REVISION_1, &sd, nullptr))
+      throw std::runtime_error("cannot build the key files' security descriptor");
+    sa.lpSecurityDescriptor = sd;
+  }
+  ~OwnerOnly() { ::LocalFree(sd); }
+  OwnerOnly(const OwnerOnly&) = delete;
+  OwnerOnly& operator=(const OwnerOnly&) = delete;
+};
 }  // namespace
 
 void writeFileAtomic(const std::filesystem::path& path, std::string_view data, unsigned mode, bool sync) {
-  (void)mode;
   std::filesystem::path tmp = path;
   tmp += L".tmp";
-  const HANDLE h = ::CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  std::optional<OwnerOnly> acl;
+  if ((mode & 077) == 0) acl.emplace();
+  ::DeleteFileW(tmp.c_str());  // a leftover would keep its DACL: CreateFileW ignores `sa` for an existing file
+  const HANDLE h = ::CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, acl ? &acl->sa : nullptr, CREATE_ALWAYS,
+                                 FILE_ATTRIBUTE_NORMAL, nullptr);
   if (h == INVALID_HANDLE_VALUE) throw std::runtime_error("failed to open " + shown(tmp));
   size_t off = 0;
   while (off < data.size()) {

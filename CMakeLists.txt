@@ -147,6 +147,7 @@ if(WIN32)
 endif()
 if(WIN32)  # Winsock: the win32 backend, and the tests use it directly
   target_link_libraries(baileys-cpp PUBLIC ws2_32)
+  target_link_libraries(baileys-cpp PRIVATE advapi32)  # the key files' DACL (auth/keys.cpp)
 endif()
 # MinGW compilers predefine the macro WIN32, and WAProto has an enum value of
 # that name: the generated WAProto.pb.cc is compiled without it. Everything
