@@ -20,17 +20,21 @@ option(BAILEYS_WARNINGS "Compiler warnings for the library, tests and examples" 
 option(BAILEYS_WERROR "Treat those warnings as errors (CI)" OFF)
 option(BAILEYS_BUILD_BENCH "Build the networking benchmarks against IXWebSocket (bench/)" OFF)
 option(BAILEYS_INSTALL "Generate install rules for the library and its headers" ${_baileys_top})
-# The socket backend (src/net/sockets.h): posix, win32, or the path of your own
-# implementation of that header (relative to the top-level source dir). Empty: by platform.
-set(BAILEYS_NET_BACKEND "" CACHE STRING "Socket backend: posix, win32 or a path to a .cpp implementing net/sockets.h")
+# The socket backend (src/net/sockets.h): posix, win32, symbian, or the path of
+# your own implementation of that header (relative to the top-level source
+# dir). Empty: by platform.
+set(BAILEYS_NET_BACKEND "" CACHE STRING
+  "Socket backend: posix, win32, symbian or a path to a .cpp implementing net/sockets.h")
 if(BAILEYS_NET_BACKEND STREQUAL "")
   if(WIN32)
     set(BAILEYS_NET_BACKEND win32)
+  elseif(SYMBIAN_TARGET_ARCH OR CMAKE_SYSTEM_NAME STREQUAL "Symbian")  # symbian-platform's toolchain sets the former
+    set(BAILEYS_NET_BACKEND symbian)
   else()
     set(BAILEYS_NET_BACKEND posix)
   endif()
 endif()
-if(BAILEYS_NET_BACKEND STREQUAL "posix" OR BAILEYS_NET_BACKEND STREQUAL "win32")
+if(BAILEYS_NET_BACKEND MATCHES "^(posix|win32|symbian)$")
   set(_baileys_net_backend_src src/net/sockets_${BAILEYS_NET_BACKEND}.cpp)
 else()
   get_filename_component(_baileys_net_backend_src "${BAILEYS_NET_BACKEND}" ABSOLUTE BASE_DIR "${CMAKE_SOURCE_DIR}")
@@ -144,6 +148,16 @@ target_link_libraries(baileys-cpp
 if(WIN32)
   target_sources(baileys-cpp PRIVATE src/utils/video_thumbnail_mf.cpp)
   target_link_libraries(baileys-cpp PRIVATE mfplat mfreadwrite mfuuid shlwapi ole32)
+endif()
+if(BAILEYS_NET_BACKEND STREQUAL "symbian")
+  # ESOCK (esock), its TCP/IP types (insock) and EUSER. symbian-platform
+  # declares them as imported targets; with another SDK, link esock.lib and
+  # insock.lib from the application's own build.
+  if(TARGET Symbian::SocketServer)
+    target_link_libraries(baileys-cpp PRIVATE Symbian::SocketServer Symbian::Internet Symbian::EUser)
+  else()
+    message(STATUS "baileys-cpp: link esock and insock into the application (no Symbian::SocketServer target)")
+  endif()
 endif()
 if(WIN32)  # Winsock: the win32 backend, and the tests use it directly
   target_link_libraries(baileys-cpp PUBLIC ws2_32)

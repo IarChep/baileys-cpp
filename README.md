@@ -131,7 +131,7 @@ The build produces one library, `libbaileys-cpp` (CMake target
 | `BAILEYS_SHARED` | OFF | build `libbaileys-cpp.so` instead of a static archive |
 | `BAILEYS_WITH_OPUS` | ON | Opus decoding for exact voice-note duration/waveform |
 | `BAILEYS_WITH_SODIUM` | OFF | Curve25519 math (X25519, XEdDSA) through the system libsodium ≥ 1.0.18 instead of Monocypher: 2.5–4× faster curve operations, ~45% more group messages/s and 1.7× faster new sessions on 64-bit CPUs ([bench](bench/README.md#library-under-load)) |
-| `BAILEYS_NET_BACKEND` | by platform | socket backend: `posix`, `win32`, or the path of your own `.cpp` ([Socket backends](#socket-backends)) |
+| `BAILEYS_NET_BACKEND` | by platform | socket backend: `posix`, `win32`, `symbian`, or the path of your own `.cpp` ([Socket backends](#socket-backends)) |
 | `BAILEYS_INSTALL` | ON when top-level | `cmake --install` rules (library + headers) |
 | `BAILEYS_BUILD_BENCH` | OFF | networking benchmarks against IXWebSocket ([bench/README.md](bench/README.md)) |
 | `BAILEYS_WARNINGS` | ON when top-level | `-Wall -Wextra -Wpedantic -Wshadow -Wold-style-cast ...` (`/W4` on MSVC) for our targets |
@@ -336,6 +336,7 @@ socket header. A backend is one `.cpp` file that defines those functions, and
 |---|---|---|
 | `posix` (default off Windows) | `src/net/sockets_posix.cpp` | BSD sockets + `poll()`: Linux, Android, macOS, BSD |
 | `win32` (default on Windows) | `src/net/sockets_win32.cpp` | Winsock 2 + `select()`: Windows NT 6.3+ (Windows Phone 8.1 too) |
+| `symbian` (default with a Symbian toolchain) | `src/net/sockets_symbian.cpp` | native ESOCK (`RSocketServ`, `RSocket`, `RHostResolver`, `RConnection`), no P.I.P.S./Open C: Symbian OS 9.x EKA2 (S60 3rd edition and later, Symbian^3, Belle) |
 | a path | your own `.cpp` | anything else: an RTOS stack (lwIP), a sandboxed or proxied socket API |
 
 The contract is in the header: sockets are small `int`s, non-blocking and
@@ -351,6 +352,23 @@ cmake -B build -DBAILEYS_NET_BACKEND=platform/sockets_lwip.cpp   # relative to t
 
 The file is compiled into `baileys-cpp` itself, so it can include
 `"net/sockets.h"` and `"net/net.h"` (for `NetError`, which `resolve()` throws).
+
+**Symbian.** The backend waits on ESOCK's own select ioctl and an `RTimer`,
+and gives back any signal that is not its own, so it can be called from a
+thread with an active scheduler. `src/net/sockets_symbian.h` picks the network
+connection. `useConnection(RConnection&)` joins one the app has started (its
+access point setting, a SNAP, Qt's `QNetworkSession`), and
+`useAccessPoint(iapId)` starts one without the access point dialog (SDKs with
+`commdbconnpref.h`). Without either, ESOCK starts the default connection on
+the first remote connect. The app needs the `NetworkServices` capability and
+links `esock` and `insock`; with
+[symbian-platform](https://github.com/hpnkv/symbian-platform) they come from
+its `Symbian::SocketServer` and `Symbian::Internet` targets. The rest of the
+library still needs C++ exceptions and `thread_local` from the toolchain, and
+symbian-platform 0.3 has neither yet. The backend is checked against that
+SDK's headers and import libraries for ARMv5T and ARMv6, but has not run on a
+device. `tests/test_sockets.cpp` uses BSD sockets for its peers, so it does
+not build there.
 
 ## Tests
 
@@ -437,7 +455,7 @@ src/json.*    thin yyjson wrapper
 src/binary/   WABinary node codec, token dictionaries, JIDs
 src/noise/    Noise XX handshake + transport framing
 src/net/      TCP, proxies (HTTP CONNECT, SOCKS4/5), TLS client sessions (mbedTLS);
-              sockets.h + sockets_<backend>.cpp: the OS socket calls (POSIX, Winsock)
+              sockets.h + sockets_<backend>.cpp: the OS socket calls (POSIX, Winsock, Symbian ESOCK)
 src/auth/     creds (Baileys creds.json), key store + auth folder, pre-keys, registration/login/pairing
 src/socket/   WebSocket client, WASocket (worker thread, query(), events, timers), USync,
               WA version fetch, mex (GraphQL); socket layers: chats, groups,
