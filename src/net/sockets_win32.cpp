@@ -5,7 +5,8 @@
 //   - poll() is select(), not WSAPoll: on NT 6.3 WSAPoll never reports a failed
 //     non-blocking connect (fixed in Windows 10 2004), so a refused connect
 //     would wait out its whole deadline. select() reports it in exceptfds,
-//     which poll() returns as kError;
+//     which poll() returns as kError; an empty set is passed as nullptr, which
+//     the WP8.1 emulator's Winsock provider needs;
 //   - the wake pair is a connected loopback TCP pair: select() only waits on
 //     sockets, so a pipe cannot be one;
 //   - Winsock is started once, on first use (startup()), never by the caller.
@@ -183,24 +184,30 @@ int poll(PollFd* fds, int n, int timeoutMs) noexcept {
   FD_ZERO(&r);
   FD_ZERO(&w);
   FD_ZERO(&e);
-  int watched = 0;
+  int reading = 0, writing = 0;
   for (int i = 0; i < n; ++i) {
     fds[i].revents = 0;
     if (fds[i].fd < 0) continue;
     const SOCKET s = raw(fds[i].fd);
-    if (fds[i].events & kReadable) FD_SET(s, &r);
+    if (fds[i].events & kReadable) {
+      FD_SET(s, &r);
+      ++reading;
+    }
     if (fds[i].events & kWritable) {
       FD_SET(s, &w);
       FD_SET(s, &e);  // a failed non-blocking connect is reported here only
+      ++writing;
     }
-    ++watched;
   }
-  if (watched == 0) {  // select() refuses empty sets; poll() just sleeps
+  if (reading + writing == 0) {  // select() refuses empty sets; poll() just sleeps
     if (timeoutMs > 0) ::Sleep(static_cast<DWORD>(timeoutMs));
     return 0;
   }
   timeval tv{timeoutMs / 1000, (timeoutMs % 1000) * 1000};
-  const int rc = ::select(0, &r, &w, &e, timeoutMs < 0 ? nullptr : &tv);
+  // An empty set goes as nullptr: the WP8.1 emulator's Winsock provider
+  // (XdeWSP.dll) answers WSAEINVAL to an empty fd_set that is not null.
+  const int rc = ::select(0, reading ? &r : nullptr, writing ? &w : nullptr, writing ? &e : nullptr,
+                          timeoutMs < 0 ? nullptr : &tv);
   if (rc <= 0) return rc;
   int ready = 0;
   for (int i = 0; i < n; ++i) {
