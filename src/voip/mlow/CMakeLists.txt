@@ -30,7 +30,7 @@ add_custom_command(OUTPUT ${_mlow_inc}
 
 set(_baileys_mlow_src math.cpp range_coder.cpp tables.cpp packet.cpp params_codec.cpp
   synthesis.cpp postfilter.cpp excitation.cpp decoder.cpp analysis_perc.cpp analysis_lpc.cpp analysis_vad.cpp
-  analysis_pitch.cpp lsf_quant.cpp)
+  analysis_pitch.cpp lsf_quant.cpp celp_search.cpp)
 list(TRANSFORM _baileys_mlow_src PREPEND ${_mlow_dir}/)
 add_library(baileys_mlow STATIC ${_baileys_mlow_src} ${_mlow_inc})
 target_include_directories(baileys_mlow PRIVATE ${CMAKE_CURRENT_BINARY_DIR})

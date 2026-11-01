@@ -531,3 +531,100 @@ TEST(MlowLsfQuant, DecoderReconstructsCQlsf) {
   }
   EXPECT_LT(worst, 1e-3f);
 }
+
+// ---- smpl_celp ----
+
+#include "voip/mlow/celp_search.h"
+
+namespace {
+
+// Independent of the production selection, so a shared defect cannot validate itself.
+void referenceMaxiK(const float* x, int32_t* idx, int xLen, int k) {
+  std::array<bool, 160> taken{};
+  for (int d = 0; d < k; ++d) {
+    float best = -std::numeric_limits<float>::max();
+    int bi = 0;
+    bool found = false;
+    for (int i = 0; i < xLen; ++i)
+      if (!taken[static_cast<size_t>(i)] && (!found || x[i] > best)) best = x[i], bi = i, found = true;
+    taken[static_cast<size_t>(bi)] = true;
+    idx[d] = bi;
+  }
+}
+
+void checkMaxiK(const float* x, int len, int k) {
+  std::array<int32_t, 8> want, got;
+  want.fill(-123);
+  got.fill(-123);
+  referenceMaxiK(x, want.data(), len, k);
+  celpGetMaxiK(x, got.data(), len, k);
+  ASSERT_EQ(got, want) << "k=" << k << " len=" << len;
+}
+
+}  // namespace
+
+TEST(MlowCelp, TopKMatchesSelectionForTiesAndNonFinite) {
+  const float values[7] = {-1.0f, -0.0f, 0.0f, 1.0f, -INFINITY, INFINITY, NAN};
+  for (int len = 1; len <= 4; ++len) {
+    int total = 1;
+    for (int i = 0; i < len; ++i) total *= 7;
+    for (int key = 0; key < total; ++key) {
+      std::array<float, 8> x;
+      x.fill(INFINITY);
+      for (int i = 0, k = key; i < len; ++i, k /= 7) x[static_cast<size_t>(i)] = values[k % 7];
+      for (int k = 0; k <= 8; ++k) checkMaxiK(x.data(), len, k);
+    }
+  }
+}
+
+TEST(MlowCelp, DistributeFcbSurv) {
+  std::array<int16_t, 40> s{};
+  distributeFcbSurv(s, 1, 8);
+  EXPECT_EQ(s[0], 1);
+  distributeFcbSurv(s, 6, 12);
+  int sum = 0;
+  for (size_t i = 0; i < 6; ++i) {
+    sum += s[i];
+    EXPECT_LE(s[i], 4);
+  }
+  EXPECT_EQ(sum, 12);
+  EXPECT_EQ(s[5], 1);
+}
+
+namespace {
+
+std::vector<float> wave(size_t n, float step, float amp) {
+  std::vector<float> v(n);
+  for (size_t i = 0; i < n; ++i) v[i] = m::sinf(static_cast<float>(i) * step) * amp;
+  return v;
+}
+
+}  // namespace
+
+TEST(MlowCelp, EncodeUnvoicedRuns) {
+  auto enc = std::make_unique<CelpEncoder>(false, 32, 80, 4);
+  std::array<float, 17> predcoef{1.0f, -0.5f};
+  std::vector<float> resp(32, 0.0f);
+  resp[0] = 1.0f;
+  const std::vector<int16_t> surv(40, 1);
+  const auto out = enc->encodeSubframe(wave(80, 0.3f, 0.1f), predcoef, resp, std::vector<float>{0, 0, 0}, {1.0f, 1.0f},
+                                       {8, 8}, surv);
+  EXPECT_EQ(out.acbIdx[kCelpRateMain], -1);
+  EXPECT_GE(out.nPulses[kCelpRateMain], 0);
+}
+
+TEST(MlowCelp, EncodeVoicedRuns) {
+  for (const auto& [lag, survVal, maxP, step] :
+       {std::tuple{60.0f, int16_t{2}, int16_t{6}, 0.2f}, std::tuple{55.5f, int16_t{1}, int16_t{4}, 0.17f}}) {
+    auto enc = std::make_unique<CelpEncoder>(false, 32, 80, 4);
+    const auto st = enc->acbState();
+    for (size_t i = 0; i < st.size(); ++i) st[i] = m::sinf(static_cast<float>(i) * step);
+    std::array<float, 17> predcoef{1.0f, -0.4f};
+    std::vector<float> resp(32, 0.0f);
+    resp[0] = 1.0f;
+    const std::vector<int16_t> surv(40, survVal);
+    const auto out = enc->encodeSubframe(wave(80, 0.25f, 0.2f), predcoef, resp, std::vector<float>{lag, lag, lag},
+                                         {1.0f, 1.0f}, {maxP, maxP}, surv);
+    EXPECT_GE(out.acbIdx[kCelpRateMain], 0) << lag;
+  }
+}
