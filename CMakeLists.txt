@@ -229,6 +229,24 @@ if(BAILEYS_BUILD_BENCH)
   add_subdirectory(bench)
 endif()
 
+# Reference SCTP stack for src/sctp's interop/differential tests and
+# benchmarks (never linked into the library): usrsctp, fetched at a pinned commit.
+option(BAILEYS_SCTP_REFERENCE_TESTS "Test and benchmark src/sctp against usrsctp (fetches it)" OFF)
+if(BAILEYS_SCTP_REFERENCE_TESTS)
+  include(FetchContent)
+  set(sctp_build_programs OFF CACHE BOOL "" FORCE)
+  set(sctp_werror OFF CACHE BOOL "" FORCE)
+  set(sctp_debug OFF CACHE BOOL "" FORCE)
+  set(sctp_inet OFF CACHE BOOL "" FORCE)
+  set(sctp_inet6 OFF CACHE BOOL "" FORCE)
+  set(sctp_build_shared_lib OFF CACHE BOOL "" FORCE)
+  FetchContent_Declare(usrsctp
+    GIT_REPOSITORY https://github.com/sctplab/usrsctp.git
+    GIT_TAG c625e21950600460cb5c6075616eb1622df2b06a  # 0.9.5.0+, 2026-10-07
+    EXCLUDE_FROM_ALL SYSTEM)
+  FetchContent_MakeAvailable(usrsctp)
+endif()
+
 if(BAILEYS_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)

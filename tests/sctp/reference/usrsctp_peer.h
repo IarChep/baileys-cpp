@@ -1,0 +1,59 @@
+#pragma once
+// usrsctp as a VirtualNet endpoint: the reference SCTP stack our
+// implementation is checked against. usrsctp runs without its own threads
+// (usrsctp_init_nothreads) over AF_CONN, its timers advanced from virtual
+// time by usrsctp_handle_timers, so a run is as deterministic as usrsctp
+// allows (its RTT samples still read the wall clock).
+#include <deque>
+#include <vector>
+
+#include "vnet.h"
+
+struct socket;
+
+namespace wa::sctp::test {
+
+class UsrsctpEndpoint final : public Endpoint {
+ public:
+  enum class Role : uint8_t { Client, Server };
+  struct Message {
+    uint16_t stream;
+    uint32_t ppid;
+    Bytes data;
+    bool unordered;
+  };
+
+  UsrsctpEndpoint(Role role, Clock::time_point start, uint16_t port = 5000);
+  ~UsrsctpEndpoint() override;
+  UsrsctpEndpoint(const UsrsctpEndpoint&) = delete;
+  UsrsctpEndpoint& operator=(const UsrsctpEndpoint&) = delete;
+
+  void connect();  // client: send INIT
+  bool send(uint16_t stream, uint32_t ppid, const Bytes& data, bool unordered = false);
+  [[nodiscard]] bool established() const { return established_; }
+  [[nodiscard]] const std::vector<Message>& messages() const { return messages_; }
+
+  void deliver(std::span<const uint8_t> packet, Clock::time_point now) override;
+  [[nodiscard]] std::optional<Clock::time_point> deadline() override;
+  void fire(Clock::time_point now) override;
+  size_t drain(std::span<uint8_t> out, Clock::time_point now) override;
+
+  // usrsctp callbacks (C linkage trampolines in the .cpp).
+  void onOutput(const void* buffer, size_t length);
+  void onReceive(const void* data, size_t length, uint16_t stream, uint32_t ppid, int flags, bool unordered);
+
+ private:
+  void tick(Clock::time_point now);
+  void tryAccept();
+
+  Role role_;
+  uint16_t port_;
+  struct socket* sock_ = nullptr;      // client socket, or the server's listener
+  struct socket* accepted_ = nullptr;  // server: the association's socket
+  bool established_ = false;
+  Clock::time_point lastTick_;
+  std::deque<Bytes> outbox_;
+  std::vector<Message> messages_;
+};
+
+}  // namespace wa::sctp::test

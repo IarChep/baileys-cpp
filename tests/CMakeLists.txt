@@ -188,4 +188,5 @@ if(BAILEYS_SANITIZE)
 endif()
 
 add_subdirectory(fuzz)
+add_subdirectory(sctp)
 baileys_sanitizer_test_env()
