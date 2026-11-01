@@ -6,3 +6,4 @@
 # Canaries are not listed (they crash by design).
 sctp_packet src/sctp/wire src/sctp/crc32c
 sctp_assoc src/sctp/association src/sctp/cookie src/sctp/options
+sctp_pair src/sctp

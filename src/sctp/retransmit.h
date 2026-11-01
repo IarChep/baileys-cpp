@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <optional>
 
 #include "sctp/send_queue.h"
 #include "sctp/wire.h"
@@ -32,9 +33,12 @@ class Retransmitter {
   struct SackResult {
     bool cumAdvanced = false;
     bool fastRetransmit = false;  // chunks were marked for fast retransmission
+    // §6.3.1: the newest newly acknowledged chunk's RTT, if it was sent only once (Karn's rule).
+    std::optional<std::chrono::microseconds> rtt;
   };
   // A SACK (or the cumulative ack of a SHUTDOWN: gaps empty, rwnd unchanged).
-  SackResult onSack(uint32_t cumAck, std::optional<uint32_t> aRwnd, const GapRange& gaps);
+  SackResult onSack(uint32_t cumAck, std::optional<uint32_t> aRwnd, const GapRange& gaps,
+                    std::chrono::steady_clock::time_point now);
   void onT3Expired();  // §6.3.3 E1-E3 + §7.2.3
 
   // §6.1 A, B: may a new chunk of `bytes` go out now?
@@ -48,6 +52,7 @@ class Retransmitter {
   [[nodiscard]] uint32_t cwnd() const noexcept { return cwnd_; }
   [[nodiscard]] uint32_t ssthresh() const noexcept { return ssthresh_; }
   [[nodiscard]] uint32_t rwnd() const noexcept { return rwnd_; }
+  [[nodiscard]] uint32_t peerRwnd() const noexcept { return peerRwnd_; }
   [[nodiscard]] uint32_t cumAck() const noexcept { return cumAck_; }
   [[nodiscard]] bool inFastRecovery() const noexcept { return fastRecovery_; }
 

@@ -10,5 +10,6 @@ baileys_add_fuzz_target(canary SOURCES fuzz_canary.cpp EXPECT_CRASH crash-plante
 # SCTP (src/sctp): see tests/fuzz/targets.txt for the sources each one owns.
 baileys_add_fuzz_target(sctp_packet SOURCES fuzz_sctp_packet.cpp LIBS baileys_sctp)
 baileys_add_fuzz_target(sctp_assoc SOURCES fuzz_sctp_assoc.cpp LIBS baileys_sctp)
+baileys_add_fuzz_target(sctp_pair SOURCES fuzz_sctp_pair.cpp LIBS baileys_sctp)
 
 baileys_sanitizer_test_env()

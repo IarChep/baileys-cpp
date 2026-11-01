@@ -56,7 +56,8 @@ void Retransmitter::retransmitted(InFlight& c, std::chrono::steady_clock::time_p
   updateRwnd();
 }
 
-Retransmitter::SackResult Retransmitter::onSack(uint32_t cumAck, std::optional<uint32_t> aRwnd, const GapRange& gaps) {
+Retransmitter::SackResult Retransmitter::onSack(uint32_t cumAck, std::optional<uint32_t> aRwnd, const GapRange& gaps,
+                                                std::chrono::steady_clock::time_point now) {
   SackResult r;
   // §6.2.1 D i): an older cumulative ack than ours is stale; so is one past what we sent.
   if (tsnLess(cumAck, cumAck_) || !tsnLess(cumAck, nextTsn_)) return r;
@@ -64,6 +65,10 @@ Retransmitter::SackResult Retransmitter::onSack(uint32_t cumAck, std::optional<u
   size_t newlyAcked = 0;
   uint32_t highestNewlyAcked = cumAck_;
   bool anyNewlyAcked = false;
+  const auto sample = [&](const InFlight& c) {
+    if (c.sends == 1) r.rtt = std::chrono::duration_cast<std::chrono::microseconds>(now - c.sentAt);
+    else r.rtt.reset();
+  };
 
   r.cumAdvanced = cumAck != cumAck_;
   while (!q_.empty() && tsnLessEq(q_.front().tsn, cumAck)) {
@@ -73,6 +78,7 @@ Retransmitter::SackResult Retransmitter::onSack(uint32_t cumAck, std::optional<u
       newlyAcked += c.frag.length;
       highestNewlyAcked = c.tsn;
       anyNewlyAcked = true;
+      sample(c);
     }
     q_.pop_front();
   }
@@ -94,6 +100,7 @@ Retransmitter::SackResult Retransmitter::onSack(uint32_t cumAck, std::optional<u
       newlyAcked += c.frag.length;
       highestNewlyAcked = c.tsn;
       anyNewlyAcked = true;
+      sample(c);
     } else if (!acked && c.gapAcked) {
       c.gapAcked = false;  // §6.2.1 D: the peer reneged; count it outstanding again
       flight_ += c.frag.length;
@@ -122,15 +129,17 @@ Retransmitter::SackResult Retransmitter::onSack(uint32_t cumAck, std::optional<u
   }
   if (fastRecovery_ && tsnLessEq(fastRecoveryExit_, cumAck)) fastRecovery_ = false;
 
-  // §7.2.1 / §7.2.2: grow cwnd for what the cumulative ack moved over.
-  if (r.cumAdvanced && !fastRecovery_ && fullyUtilized) {
-    if (cwnd_ <= ssthresh_) {
-      cwnd_ += static_cast<uint32_t>(std::min(newlyAcked, mtu_));
-    } else {
+  // §7.2.1 / §7.2.2: cwnd grows only on a SACK that advances the cumulative ack, outside Fast Recovery.
+  if (r.cumAdvanced && !fastRecovery_) {
+    if (cwnd_ <= ssthresh_) {  // slow start, if cwnd was in use
+      if (fullyUtilized) cwnd_ += static_cast<uint32_t>(std::min(newlyAcked, mtu_));
+    } else {  // congestion avoidance: one MTU per cwnd of acknowledged bytes
       partialBytesAcked_ += static_cast<uint32_t>(newlyAcked);
-      if (partialBytesAcked_ >= cwnd_) {
+      if (partialBytesAcked_ >= cwnd_ && fullyUtilized) {
         partialBytesAcked_ -= cwnd_;
         cwnd_ += static_cast<uint32_t>(mtu_);
+      } else if (partialBytesAcked_ > cwnd_) {
+        partialBytesAcked_ = cwnd_;
       }
     }
   }

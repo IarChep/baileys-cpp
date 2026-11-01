@@ -245,3 +245,25 @@ TEST(Sctp, MalformedCauseListsAreNotWalked) {
     EXPECT_TRUE(up.aborted);
   }
 }
+
+// fuzz_sctp_pair: our own INIT / INIT ACK reflected back (both ports 5000) made an
+// association with ourselves. Both carry our own tag as Initiate Tag - a peer picks
+// that by chance once in 2^32 - and are discarded.
+TEST(Sctp, ReflectedHandshakeIgnored) {
+  PacketScript s;
+  s.connect();
+  const Sent init = s.expect(ChunkType::Init);
+  s.assoc().handleInbound(init.bytes, s.now());
+  s.expectNothingFor(10ms);
+  EXPECT_EQ(s.assoc().state(), State::CookieWait);
+
+  PacketScript passive;  // an INIT ACK of ours, reflected while we are in COOKIE-WAIT
+  passive.connect();
+  passive.expect(ChunkType::Init);
+  PacketBuilder b(5000, 5000, passive.localTag);
+  b.add(InitChunk{.ack = true, .initiateTag = passive.localTag, .aRwnd = 1500, .outStreams = 1, .inStreams = 1,
+                  .initialTsn = 1, .params = {{kParamStateCookie, {1, 2, 3, 4}}}});
+  passive.assoc().handleInbound(b.finish(), passive.now());
+  passive.expectNothingFor(10ms);
+  EXPECT_EQ(passive.assoc().state(), State::CookieWait);
+}

@@ -109,10 +109,7 @@ void notify(const F& f, A&&... a) {
 Association::Association(const Options& options, Callbacks callbacks) noexcept
     : opt_(options), cb_(std::move(callbacks)) {}
 
-Clock::duration Association::rto() const {
-  // ponytail: RTO.Initial until RTT measurements exist (RFC 9260 §6.3.1, SCTP plan Task 5).
-  return opt_.rtoInitial;
-}
+Clock::duration Association::rto() const { return rtoEst_.rto(); }
 
 // ------------------------------------------------------------------ output
 
@@ -183,6 +180,10 @@ size_t Association::pollOutbound(std::span<uint8_t> out, Clock::time_point now) 
     if (packet.size() > out.size()) continue;  // caller broke the size contract
     std::copy(packet.begin(), packet.end(), out.begin());
     ++metrics_.txPackets;
+    if (lowWatermarkPending_) {
+      lowWatermarkPending_ = false;
+      notify(cb_.onBufferedAmountLow);
+    }
     return packet.size();
   }
 }
@@ -229,6 +230,11 @@ bool Association::fillData(PacketBuilder& b, Clock::time_point now) {
     any = true;
   }
   if (any && !t3_.at) t3_.start(now, rto());  // §6.3.2 R1
+  if (any) sentDataThisPeriod_ = true;
+  if (aboveLowWatermark_ && sendq_.buffered() <= opt_.sendBufferLowWatermark) {
+    aboveLowWatermark_ = false;
+    lowWatermarkPending_ = true;
+  }
   return !b.empty();
 }
 
@@ -249,16 +255,21 @@ Error Association::send(uint16_t stream, Ppid ppid, std::span<const uint8_t> dat
   if (state_ != State::Established) return Error::NotEstablished;  // §9.2: nothing new once shutting down
   if (data.empty() || stream >= metrics_.outboundStreams) return Error::InvalidArgument;
   if (data.size() > opt_.maxMessageSize) return Error::MessageTooLarge;
+  if (sendq_.buffered() + data.size() > opt_.maxSendBuffer) return Error::WouldBlock;
   sendq_.push(OutMessage{.stream = stream,
                          .ppid = static_cast<uint32_t>(ppid),
                          .unordered = o.unordered,
                          .data = Bytes(data.begin(), data.end())});
+  if (sendq_.buffered() > opt_.sendBufferLowWatermark) aboveLowWatermark_ = true;
   return Error::None;
 }
 
 Metrics Association::metrics() const noexcept {
   Metrics m = metrics_;
   m.cwnd = tx_.cwnd();
+  m.ssthresh = tx_.ssthresh();
+  m.srtt = rtoEst_.srtt();
+  m.rto = rtoEst_.rto();
   m.flightSize = tx_.flightSize();
   m.peerRwnd = tx_.rwnd();
   return m;
@@ -307,6 +318,7 @@ void Association::close() {
   t5_.stop();
   t3_.stop();
   sackTimer_.stop();
+  hbTimer_.stop();
   cookie_.clear();
   sendq_.clear();
   tx_.reset(0, 0, opt_.mtu);
@@ -322,7 +334,7 @@ void Association::fail(std::string_view reason) {
 
 std::optional<Clock::time_point> Association::nextTimeout() const noexcept {
   std::optional<Clock::time_point> next;
-  for (const Timer* t : {&t1_, &t2_, &t5_, &t3_, &sackTimer_})
+  for (const Timer* t : {&t1_, &t2_, &t5_, &t3_, &sackTimer_, &hbTimer_})
     if (t->at && (!next || *t->at < *next)) next = t->at;
   return next;
 }
@@ -332,16 +344,64 @@ void Association::handleTimeout(Clock::time_point now) noexcept {
     if (t->at && *t->at <= now) onTimerExpired(*t, now);
   if (sackTimer_.at && *sackTimer_.at <= now) sendSack();
   if (t3_.at && *t3_.at <= now) {
-    // §6.3.3 E1-E3, §8.1: the association error counter.
-    if (++errorCount_ > opt_.maxRetransmissions) {
+    // §6.3.3 E1-E3, §8.1: the association error counter - except for zero-window
+    // probes the peer keeps answering with SACKs (§6.1).
+    if (!(tx_.peerRwnd() == 0 && sackSinceT3_) && ++errorCount_ > opt_.maxRetransmissions) {
       sendAbort(peerTag_, false, {});
       fail("peer unreachable: retransmission limit");
       return;
     }
+    sackSinceT3_ = false;
     tx_.onT3Expired();
-    t3_.rto = std::min<Clock::duration>(2 * t3_.rto, opt_.rtoMax);
-    t3_.at = now + t3_.rto;
+    rtoEst_.backoff();
+    t3_.at = now + rto();
   }
+  if (hbTimer_.at && *hbTimer_.at <= now) onHeartbeatTimer(now);
+}
+
+void Association::armHeartbeat(Clock::time_point now) {
+  if (opt_.heartbeatInterval.count() <= 0) return;
+  // §8.3: HB.interval + RTO, the RTO part jittered by +-50 %.
+  std::array<uint8_t, 2> r{};
+  fillRandom(r);
+  const auto jitter = rto() * (r[0] << 8 | r[1]) / 65536 - rto() / 2;
+  hbTimer_.at = now + opt_.heartbeatInterval + rto() + jitter;
+  sentDataThisPeriod_ = false;
+}
+
+void Association::onHeartbeatTimer(Clock::time_point now) {
+  if (state_ != State::Established && state_ != State::ShutdownPending && state_ != State::ShutdownReceived) {
+    hbTimer_.stop();
+    return;
+  }
+  if (hbOutstanding_ && ++errorCount_ > opt_.maxRetransmissions) {  // §8.3: an unanswered heartbeat
+    sendAbort(peerTag_, false, {});
+    fail("peer unreachable: heartbeats unanswered");
+    return;
+  }
+  if (!sentDataThisPeriod_ || hbOutstanding_) {  // the path is idle: probe it
+    fillRandom(hbNonce_);
+    Bytes info;
+    put32(info, static_cast<uint32_t>(micros(now) >> 32));
+    put32(info, static_cast<uint32_t>(micros(now)));
+    info.insert(info.end(), hbNonce_.begin(), hbNonce_.end());
+    Bytes param;
+    appendTlv(param, kParamHeartbeatInfo, info);
+    sendChunk(peerTag_, ChunkType::Heartbeat, 0, param);
+    hbOutstanding_ = true;
+  }
+  armHeartbeat(now);
+}
+
+void Association::onHeartbeatAck(const ChunkView& c, Clock::time_point now) {
+  // Our Heartbeat Info comes back: 8 bytes of send time, our 8-byte nonce.
+  if (!hbOutstanding_ || c.value.size() != 4 + 16 || get32(c.value) >> 16 != kParamHeartbeatInfo) return;
+  const auto info = c.value.subspan(4);
+  if (!std::equal(hbNonce_.begin(), hbNonce_.end(), info.begin() + 8)) return;
+  const int64_t sentUs = static_cast<int64_t>(uint64_t{get32(info)} << 32 | get32(info.subspan(4)));
+  hbOutstanding_ = false;
+  errorCount_ = 0;
+  rtoEst_.sample(std::chrono::microseconds(micros(now) - sentUs));
 }
 
 void Association::onTimerExpired(Timer& t, Clock::time_point now) {
@@ -413,7 +473,7 @@ void Association::processChunks(const PacketView& p, Clock::time_point now) {
     const ChunkView c = *it;
     switch (c.type) {
       case ChunkType::InitAck: onInitAck(c, now); break;
-      case ChunkType::CookieAck: onCookieAck(); break;
+      case ChunkType::CookieAck: onCookieAck(now); break;
       case ChunkType::Shutdown: onShutdown(c, now); break;
       case ChunkType::Data:
       case ChunkType::IData:
@@ -433,7 +493,7 @@ void Association::processChunks(const PacketView& p, Clock::time_point now) {
       case ChunkType::Error: onError(c, now); break;
       case ChunkType::Init:
       case ChunkType::CookieEcho:  // only valid first in a packet
-      case ChunkType::HeartbeatAck:
+      case ChunkType::HeartbeatAck: onHeartbeatAck(c, now); break;
       case ChunkType::ReConfig:
       case ChunkType::Pad:
       case ChunkType::ForwardTsn:
@@ -558,12 +618,14 @@ void Association::onSack(const ChunkView& c, Clock::time_point now) {
     return;
   const auto s = SackChunkView::parse(c);
   if (!s) return;
-  afterAck(tx_.onSack(s->cumTsnAck, s->aRwnd, s->gaps), now);
+  sackSinceT3_ = true;
+  afterAck(tx_.onSack(s->cumTsnAck, s->aRwnd, s->gaps, now), now);
 }
 
 // What an acknowledgement (SACK, or a SHUTDOWN's cumulative TSN) changes.
 void Association::afterAck(const Retransmitter::SackResult& r, Clock::time_point now) {
   if (r.cumAdvanced) errorCount_ = 0;
+  if (r.rtt) rtoEst_.sample(*r.rtt);
   if (r.fastRetransmit) fastRtxPacket_ = true;
   if (tx_.empty()) t3_.stop();                    // §6.3.2 R2
   else if (r.cumAdvanced) t3_.start(now, rto());  // R3
@@ -591,8 +653,12 @@ void Association::startDataPath(uint32_t peerInitialTsn, uint32_t peerRwnd) {
   dataAcked_ = false;
   fastRtxPacket_ = false;
   errorCount_ = 0;
+  sackSinceT3_ = false;
+  hbOutstanding_ = false;
+  rtoEst_ = RtoEstimator(opt_.rtoInitial, opt_.rtoMin, opt_.rtoMax);
   t3_.stop();
   sackTimer_.stop();
+  hbTimer_.stop();
 }
 
 void Association::handleOutOfTheBlue(const PacketView& p) {
@@ -620,6 +686,8 @@ void Association::handleOutOfTheBlue(const PacketView& p) {
 void Association::onInit(const ChunkView& c, Clock::time_point now) {
   const auto v = InitChunkView::parse(c);
   if (!v || v->initiateTag == 0) return;  // §3.3.2: Initiate Tag 0 is discarded silently
+  // Our own INIT reflected back: answering it would associate us with ourselves.
+  if (v->initiateTag == localTag_ && (state_ == State::CookieWait || state_ == State::CookieEchoed)) return;
   if (v->outStreams == 0 || v->inStreams == 0) {
     const CauseTlv cause{Cause::InvalidMandatoryParameter, {}};
     sendAbort(v->initiateTag, false, {&cause, 1});
@@ -685,6 +753,7 @@ void Association::onInit(const ChunkView& c, Clock::time_point now) {
 void Association::onInitAck(const ChunkView& c, Clock::time_point now) {
   if (state_ != State::CookieWait) return;  // §5.2.3
   const auto v = InitChunkView::parse(c);
+  if (v && v->initiateTag == localTag_) return;  // our own INIT ACK reflected back
   if (!v) {
     const CauseTlv cause{Cause::ProtocolViolation, {}};
     sendAbort(localTag_, true, {&cause, 1});
@@ -725,7 +794,7 @@ void Association::onInitAck(const ChunkView& c, Clock::time_point now) {
   t1_.start(now, rto());
 }
 
-void Association::establish(const CookieState& c) {
+void Association::establish(const CookieState& c, Clock::time_point now) {
   localTag_ = c.localTag;
   peerTag_ = c.peerTag;
   localInitialTsn_ = c.localInitialTsn;
@@ -738,6 +807,7 @@ void Association::establish(const CookieState& c) {
   t5_.stop();
   cookie_.clear();
   state_ = State::Established;
+  armHeartbeat(now);
 }
 
 void Association::onCookieEcho(const PacketView& p, const ChunkView& c, Clock::time_point now) {
@@ -753,7 +823,7 @@ void Association::onCookieEcho(const PacketView& p, const ChunkView& c, Clock::t
   }
   const bool wasUp = state_ != State::Closed && state_ != State::CookieWait && state_ != State::CookieEchoed;
   const auto up = [&] {
-    establish(*cs);
+    establish(*cs, now);
     sendChunk(peerTag_, ChunkType::CookieAck, 0, {});
     notify(cb_.onConnected);
   };
@@ -773,24 +843,25 @@ void Association::onCookieEcho(const PacketView& p, const ChunkView& c, Clock::t
     return up();
   }
   if (localMatch && !peerMatch) {  // B: setup collision
-    establish(*cs);
+    establish(*cs, now);
     sendChunk(peerTag_, ChunkType::CookieAck, 0, {});
     if (!wasUp) notify(cb_.onConnected);
     return;
   }
   if (localMatch && peerMatch) {  // D: our COOKIE ACK was lost, or the collision's second cookie
-    if (!wasUp) establish(*cs);
+    if (!wasUp) establish(*cs, now);
     sendChunk(peerTag_, ChunkType::CookieAck, 0, {});
     if (!wasUp) notify(cb_.onConnected);
   }
   // C (a late cookie of an earlier INIT ACK) and every other combination: discarded.
 }
 
-void Association::onCookieAck() {
+void Association::onCookieAck(Clock::time_point now) {
   if (state_ != State::CookieEchoed) return;
   t1_.stop();
   cookie_.clear();
   state_ = State::Established;
+  armHeartbeat(now);
   notify(cb_.onConnected);
 }
 
@@ -800,7 +871,7 @@ void Association::onShutdown(const ChunkView& c, Clock::time_point now) {
     return;
   // §9.2: the peer stops sending; its cumulative TSN ack acknowledges our DATA like a SACK.
   const auto ack =
-      c.value.size() >= 4 ? tx_.onSack(get32(c.value), std::nullopt, GapRange()) : Retransmitter::SackResult{};
+      c.value.size() >= 4 ? tx_.onSack(get32(c.value), std::nullopt, GapRange(), now) : Retransmitter::SackResult{};
   if (state_ == State::ShutdownSent) {  // a SHUTDOWN collision
     state_ = State::ShutdownAckSent;
     sendShutdownAck();

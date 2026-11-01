@@ -18,8 +18,11 @@ struct Options {
   int maxInitRetransmissions = 8;  // Max.Init.Retransmits
   std::chrono::milliseconds rtoInitial{1000}, rtoMin{200}, rtoMax{60000};
   std::chrono::milliseconds validCookieLife{60000};
-  std::chrono::milliseconds delayedAckTimeout{200};  // RFC 9260 §6.2: at most 500 ms
-  std::optional<uint32_t> initialTsn;                // random when unset; set for reproducible tests only
+  std::chrono::milliseconds delayedAckTimeout{200};    // RFC 9260 §6.2: at most 500 ms
+  std::chrono::milliseconds heartbeatInterval{30000};  // HB.interval (§8.3); 0 turns heartbeats off
+  size_t maxSendBuffer = 4 * 1024 * 1024;              // send() beyond it: WouldBlock
+  size_t sendBufferLowWatermark = 0;                   // onBufferedAmountLow when the queue drains to it
+  std::optional<uint32_t> initialTsn;                  // random when unset; set for reproducible tests only
 };
 
 }  // namespace wa::sctp

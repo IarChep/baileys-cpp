@@ -21,6 +21,7 @@ class OursEndpoint final : public Endpoint {
                                },
                            .onAborted = [this](Error, std::string_view why) { aborted = std::string(why); },
                            .onClosed = [this] { closed = true; },
+                           .onBufferedAmountLow = [this] { ++bufferedLow; },
                        }) {}
 
   void deliver(std::span<const uint8_t> packet, Clock::time_point now) override { assoc.handleInbound(packet, now); }
@@ -30,6 +31,7 @@ class OursEndpoint final : public Endpoint {
 
   int connected = 0;
   bool closed = false;
+  int bufferedLow = 0;
   std::optional<std::string> aborted;
   std::vector<Message> messages;
   Association assoc;  // last: its callbacks write the members above

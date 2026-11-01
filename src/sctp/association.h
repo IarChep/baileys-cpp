@@ -10,6 +10,7 @@
 //
 // Callbacks run synchronously inside the calls that trigger them and may call
 // back into the Association (send, shutdown), but must not destroy it.
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <deque>
@@ -24,6 +25,7 @@
 #include "sctp/options.h"
 #include "sctp/reassembly.h"
 #include "sctp/retransmit.h"
+#include "sctp/rto.h"
 #include "sctp/send_queue.h"
 #include "sctp/tsn_tracker.h"
 #include "sctp/wire.h"
@@ -70,8 +72,9 @@ struct Callbacks {
 
 struct Metrics {
   uint64_t txPackets = 0, rxPackets = 0, retransmissions = 0;
-  uint32_t peerRwnd = 0, cwnd = 0;
+  uint32_t peerRwnd = 0, cwnd = 0, ssthresh = 0;
   size_t flightSize = 0;
+  std::chrono::microseconds srtt{}, rto{};
   uint16_t outboundStreams = 0, inboundStreams = 0;  // negotiated (§5.1.1)
 };
 
@@ -128,7 +131,10 @@ class Association {
   void onInit(const ChunkView& c, Clock::time_point now);
   void onInitAck(const ChunkView& c, Clock::time_point now);
   void onCookieEcho(const PacketView& p, const ChunkView& c, Clock::time_point now);
-  void onCookieAck();
+  void onCookieAck(Clock::time_point now);
+  void onHeartbeatAck(const ChunkView& c, Clock::time_point now);
+  void onHeartbeatTimer(Clock::time_point now);
+  void armHeartbeat(Clock::time_point now);
   void onShutdown(const ChunkView& c, Clock::time_point now);
   // DATA / I-DATA (§6.2); false when it aborted the association.
   bool onData(const ChunkView& c, bool& duplicate);
@@ -155,7 +161,7 @@ class Association {
   void sendShutdownAck();
   void sendChunk(uint32_t vtag, ChunkType type, uint8_t flags, std::span<const uint8_t> value);
   void sendAbort(uint32_t vtag, bool tBit, std::span<const CauseTlv> causes);
-  void establish(const CookieState& c);
+  void establish(const CookieState& c, Clock::time_point now);
   void close();                        // drops the TCB; the Association listens again
   void fail(std::string_view reason);  // close() + onAborted
   [[nodiscard]] Clock::duration rto() const;
@@ -169,7 +175,8 @@ class Association {
   uint32_t cookiePreservativeMs_ = 0;  // §5.2.6: asked for after a Stale Cookie error
   Bytes cookie_;                       // COOKIE-ECHOED: what to resend
   Timer t1_, t2_, t5_;                 // T1-init/T1-cookie, T2-shutdown, T5-shutdown-guard
-  Timer t3_, sackTimer_;               // T3-rtx, delayed SACK
+  Timer t3_, sackTimer_, hbTimer_;     // T3-rtx, delayed SACK, heartbeat
+  RtoEstimator rtoEst_{opt_.rtoInitial, opt_.rtoMin, opt_.rtoMax};
 
   // Data path.
   bool idata_ = false;  // RFC 8260: both sides announced I-DATA
@@ -181,7 +188,13 @@ class Association {
   int packetsSinceSack_ = 0;
   bool dataAcked_ = false;      // a SACK went out since the association came up
   bool fastRtxPacket_ = false;  // §7.2.4: the next packet may exceed cwnd
-  int errorCount_ = 0;          // §8.1: consecutive T3 expiries
+  int errorCount_ = 0;          // §8.1: consecutive T3 expiries / unanswered heartbeats
+  bool sackSinceT3_ = false;    // §6.1: zero-window probes answered by SACKs are not errors
+  // Heartbeat in flight (§8.3): its nonce, and whether data went out in the current period.
+  std::array<uint8_t, 8> hbNonce_{};
+  bool hbOutstanding_ = false, sentDataThisPeriod_ = false;
+  // Backpressure: the queue went above the low watermark; tell the user when it is back.
+  bool aboveLowWatermark_ = false, lowWatermarkPending_ = false;
   // ponytail: packets are built when queued and copied out; build in place at pollOutbound() when it shows in profiles.
   std::deque<Pending> outbox_;
   Metrics metrics_;

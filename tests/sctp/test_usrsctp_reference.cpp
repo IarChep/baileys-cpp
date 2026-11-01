@@ -124,6 +124,7 @@ TEST(Sctp, HandshakeUsrsctpToOurs) {
 // ------------------------------------------------------------------ differential: data delivery
 
 #include <algorithm>
+#include <cstdio>
 #include <map>
 #include <random>
 
@@ -203,4 +204,70 @@ TEST(Ref, DataDeliveryMatchesUsrsctp) {
       EXPECT_EQ(got.size(), w.size()) << "tx " << txKind << " rx " << rxKind;
       EXPECT_EQ(normalise(got), expected) << "tx " << txKind << " rx " << rxKind;
     }
+}
+
+// ------------------------------------------------------------------ differential: congestion control
+
+namespace {
+
+// Virtual seconds to move `total` bytes in 16 KiB messages over a 50 ms RTT link at `loss`.
+template <class Tx, class Rx>
+double transferSeconds(Tx& tx, Rx& rx, VirtualNet& net, size_t total, bool (*send)(Tx&, const wa::Bytes&),
+                       size_t (*received)(const Rx&)) {
+  using namespace std::chrono_literals;
+  const wa::Bytes msg(16 * 1024, 0x42);
+  const auto start = net.now();
+  size_t queued = 0;
+  while (received(rx) < total / msg.size()) {
+    while (queued < total / msg.size() && send(tx, msg)) ++queued;
+    net.runFor(5ms);
+    if (net.now() - start > 3600s) break;
+  }
+  return std::chrono::duration<double>(net.now() - start).count();
+}
+
+}  // namespace
+
+TEST(Ref, ThroughputUnderLossComparableToUsrsctp) {
+  using namespace wa::sctp;
+  using namespace std::chrono_literals;
+  constexpr size_t kTotal = 4 * 1024 * 1024;
+  for (const double loss : {0.01, 0.05}) {
+    const VirtualNet::Link link{.delay = 25ms, .loss = loss};
+    double ours = 0, usr = 0;
+    {
+      Options o;  // usrsctp's RTO defaults, so the comparison is about congestion control
+      o.rtoInitial = 3000ms;
+      o.rtoMin = 1000ms;
+      VirtualNet net(17);
+      OursEndpoint a(o), b(o);
+      net.attach(Side::A, a);
+      net.attach(Side::B, b);
+      net.setLink(Side::A, link);
+      net.setLink(Side::B, link);
+      a.assoc.connect(net.now());
+      net.runFor(20s);
+      ASSERT_EQ(b.connected, 1);
+      ours = transferSeconds<OursEndpoint, OursEndpoint>(
+          a, b, net, kTotal,
+          [](OursEndpoint& e, const wa::Bytes& m) { return e.assoc.send(0, Ppid::Binary, m) == Error::None; },
+          [](const OursEndpoint& e) { return e.messages.size(); });
+    }
+    {
+      VirtualNet net(17);
+      UsrsctpEndpoint a(UsrsctpEndpoint::Role::Client, net.now()), b(UsrsctpEndpoint::Role::Server, net.now());
+      net.attach(Side::A, a);
+      net.attach(Side::B, b);
+      net.setLink(Side::A, link);
+      net.setLink(Side::B, link);
+      a.connect();
+      net.runFor(20s);
+      ASSERT_TRUE(b.established());
+      usr = transferSeconds<UsrsctpEndpoint, UsrsctpEndpoint>(
+          a, b, net, kTotal, [](UsrsctpEndpoint& e, const wa::Bytes& m) { return e.send(0, 53, m); },
+          [](const UsrsctpEndpoint& e) { return e.messages().size(); });
+    }
+    std::printf("loss %.0f %%: ours %.1f s, usrsctp %.1f s (goodput ratio %.2f)\n", loss * 100, ours, usr, usr / ours);
+    EXPECT_GE(usr / ours, 0.9) << "loss " << loss;
+  }
 }

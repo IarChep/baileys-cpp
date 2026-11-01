@@ -29,7 +29,7 @@ Translation rules:
 | DM (duplicated messages) | `dm_tests.cpp` | 15 pass |
 | E (errors) | `e_tests.cpp` | 6 pass |
 | BDC (bundling), D (data), A (acknowledgement), M (miscellaneous) | `data_tests.cpp` | 8 + 12 + 3 + 4 pass |
-| RT (retransmission timer), FH (fault handling) | — | Task 5 |
+| RT (retransmission timer), FH (fault handling) | `rt_fh_tests.cpp` | 2 + 7 pass; `RT_I_11_3` (two destination addresses) and `FH_O_5_3_5` (multicast source) N/A |
 | multi-homing TPs | — | N/A: single-homed over one DTLS/UDP path |
 
 Deviations from the scripts:

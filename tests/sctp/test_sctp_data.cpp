@@ -321,7 +321,9 @@ TEST(Sctp, FastRetransmitOnThirdMissIndication) {
 
 // §6.3.2 R3: an acknowledgement that advances the cumulative TSN restarts T3 for what is left.
 TEST(Sctp, T3RestartsWhenCumAckAdvances) {
-  PacketScript s;  // RTO.Initial 1 s
+  Options o;
+  o.rtoMin = o.rtoMax = o.rtoInitial;  // RTO pinned at 1 s whatever the RTT
+  PacketScript s(o);
   s.establishActive(1);
   ASSERT_EQ(s.assoc().send(0, Ppid::Binary, Bytes(100, 1)), Error::None);
   s.expect(ChunkType::Data);
