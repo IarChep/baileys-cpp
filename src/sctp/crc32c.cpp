@@ -49,7 +49,7 @@ uint32_t softwareUpdate(uint32_t crc, const uint8_t* p, size_t n) noexcept {
     p += 8;
     n -= 8;
   }
-  while (n--) crc = (crc >> 8) ^ kTables[0][(crc ^ *p++) & 0xff];
+  for (; n > 0; --n) crc = (crc >> 8) ^ kTables[0][(crc ^ *p++) & 0xff];
   return crc;
 }
 
@@ -66,7 +66,7 @@ uint32_t softwareUpdate(uint32_t crc, const uint8_t* p, size_t n) noexcept {
   }
   crc = static_cast<uint32_t>(c);
 #endif
-  while (n--) crc = _mm_crc32_u8(crc, *p++);
+  for (; n > 0; --n) crc = _mm_crc32_u8(crc, *p++);
   return crc;
 }
 bool detectHardware() noexcept { return __builtin_cpu_supports("sse4.2"); }
@@ -79,7 +79,7 @@ bool detectHardware() noexcept { return __builtin_cpu_supports("sse4.2"); }
     p += 8;
     n -= 8;
   }
-  while (n--) crc = __crc32cb(crc, *p++);
+  for (; n > 0; --n) crc = __crc32cb(crc, *p++);
   return crc;
 }
 bool detectHardware() noexcept { return (getauxval(AT_HWCAP) & HWCAP_CRC32) != 0; }
