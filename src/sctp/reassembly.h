@@ -25,6 +25,11 @@ class Reassembly {
  public:
   explicit Reassembly(size_t maxMessageSize) : maxMessageSize_(maxMessageSize) {}
 
+  // What one stored fragment or waiting message costs besides its payload
+  // (map node, bookkeeping): counted in bytesHeld() so that many tiny chunks
+  // cannot hold more memory than the receive window allows.
+  static constexpr size_t kEntryOverhead = 64;
+
   enum class Result : uint8_t { Ok, TooLarge };
   // `tsn64` is the chunk's TSN unwrapped by the caller, > 0 (DATA fragments
   // are ordered by TSN). TooLarge: a message grew past maxMessageSize.
@@ -35,7 +40,8 @@ class Reassembly {
   [[nodiscard]] bool hasReady() const noexcept { return !ready_.empty(); }
   Message popReady();
 
-  [[nodiscard]] size_t bytesHeld() const noexcept { return held_; }  // fragments + messages waiting for order
+  // Fragments + messages waiting for their turn, each with kEntryOverhead.
+  [[nodiscard]] size_t bytesHeld() const noexcept { return held_; }
   void clear();
 
  private:

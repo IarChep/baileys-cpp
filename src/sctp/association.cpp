@@ -525,8 +525,11 @@ bool Association::onData(const ChunkView& c, bool& duplicate) {
     return false;
   }
   const uint32_t before = rx_.cumAck();
-  // §6.2: no room in the receive window - drop it, unless it is the one everything waits for.
-  if (tsn != tsnNext(before) && reasm_.bytesHeld() + payload.size() > opt_.aRwnd) return true;
+  // §6.2: no room in the receive window - drop it. The next expected TSN may go
+  // one MTU over (it is what the held data waits for, and §6.1 A lets the peer
+  // probe with it); nothing goes past that, whatever its TSN.
+  const size_t limit = opt_.aRwnd + (tsn == tsnNext(before) ? opt_.mtu : 0);
+  if (reasm_.bytesHeld() + payload.size() + Reassembly::kEntryOverhead > limit) return true;
   switch (rx_.observe(tsn)) {
     case TsnTracker::Seen::Duplicate: duplicate = true; return true;
     case TsnTracker::Seen::TooFar: return true;

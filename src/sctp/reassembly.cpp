@@ -27,14 +27,14 @@ void Reassembly::complete(Message m, uint64_t seq, bool idata) {
   auto& waiting = idata ? s.waitingMid : s.waitingSsn;
   if (seq < next) return;  // delivered already
   if (seq != next) {
-    held_ += m.data.size();
-    waiting.emplace(seq, std::move(m));
+    const size_t cost = m.data.size() + kEntryOverhead;
+    if (waiting.try_emplace(seq, std::move(m)).second) held_ += cost;
     return;
   }
   ready_.push_back(std::move(m));
   ++next;
   for (auto it = waiting.find(next); it != waiting.end(); it = waiting.find(++next)) {
-    held_ -= it->second.data.size();
+    held_ -= it->second.data.size() + kEntryOverhead;
     ready_.push_back(std::move(it->second));
     waiting.erase(it);
   }
@@ -55,7 +55,7 @@ Reassembly::Result Reassembly::add(const DataChunkView& c, uint64_t tsn64) {
                                         Bytes(c.payload.begin(), c.payload.end())})
            .second)
     return Result::Ok;
-  held_ += c.payload.size();
+  held_ += c.payload.size() + kEntryOverhead;
 
   // §6.9: a message is a run of consecutive TSNs from a B fragment to an E fragment.
   // ponytail: walks the run on every fragment, O(n^2) per message; index runs if 256 KiB messages show in profiles.
@@ -82,7 +82,7 @@ Reassembly::Result Reassembly::add(const DataChunkView& c, uint64_t tsn64) {
     auto node = dataFragments_.extract(t);
     m.data.insert(m.data.end(), node.mapped().payload.begin(), node.mapped().payload.end());
   }
-  held_ -= size;
+  held_ -= size + (last - first + 1) * kEntryOverhead;
   complete(std::move(m), ssn64, false);
   return Result::Ok;
 }
@@ -105,7 +105,7 @@ Reassembly::Result Reassembly::add(const IDataChunkView& c) {
                                       c.ending, Bytes(c.payload.begin(), c.payload.end())})
            .second)
     return Result::Ok;
-  held_ += c.payload.size();
+  held_ += c.payload.size() + kEntryOverhead;
   size_t size = 0;
   for (const auto& [f, frag] : frags) size += frag.payload.size();
   if (size > maxMessageSize_) return Result::TooLarge;
@@ -116,7 +116,7 @@ Reassembly::Result Reassembly::add(const IDataChunkView& c) {
   Message m{c.stream, frags.begin()->second.ppid, c.unordered, {}};
   m.data.reserve(size);
   for (const auto& [f, frag] : frags) m.data.insert(m.data.end(), frag.payload.begin(), frag.payload.end());
-  held_ -= size;
+  held_ -= size + frags.size() * kEntryOverhead;
   s.idata.erase({c.unordered, c.mid});
   complete(std::move(m), mid64, true);
   return Result::Ok;

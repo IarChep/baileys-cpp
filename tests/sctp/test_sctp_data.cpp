@@ -332,3 +332,30 @@ TEST(Sctp, T3RestartsWhenCumAckAdvances) {
   s.expectNothingFor(999ms);  // not at 1 s: T3 restarted at 0.9 s
   EXPECT_EQ(be32(s.expect(ChunkType::Data, 1ms).chunk().value), s.cumAck(2));
 }
+
+// Security review: data that can never be delivered must not grow memory without
+// bound, whatever TSN it carries. Each case keeps every chunk at cum ack + 1.
+TEST(Sctp, UndeliverableDataStaysWithinTheReceiveWindow) {
+  Options o;
+  o.aRwnd = 64 * 1024;
+  const auto flood = [&](auto chunkFor) {
+    PacketScript s(o);
+    s.establishPassive(1);
+    uint32_t lastCum = 0;
+    for (uint32_t tsn = 1; tsn <= 20000; ++tsn) {
+      s.inject(chunkFor(tsn));
+      s.discardSent();
+    }
+    s.advance(1s);
+    s.inject(chunkFor(20001));
+    const Sent ack = s.expect(ChunkType::Sack, 0ms, 1s);
+    lastCum = be32(ack.chunk().value);
+    return lastCum;
+  };
+  // Middle fragments of a message whose first fragment never comes.
+  EXPECT_LT(flood([](uint32_t tsn) { return data(tsn, 0, 0, 0, Bytes(1000, 'm'), 0); }), 200u);
+  // The same with 1-byte fragments: container overhead counts too.
+  EXPECT_LT(flood([](uint32_t tsn) { return data(tsn, 0, 0, 0, Bytes(1, 'm'), 0); }), 2000u);
+  // Complete ordered messages that wait forever for SSN 0.
+  EXPECT_LT(flood([](uint32_t tsn) { return data(tsn, 0, static_cast<uint16_t>(tsn), 0, Bytes(1000, 'w')); }), 200u);
+}
