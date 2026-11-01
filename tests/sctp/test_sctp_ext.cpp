@@ -287,6 +287,30 @@ TEST(Reconfig, RequestWaitsForTheStreamsDataInFlight) {
   s.expect(ChunkType::ReConfig);
 }
 
+// What was sent before resetStreams() goes first, with its old SSN; what comes after waits.
+TEST(Reconfig, DataQueuedBeforeTheResetGoesFirst) {
+  PacketScript s;
+  s.connect();
+  s.expect(ChunkType::Init);
+  s.inject(initAck(2, 4, 4, 1, {stateCookie4(), tlv(kParamSupportedExtensions, {0x82})}, 100000));
+  s.expect(ChunkType::CookieEcho);
+  s.inject(cookieAck());
+  ASSERT_EQ(s.assoc().send(0, Ppid::Binary, Bytes(10, 1)), Error::None);
+  const uint16_t streams[] = {0};
+  ASSERT_EQ(s.assoc().resetStreams(streams), Error::None);
+  ASSERT_EQ(s.assoc().send(0, Ppid::Binary, Bytes(20, 2)), Error::None);
+  const Sent first = s.expect(ChunkType::Data);
+  EXPECT_EQ(DataChunkView::parse(first.chunk().view())->payload.size(), 10u);
+  s.expectNothingFor(10ms);
+  s.inject(sack(s.cumAck(1), 100000));
+  const Sent r = s.expect(ChunkType::ReConfig);
+  s.inject(reconfig(param16(kParamReconfigResponse, {be32(tlvsOf(r.chunk().value).at(0).second), 1})));
+  const Sent second = s.expect(ChunkType::Data);
+  const auto v = DataChunkView::parse(second.chunk().view());
+  EXPECT_EQ(v->payload.size(), 20u);
+  EXPECT_EQ(v->ssn, 0);
+}
+
 TEST(Reconfig, PeerInitiatedResetDelivered) {
   PacketScript s;
   s.inject(init(1, 4, 4, 1, {tlv(kParamSupportedExtensions, {0x82})}));

@@ -367,3 +367,80 @@ TEST(Ref, StreamResetInteropWithUsrsctp) {
   ASSERT_EQ(m.ours.messages.size(), 4u);
   EXPECT_EQ(m.ours.messages.back().data, wa::Bytes(10, 8));
 }
+
+// ------------------------------------------------------------------ interop: data channels
+
+#include "sctp/datachannel.h"
+
+// usrsctp plays the DTLS server's side of RFC 8832 by hand (what programs/datachan_serv.c does).
+TEST(Ref, DataChannelInteropWithUsrsctp) {
+  using namespace wa::sctp;
+  using namespace std::chrono_literals;
+  struct Ours final : Endpoint {
+    Ours() : assoc(Options{}, {}), mux(assoc, true) {}
+    void deliver(std::span<const uint8_t> p, Clock::time_point n) override { assoc.handleInbound(p, n); }
+    std::optional<Clock::time_point> deadline() override { return assoc.nextTimeout(); }
+    void fire(Clock::time_point n) override { assoc.handleTimeout(n); }
+    size_t drain(std::span<uint8_t> o, Clock::time_point n) override { return assoc.pollOutbound(o, n); }
+    Association assoc;
+    DataChannelMux mux;
+  } ours;
+  VirtualNet net(29);
+  UsrsctpEndpoint usr(UsrsctpEndpoint::Role::Server, net.now());
+  net.attach(Side::A, ours);
+  net.attach(Side::B, usr);
+  net.setLink(Side::A, {.delay = 10ms});
+  net.setLink(Side::B, {.delay = 10ms});
+  std::vector<DataChannel*> remote;
+  std::vector<wa::Bytes> got;
+  ours.mux.onRemoteChannel = [&](DataChannel& c) {
+    remote.push_back(&c);
+    c.onMessage = [&](std::span<const uint8_t> d, bool) { got.emplace_back(d.begin(), d.end()); };
+  };
+  DataChannel* c = ours.mux.open({.label = "a"});
+  ASSERT_TRUE(c);
+  bool opened = false, closed = false;
+  c->onOpen = [&] { opened = true; };
+  c->onClose = [&] { closed = true; };
+  c->onMessage = [&](std::span<const uint8_t> d, bool) { got.emplace_back(d.begin(), d.end()); };
+  ours.assoc.connect(net.now());
+  net.runFor(1s);
+  ASSERT_TRUE(usr.established());
+
+  // Our OPEN reaches usrsctp intact; it answers ACK.
+  ASSERT_EQ(usr.messages().size(), 1u);
+  EXPECT_EQ(usr.messages()[0].ppid, 50u);
+  EXPECT_EQ(usr.messages()[0].stream, 0);
+  EXPECT_EQ(usr.messages()[0].data, (wa::Bytes{0x03, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 'a'}));
+  ASSERT_TRUE(usr.send(0, 50, {0x02}));
+  net.runFor(1s);
+  EXPECT_TRUE(opened);
+
+  // Text and binary both ways.
+  ASSERT_EQ(c->send(wa::Bytes{'x'}, false), Error::None);
+  ASSERT_TRUE(usr.send(0, 53, {7, 8}));
+  net.runFor(1s);
+  ASSERT_EQ(usr.messages().size(), 2u);
+  EXPECT_EQ(usr.messages()[1].ppid, 51u);
+  ASSERT_EQ(got.size(), 1u);
+  EXPECT_EQ(got[0], (wa::Bytes{7, 8}));
+
+  // usrsctp opens a channel on an odd id; we ACK.
+  ASSERT_TRUE(usr.send(1, 50, {0x03, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 's'}));
+  net.runFor(1s);
+  ASSERT_EQ(remote.size(), 1u);
+  EXPECT_EQ(remote[0]->init().label, "s");
+  ASSERT_EQ(usr.messages().size(), 3u);
+  EXPECT_EQ(usr.messages()[2].ppid, 50u);
+  EXPECT_EQ(usr.messages()[2].data, wa::Bytes{0x02});
+
+  // Closing: our outgoing reset reaches usrsctp, whose reset back closes the channel here.
+  c->close();
+  net.runFor(1s);
+  ASSERT_EQ(usr.incomingResets().size(), 1u);
+  EXPECT_EQ(usr.incomingResets()[0], std::vector<uint16_t>{0});
+  EXPECT_FALSE(closed);
+  ASSERT_TRUE(usr.resetOutgoing({0}));
+  net.runFor(1s);
+  EXPECT_TRUE(closed);
+}

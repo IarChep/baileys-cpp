@@ -1,6 +1,8 @@
 #pragma once
 // Tunables of an SCTP association. Defaults are RFC 9260 §16's, except the
-// WebRTC ones (RFC 8831 §6): MTU 1200, 65535 streams each way, RTO.Min 200 ms.
+// WebRTC ones (RFC 8831 §6): MTU 1200, 65535 streams each way, and RTO.Min 400 ms
+// (dcsctp's): under the RFC's 1 s, but above the peer's 200 ms delayed SACK plus
+// an RTT, or every lone message is retransmitted for nothing.
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -20,7 +22,7 @@ struct Options {
   size_t maxMessageSize = 256 * 1024;
   int maxRetransmissions = 10;     // Association.Max.Retrans
   int maxInitRetransmissions = 8;  // Max.Init.Retransmits
-  std::chrono::milliseconds rtoInitial{1000}, rtoMin{200}, rtoMax{60000};
+  std::chrono::milliseconds rtoInitial{1000}, rtoMin{400}, rtoMax{60000};
   std::chrono::milliseconds validCookieLife{60000};
   std::chrono::milliseconds delayedAckTimeout{200};    // RFC 9260 §6.2: at most 500 ms
   std::chrono::milliseconds heartbeatInterval{30000};  // HB.interval (§8.3); 0 turns heartbeats off

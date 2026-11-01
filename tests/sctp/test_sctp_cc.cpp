@@ -252,5 +252,18 @@ TEST(Sctp, ForgedHeartbeatAckIgnored) {
   s.advance(40ms);
   s.inject({{ChunkType::HeartbeatAck, 0, hb.chunk().value}});
   EXPECT_EQ(s.assoc().metrics().srtt, us(40'000));
-  EXPECT_EQ(s.assoc().metrics().rto, us(200'000));  // 40 + 4 x 20 ms, below RTO.Min
+  EXPECT_EQ(s.assoc().metrics().rto, us(400'000));  // 40 + 4 x 20 ms, below RTO.Min
+}
+
+// A lone message after idle: the peer delays its SACK by 200 ms. RTO must allow for that,
+// or every such message is retransmitted for nothing and cwnd collapses to one MTU.
+TEST(Sctp, LoneMessagesAreNotRetransmitted) {
+  Pair p(6, {.delay = 25ms});
+  for (int i = 0; i < 20; ++i) {
+    ASSERT_EQ(p.a.assoc.send(0, Ppid::Binary, Bytes(100, 1)), Error::None);
+    p.net.runFor(1s);
+  }
+  EXPECT_EQ(p.b.messages.size(), 20u);
+  EXPECT_EQ(p.a.assoc.metrics().retransmissions, 0u);
+  EXPECT_GT(p.a.assoc.metrics().cwnd, 1200u);
 }

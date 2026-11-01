@@ -295,8 +295,8 @@ Error Association::resetStreams(std::span<const uint16_t> streams) noexcept {
   if (!(peerExtensions_ & kExtReconfig)) return Error::InvalidArgument;  // the peer cannot do it
   for (uint16_t s : streams)
     if (s >= metrics_.outboundStreams) return Error::InvalidArgument;
-  // §5.1.2: nothing new goes out on them until the reset is done; the request
-  // leaves once their current messages are fully cut (maybeStartReset).
+  // §5.1.2: what is queued now still goes first; anything sent from here on waits
+  // for the reset, and the request leaves once the rest is out (maybeStartReset).
   for (uint16_t s : streams)
     if (std::ranges::find(resetsWanted_, s) == resetsWanted_.end()) resetsWanted_.push_back(s);
   sendq_.pause(streams);
@@ -312,7 +312,7 @@ void Association::maybeStartReset(Clock::time_point now) {
   // Only once nothing of these streams is in flight: a FORWARD-TSN could otherwise repeat
   // an old SSN / MID after the peer reset the stream, and it would skip the new message.
   for (uint16_t s : resetsWanted_)
-    if (sendq_.midMessage(s) || tx_.hasInFlight(s)) return;
+    if (!sendq_.drained(s) || tx_.hasInFlight(s)) return;
   resetInFlight_ =
       ResetRequest{nextReconfigSeq_, tsnNext(tx_.nextTsn(), 0xffffffffu), std::exchange(resetsWanted_, {})};
   nextReconfigSeq_ = tsnNext(nextReconfigSeq_);

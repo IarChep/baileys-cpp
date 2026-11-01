@@ -53,12 +53,12 @@ class SendQueue {
   // Size of the payload the next call would produce, without cutting it.
   [[nodiscard]] std::optional<size_t> peekSize(size_t maxPayload, bool idata) const;
 
-  // Stream reset (RFC 6525 §5.1.2): a paused stream finishes the message it is
-  // in the middle of, then sends nothing until resumed.
+  // Stream reset (RFC 6525 §5.1.2): a paused stream still sends what was queued
+  // before pause(), then nothing until resumed.
   void pause(std::span<const uint16_t> streams);
   void resume(std::span<const uint16_t> streams);
-  [[nodiscard]] bool midMessage(uint16_t stream) const;  // a message of it is partly cut
-  void resetSequence(uint16_t stream);                   // SSN / MID back to 0
+  [[nodiscard]] bool drained(uint16_t stream) const;  // nothing left to send before the reset
+  void resetSequence(uint16_t stream);                // SSN / MID back to 0
 
   // PR-SCTP: drops the queued messages whose lifetime has ended, except the
   // partly sent ones: those are returned, for the caller to abandon and discard.
@@ -74,8 +74,8 @@ class SendQueue {
   struct Stream {
     std::deque<std::shared_ptr<OutMessage>> queue;
     uint16_t priority = 256;
-    uint64_t finish = 0;  // WFQ virtual finish time
-    bool paused = false;
+    uint64_t finish = 0;                 // WFQ virtual finish time
+    std::optional<uint64_t> pausedFrom;  // messages of this order or later wait
     uint16_t nextSsn = 0;
     uint32_t nextMid = 0, nextUnorderedMid = 0;
     size_t buffered = 0;

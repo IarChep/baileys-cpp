@@ -32,17 +32,18 @@ size_t SendQueue::buffered(uint16_t stream) const {
   return it == streams_.end() ? 0 : it->second.buffered;
 }
 
-bool SendQueue::midMessage(uint16_t stream) const {
+bool SendQueue::drained(uint16_t stream) const {
   const auto it = streams_.find(stream);
-  return it != streams_.end() && !it->second.queue.empty() && it->second.queue.front()->cut > 0;
+  return it == streams_.end() || !eligible(it->second);
 }
 
 void SendQueue::pause(std::span<const uint16_t> streams) {
-  for (uint16_t s : streams) streams_[s].paused = true;
+  for (uint16_t s : streams)
+    if (auto& from = streams_[s].pausedFrom; !from) from = order_;
 }
 
 void SendQueue::resume(std::span<const uint16_t> streams) {
-  for (uint16_t s : streams) streams_[s].paused = false;
+  for (uint16_t s : streams) streams_[s].pausedFrom.reset();
 }
 
 void SendQueue::resetSequence(uint16_t stream) {
@@ -51,7 +52,9 @@ void SendQueue::resetSequence(uint16_t stream) {
   s.nextMid = s.nextUnorderedMid = 0;
 }
 
-bool SendQueue::eligible(const Stream& s) const { return !s.queue.empty() && (!s.paused || s.queue.front()->cut > 0); }
+bool SendQueue::eligible(const Stream& s) const {
+  return !s.queue.empty() && (!s.pausedFrom || s.queue.front()->order < *s.pausedFrom);
+}
 
 std::optional<uint16_t> SendQueue::pick(bool idata) const {
   if (!idata && current_) return current_;  // DATA: finish the message first (§6.9)

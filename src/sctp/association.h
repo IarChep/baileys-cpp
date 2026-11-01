@@ -85,6 +85,8 @@ class Association {
  public:
   Association(const Options& options, Callbacks callbacks) noexcept;
 
+  // Replaces the callbacks (a DataChannelMux takes them over).
+  void setCallbacks(Callbacks callbacks) noexcept { cb_ = std::move(callbacks); }
   void connect(Clock::time_point now) noexcept;  // active side: send INIT
   void handleInbound(std::span<const uint8_t> packet, Clock::time_point now) noexcept;
   void handleTimeout(Clock::time_point now) noexcept;
