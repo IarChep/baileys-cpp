@@ -409,3 +409,58 @@ TEST(MlowSigMode, MatchesWasm) {
     EXPECT_EQ(vs > 0.0f && r.at("cav").integer() != 0 ? 1 : 0, r.at("voiced").integer()) << i;
   }
 }
+
+// ---- smpl_pitch_enc ----
+
+#include "voip/mlow/analysis_pitch.h"
+
+TEST(MlowPitch, MatchesCGroundTruth) {
+  MLOW_NEED_FIXTURE("pitchio_ground_truth.cbor.zst");
+  const Cbor recs = fixtures::loadCbor("pitchio_ground_truth.cbor.zst");
+  ASSERT_GE(recs.size(), 30u);
+  PitchEstState st;
+  float maxPc = 0, maxAvg = 0, maxHarm = 0;
+  int checked = 0;
+  for (const Cbor& r : recs.array()) {
+    const bool cav = r.at("cav").integer() != 0;
+    st.prevLagblk = static_cast<int>(r.at("prev_lagblk").integer());
+    st.prevLagidx = static_cast<int>(r.at("prev_lagidx").integer());
+    const auto ltp = farr<kMaxLtpBufLen>(r.at("ltp_buf"));
+    const PitchEstimate res = estimatePitch(st, ltp, farr<kFLen>(r.at("F2")), cav,
+                                            {.survivors = 24, .previousWeight = 0.7981f, .deltaWeight = 0.1439f});
+    if (!cav) continue;
+    maxPc = std::max(maxPc, std::fabs(res.pitchcorr - static_cast<float>(r.at("pitchcorr").number())));
+    maxAvg = std::max(maxAvg, std::fabs(res.avgLag - static_cast<float>(r.at("avg_lag").number())));
+    maxHarm = std::max(maxHarm, std::fabs(res.harmStrength - static_cast<float>(r.at("harm").number())));
+    for (size_t sf = 0; sf < 8; ++sf) EXPECT_EQ(res.laginds[sf], r.at("laginds")[sf].integer()) << checked;
+    EXPECT_EQ(res.blocksegIdx, r.at("blockseg_idx").integer()) << checked;
+    ++checked;
+  }
+  EXPECT_GE(checked, 20);
+  EXPECT_LT(maxPc, 1e-3f);
+  EXPECT_LT(maxAvg, 1e-3f);
+  EXPECT_LT(maxHarm, 0.05f);
+}
+
+TEST(MlowPitch, MatchesWasm) {
+  MLOW_NEED_FIXTURE("wasm_pitch.cbor.zst");
+  const Cbor recs = fixtures::loadCbor("wasm_pitch.cbor.zst");
+  ASSERT_EQ(recs.size(), 330u);
+  for (size_t i = 0; i < recs.size(); ++i) {
+    const Cbor& r = recs[i];
+    PitchEstState st{.prevLag = static_cast<float>(r.at("prev_lag").number()),
+                     .prevPitchCorr = static_cast<float>(r.at("prev_pitch_corr").number()),
+                     .prevLagblk = static_cast<int>(r.at("prev_lagblk").integer()),
+                     .prevLagidx = static_cast<int>(r.at("prev_lagidx").integer())};
+    const PitchEstimate res =
+        estimatePitch(st, farr<kMaxLtpBufLen>(r.at("ltp_buf")), farr<kFLen>(r.at("F2")), r.at("cav").integer() != 0,
+                      {.survivors = static_cast<int>(r.at("numstates").integer()),
+                       .lowComplexity = r.at("low_complexity").integer() != 0,
+                       .lowRate = r.at("low_rate").integer() != 0});
+    EXPECT_NEAR(res.pitchcorr, r.at("pitchcorr").number(), 1e-3) << i;
+    EXPECT_NEAR(res.avgLag, r.at("avg_lag").number(), 1e-3) << i;
+    EXPECT_NEAR(res.harmStrength, r.at("harm").number(), 0.05) << i;
+    for (size_t sf = 0; sf < 8; ++sf) EXPECT_EQ(res.laginds[sf], r.at("laginds")[sf].integer()) << i;
+    EXPECT_EQ(res.blocksegIdx, r.at("blockseg_idx").integer()) << i;
+  }
+}
