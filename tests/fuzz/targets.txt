@@ -8,3 +8,4 @@ sctp_packet src/sctp/wire src/sctp/crc32c
 sctp_assoc src/sctp/association src/sctp/cookie src/sctp/options
 sctp_pair src/sctp
 dcep src/sctp/datachannel
+mlow_range src/voip/mlow/range_coder src/voip/mlow/packet

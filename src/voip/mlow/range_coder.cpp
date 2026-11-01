@@ -46,6 +46,11 @@ uint32_t RangeDecoder::readByteFromEnd() noexcept {
 }
 
 void RangeDecoder::normalize() noexcept {
+  // rng 0 (only from a CDF that is not monotone) would loop forever, in Rust too.
+  if (rng_ == 0) [[unlikely]] {
+    err_ = 1;
+    rng_ = 1;
+  }
   while (rng_ <= kCodeBot) {
     nbitsTotal_ += kSymBitsInt;
     rng_ <<= kSymBits;
@@ -84,9 +89,9 @@ uint32_t RangeDecoder::decodeRawSymbol(uint32_t nbits) noexcept {
 }
 
 void RangeDecoder::update(uint32_t fl, uint32_t fh, uint32_t ft) noexcept {
-  const uint32_t s = wrappingMul(ext_, ft - fh);
+  const uint32_t s = wrappingMul(ext_, wrappingSub(ft, fh));
   val_ = wrappingSub(val_, s);
-  rng_ = fl > 0 ? wrappingMul(ext_, fh - fl) : wrappingSub(rng_, s);
+  rng_ = fl > 0 ? wrappingMul(ext_, wrappingSub(fh, fl)) : wrappingSub(rng_, s);
   normalize();
 }
 
@@ -140,7 +145,8 @@ int decodeCdfWith(RangeDecoder& d, int& err, size_t n, At at) {
   const uint32_t target = base + d.decode(ft);
   size_t k = 0;
   while (k < n - 1 && at(k + 1) <= target) ++k;
-  d.update(at(k) - base, at(k + 1) - base, ft);
+  // A CDF that is not monotone wraps here as in the Rust release build (tables never are).
+  d.update(wrappingSub(at(k), base), wrappingSub(at(k + 1), base), ft);
   return static_cast<int>(k);
 }
 
@@ -250,6 +256,10 @@ void RangeEncoder::carryOut(int c) noexcept {
 }
 
 void RangeEncoder::normalize() noexcept {
+  if (rng_ == 0) [[unlikely]] {  // as in RangeDecoder::normalize
+    err_ = -1;
+    rng_ = 1;
+  }
   while (rng_ <= kCodeBot) {
     carryOut(static_cast<int>(val_ >> kCodeShift));
     val_ = shl(val_, kSymBits) & (kCodeTop - 1);

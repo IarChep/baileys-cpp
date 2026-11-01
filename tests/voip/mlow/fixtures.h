@@ -5,11 +5,14 @@
 #include <cstdint>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <variant>
 #include <vector>
+
+struct yyjson_doc;
 
 namespace wa::voip::mlow::test {
 
@@ -44,6 +47,8 @@ std::vector<uint8_t> readFile(const std::filesystem::path& p);
 std::vector<uint8_t> zstdDecompress(const std::vector<uint8_t>& compressed);
 Cbor loadCbor(std::string_view name);  // name.cbor.zst
 std::vector<int16_t> loadRawS16(std::string_view name);
+using JsonDoc = std::unique_ptr<yyjson_doc, void (*)(yyjson_doc*)>;
+JsonDoc loadJson(std::string_view name);  // throws on a missing file or bad JSON
 
 }  // namespace fixtures
 

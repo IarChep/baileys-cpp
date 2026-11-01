@@ -105,6 +105,10 @@ TEST(MlowTables, CcMatchesRust) {
     for (int c = 1; c <= kMaxPulsesPerSf; ++c) runlen.each(t.runlenCmf(oct, c));
   }
   EXPECT_EQ(runlen.h, 0x0d48e2359e71db1full);
+  EXPECT_TRUE(t.runlenCmf(0, 1).empty());
+  EXPECT_TRUE(t.runlenCmf(kRunlenTables + 1, 1).empty());
+  EXPECT_TRUE(t.runlenCmf(1, 0).empty());
+  EXPECT_TRUE(t.runlenCmf(1, kMaxPulsesPerSf + 1).empty());
 }
 
 TEST(MlowTables, HeapWindowMatchesRust) {

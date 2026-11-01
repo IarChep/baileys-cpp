@@ -105,7 +105,9 @@ struct Cc {
     if (total < 1 || total > kSplitTables) return {};
     return {split + splitOff[total - 1], splitOff[total] - splitOff[total - 1]};
   }
+  // Empty out of range (where Rust panics): decodeCdf on it is an error, not a read.
   [[nodiscard]] std::span<const uint16_t> runlenCmf(int oct, int c) const noexcept {
+    if (oct < 1 || oct > kRunlenTables || c < 1 || c > kMaxPulsesPerSf) return {};
     const auto len = static_cast<size_t>(oct * 8 + 1);
     return {runlen + runlenOff[oct - 1] + static_cast<size_t>(c - 1) * len, len};
   }

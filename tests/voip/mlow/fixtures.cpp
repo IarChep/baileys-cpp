@@ -1,5 +1,6 @@
 #include "fixtures.h"
 
+#include <yyjson.h>
 #include <zstd.h>
 
 #include <bit>
@@ -205,6 +206,15 @@ std::vector<int16_t> loadRawS16(std::string_view name) {
   for (size_t i = 0; i < out.size(); ++i)
     out[i] = static_cast<int16_t>(static_cast<uint16_t>(b[2 * i]) | static_cast<uint16_t>(b[2 * i + 1]) << 8);
   return out;
+}
+
+JsonDoc loadJson(std::string_view name) {
+  const auto p = path(name);
+  if (!p) throw std::runtime_error("no fixture " + std::string(name));
+  const auto b = readFile(*p);
+  yyjson_doc* d = yyjson_read(reinterpret_cast<const char*>(b.data()), b.size(), 0);
+  if (!d) throw std::runtime_error("bad JSON in " + std::string(name));
+  return {d, yyjson_doc_free};
 }
 
 }  // namespace fixtures

@@ -14,10 +14,10 @@ if(NOT BAILEYS_ZSTD_LIBRARY)
   return()
 endif()
 
-add_executable(mlow_tests test_mlow_fixtures.cpp test_mlow_math.cpp test_mlow_range_coder.cpp test_mlow_tables.cpp fixtures.cpp rust_ref.cpp)
+add_executable(mlow_tests test_mlow_fixtures.cpp test_mlow_math.cpp test_mlow_range_coder.cpp test_mlow_tables.cpp test_mlow_packet.cpp fixtures.cpp rust_ref.cpp)
 target_include_directories(mlow_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/src)
 target_compile_definitions(mlow_tests PRIVATE WA_MLOW_FIXTURE_DIR="${MLOW_FIXTURE_DIR}")
-target_link_libraries(mlow_tests PRIVATE baileys_mlow ${BAILEYS_ZSTD_LIBRARY} mbedcrypto GTest::gtest_main)
+target_link_libraries(mlow_tests PRIVATE baileys_mlow yyjson ${BAILEYS_ZSTD_LIBRARY} mbedcrypto GTest::gtest_main)
 add_test(NAME mlow COMMAND mlow_tests)
 
 # whatsapp-rust's codec as the differential reference: builds third-party Rust with cargo.
