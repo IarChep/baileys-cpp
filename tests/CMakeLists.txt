@@ -126,6 +126,8 @@ foreach(_t IN LISTS _baileys_targets)
   baileys_set_warnings(${_t})
 endforeach()
 
+add_subdirectory(voip/mlow)
+
 # VoIP: key schedule, RTP/RTCP, STUN, call stanzas (src/voip), against the
 # meowcaller / whatsapp-rust vectors in voip/vectors.
 add_executable(test_voip_keys voip/test_voip_keys.cpp)

@@ -1,0 +1,88 @@
+//! Line protocol on stdin/stdout, see tests/voip/mlow/rust_ref.h.
+//!
+//!   version                         -> "<rev>\n"
+//!   reset                           -> "ok\n"
+//!   encode-f32 <n> + n * 960 f32le  -> n * (u32le len, bytes); len 0xffffffff = error
+//!   encode-i16 <n> + n * 960 i16le  -> likewise
+//!   decode <red> <n> + n * (u32le len, bytes) -> n * (u32le samples, f32le pcm, 4 report bytes)
+use std::io::{self, BufRead, Read, Write};
+use wacore::voip::mlow::{MlowDecoder, MlowEncoder};
+
+const FRAME: usize = 960;
+const ERROR: u32 = 0xffff_ffff;
+
+fn write_packet(out: &mut impl Write, r: Result<(), impl std::fmt::Debug>, packet: &[u8]) -> io::Result<()> {
+    if r.is_err() {
+        return out.write_all(&ERROR.to_le_bytes());
+    }
+    out.write_all(&(packet.len() as u32).to_le_bytes())?;
+    out.write_all(packet)
+}
+
+fn main() -> io::Result<()> {
+    let stdin = io::stdin();
+    let mut input = stdin.lock();
+    let stdout = io::stdout();
+    let mut out = stdout.lock();
+    let mut enc = MlowEncoder::new();
+    let mut dec = MlowDecoder::new();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if input.read_line(&mut line)? == 0 {
+            return Ok(());
+        }
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words.as_slice() {
+            ["version"] => writeln!(out, "0d1373a8")?,
+            ["reset"] => {
+                enc.reset();
+                dec.reset();
+                writeln!(out, "ok")?;
+            }
+            ["encode-f32", n] => {
+                for _ in 0..n.parse::<usize>().unwrap() {
+                    let mut raw = vec![0u8; FRAME * 4];
+                    input.read_exact(&mut raw)?;
+                    let pcm: Vec<f32> =
+                        raw.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+                    let mut packet = Vec::new();
+                    let r = enc.encode_into(&pcm, &mut packet);
+                    write_packet(&mut out, r, &packet)?;
+                    out.flush()?;
+                }
+            }
+            ["encode-i16", n] => {
+                for _ in 0..n.parse::<usize>().unwrap() {
+                    let mut raw = vec![0u8; FRAME * 2];
+                    input.read_exact(&mut raw)?;
+                    let pcm: Vec<i16> =
+                        raw.chunks_exact(2).map(|b| i16::from_le_bytes(b.try_into().unwrap())).collect();
+                    let mut packet = Vec::new();
+                    let r = enc.encode_i16_into(&pcm, &mut packet);
+                    write_packet(&mut out, r, &packet)?;
+                    out.flush()?;
+                }
+            }
+            ["decode", red, n] => {
+                dec.set_redundancy(red.parse().unwrap());
+                for _ in 0..n.parse::<usize>().unwrap() {
+                    let mut len = [0u8; 4];
+                    input.read_exact(&mut len)?;
+                    let mut payload = vec![0u8; u32::from_le_bytes(len) as usize];
+                    input.read_exact(&mut payload)?;
+                    let pcm = dec.decode(&payload);
+                    out.write_all(&(pcm.len() as u32).to_le_bytes())?;
+                    for s in &pcm {
+                        out.write_all(&s.to_le_bytes())?;
+                    }
+                    let r = dec.take_frame_report();
+                    out.write_all(&[r.decoded, r.concealed, r.off_point, r.inactive_or_sid])?;
+                    out.flush()?;
+                }
+            }
+            other => panic!("bad command {other:?}"),
+        }
+        out.flush()?;
+    }
+}
