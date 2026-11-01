@@ -144,3 +144,33 @@ TEST(Cipher, HkdfLengths) {
   for (size_t n : {1u, 31u, 32u, 33u, 64u, 100u})
     EXPECT_EQ(hkdf(ikm, n, salt, info), Bytes(full.begin(), full.begin() + static_cast<std::ptrdiff_t>(n)));
 }
+
+// Empty inputs and outputs: an empty Bytes has data() == nullptr, which must
+// never reach mbedTLS (memcpy(dst, NULL, 0) is undefined behaviour; UBSan
+// reports it). Every primitive is exercised with empty data here.
+TEST(Cipher, EmptyBuffersNeverReachMbedtlsAsNull) {
+  const Bytes empty;
+  const Bytes key(32, 0x11), iv(16, 0x22), gcmIv(12, 0x33);
+  EXPECT_EQ(sha256(empty).size(), 32u);
+  EXPECT_EQ(sha512(empty).size(), 64u);
+  EXPECT_EQ(md5(empty).size(), 16u);
+  EXPECT_EQ(hmacSha256(key, empty).size(), 32u);
+  EXPECT_EQ(hmacSha256(empty, empty).size(), 32u);
+  EXPECT_EQ(hmacSha512(key, empty).size(), 64u);
+  EXPECT_EQ(hkdf(empty, 32, empty, empty).size(), 32u);
+  EXPECT_TRUE(aesCtr(empty, key, iv).empty());
+  const Bytes cbc = aesCbcEncrypt(empty, key, iv);
+  EXPECT_EQ(cbc.size(), 16u);  // one block of PKCS#7 padding
+  EXPECT_TRUE(aesCbcDecrypt(cbc, key, iv).empty());
+  const Bytes gcm = aesGcmEncrypt(empty, key, gcmIv, empty);
+  EXPECT_EQ(gcm.size(), 16u);  // tag only
+  EXPECT_TRUE(aesGcmDecrypt(gcm, key, gcmIv, empty).empty());
+  EXPECT_EQ(pbkdf2Sha256(empty, empty, 1, 32).size(), 32u);
+  EXPECT_EQ(HmacSha256(key).mac(std::span<const uint8_t>{}).size(), 32u);
+  AesCbcStream enc(key, iv, true, true);
+  EXPECT_TRUE(enc.update({}).empty());
+  EXPECT_EQ(enc.finish().size(), 16u);
+  Sha256Stream sha;
+  sha.update({});
+  EXPECT_EQ(sha.digest(), sha256(empty));
+}
