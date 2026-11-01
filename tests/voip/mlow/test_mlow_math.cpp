@@ -1,5 +1,5 @@
 // m:: against the libm the reference build calls (glibc on Linux), and against
-// itself on every other platform. `MLOW_MATH_EXHAUSTIVE=1` walks all 2^32 float
+// itself on every other platform. `MLOW_FULL=1` walks all 2^32 float
 // inputs (~1 min per function in Release, tools/check.sh full); otherwise a stride.
 #include <gtest/gtest.h>
 #include <math.h>
@@ -25,7 +25,7 @@ namespace m = wa::voip::mlow::m;
 
 namespace {
 
-bool exhaustive() { return std::getenv("MLOW_MATH_EXHAUSTIVE") != nullptr; }
+bool exhaustive() { return std::getenv("MLOW_FULL") != nullptr; }
 
 bool same(float a, float b) {
   return std::bit_cast<uint32_t>(a) == std::bit_cast<uint32_t>(b) || (std::isnan(a) && std::isnan(b));
@@ -69,7 +69,7 @@ const Unary kUnary[] = {
 // glibc's FMA build (picked at run time) disagrees with its own non-FMA build on
 // these inputs, all out of reach of the codec: |x| >= 17 for sinf, cosf, sincosf,
 // and expf(32.6), expf(-63.1). We are its non-FMA build on all 2^32 inputs:
-// GLIBC_TUNABLES=glibc.cpu.hwcaps=-FMA,-AVX2,-FMA4 MLOW_MATH_EXHAUSTIVE=1.
+// GLIBC_TUNABLES=glibc.cpu.hwcaps=-FMA,-AVX2,-FMA4 MLOW_FULL=1.
 constexpr uint32_t kGlibcFmaDisagrees[] = {
     0x418a3adb, 0x418a3adc, 0x418a3add, 0x418a3ade, 0x41bc76d9, 0x4202422f, 0x4202eb4b, 0x4255b0a9, 0x42687a55,
     0x4280ce28, 0x42870e40, 0x42a35c07, 0x42a35d44, 0x42a97360, 0x42c55faa, 0x42cf5854, 0x42d8d23e, 0x42e87a55,
