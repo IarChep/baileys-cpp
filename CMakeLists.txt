@@ -100,6 +100,14 @@ target_link_libraries(wa_proto PUBLIC protobuf::libprotobuf)
 target_include_directories(wa_proto PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/proto>)
 
+# SCTP for WebRTC data channels (VoIP's relay link). Its own library: it needs
+# no protobuf/zlib, so its tests run under MSan; linked into baileys-cpp.
+add_library(baileys_sctp STATIC src/sctp/crc32c.cpp src/sctp/wire.cpp)
+target_include_directories(baileys_sctp PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>)
+set_target_properties(baileys_sctp PROPERTIES POSITION_INDEPENDENT_CODE ON)
+baileys_set_warnings(baileys_sctp)
+baileys_integer_sanitize_sources(src/sctp/crc32c.cpp src/sctp/wire.cpp)
+
 set(BAILEYS_SOURCES
   # common: bytes/base64, JSON, logging, crypto primitives
   src/common.cpp src/json.cpp src/logger.cpp src/crypto/cipher.cpp src/crypto/curve.cpp
@@ -151,7 +159,7 @@ target_include_directories(baileys-cpp PUBLIC
   $<INSTALL_INTERFACE:include/baileys-cpp>)
 target_link_libraries(baileys-cpp
   PUBLIC protobuf::libprotobuf yyjson
-  PRIVATE mbedtls mbedx509 mbedcrypto monocypher ZLIB::ZLIB stb)
+  PRIVATE mbedtls mbedx509 mbedcrypto monocypher ZLIB::ZLIB stb baileys_sctp)
 # Video thumbnails: Media Foundation on Windows, GStreamer when asked for.
 if(WIN32)
   target_sources(baileys-cpp PRIVATE src/utils/video_thumbnail_mf.cpp)
@@ -206,7 +214,7 @@ endif()
 
 if(BAILEYS_INSTALL)
   include(GNUInstallDirs)
-  install(TARGETS baileys-cpp
+  install(TARGETS baileys-cpp baileys_sctp
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
