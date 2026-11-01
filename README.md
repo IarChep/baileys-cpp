@@ -1,6 +1,6 @@
 # baileys-cpp
 
-A C++20 port of [Baileys](https://github.com/WhiskeySockets/Baileys), the
+A C++23 port of [Baileys](https://github.com/WhiskeySockets/Baileys), the
 TypeScript WhatsApp Web library: the same socket API (`makeWASocket()`), the
 same events, and a Baileys-compatible auth folder.
 
@@ -106,7 +106,7 @@ optional, faster backend for the curve math (`BAILEYS_WITH_SODIUM`).
 
 ## Building
 
-Prerequisites: CMake ≥ 3.20, a C++20 compiler (GCC 13 / Clang 17+), Ninja
+Prerequisites: CMake ≥ 3.20, a C++23 compiler (GCC 13 / Clang 17+), Ninja
 (optional), `libprotobuf-dev protobuf-compiler`, zlib. abseil is picked up
 automatically when your protobuf version needs it.
 

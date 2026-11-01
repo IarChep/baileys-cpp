@@ -6,7 +6,7 @@
 
 **Architecture:** A new `src/voip/` module, ported file-by-file from meowcaller (Go), which itself ports the whatsapp-rust VoIP stack; codec negotiation and MLow follow whatsapp-rust directly. Two subsystems have their own plans: SCTP (`2026-11-01-voip-sctp.md`, in-tree `src/sctp/`) and MLow (`2026-11-01-voip-mlow.md`, `src/voip/mlow/`). Pure functions (KDF, SRTP, RTP, STUN, stanza builders) are ported first and pinned by the upstream known-answer vectors; a `voip::CallClient` attaches to an existing `WASocketFull` the way meowcaller attaches to a `*whatsmeow.Client`, and runs one media thread per call over UDP → DTLS (mbedTLS) → SCTP → pre-negotiated DataChannel.
 
-**Tech Stack:** C++20, mbedTLS 3.6.7 (DTLS 1.2 client, AES, HMAC-SHA1, HKDF), the existing `net::sock` backends (extended with UDP), libopus (already bundled; Opus fallback), yyjson (test vectors), GoogleTest. No new library dependency; test-only references (usrsctp, Rust harness, Go generators) per the sub-plans.
+**Tech Stack:** C++23, mbedTLS 3.6.7 (DTLS 1.2 client, AES, HMAC-SHA1, HKDF), the existing `net::sock` backends (extended with UDP), libopus (already bundled; Opus fallback), yyjson (test vectors), GoogleTest. No new library dependency; test-only references (usrsctp, Rust harness, Go generators) per the sub-plans.
 
 **Spec:** this document + the two sub-plans. Protocol sources are pinned in "Upstream sources" below; the module-level behaviour reference for each file is the meowcaller file it ports.
 
@@ -164,7 +164,7 @@ Rules for the port:
 
 ## Global Constraints
 
-- C++20, the repo's `.clang-format`/`.clang-tidy`; namespace `wa::voip`.
+- C++23 (project-wide since 2026-11-01), the repo's `.clang-format`/`.clang-tidy`; namespace `wa::voip`.
 - **Definition of done, every task in all three plans:** `tools/check.sh quick` green (GCC hardened Debug, Clang ASan+UBSan+integer, Clang TSan, corpus replay) and the task's fuzz targets (Task 0 table) ran their budget with zero findings. A phase is done when `tools/check.sh full` is green. Sanitizer findings are fixed at the root, never suppressed in `src/`.
 - Code in `src/voip/` and `src/sctp/` treats every integer wrap as a bug unless it goes through `wrappingAdd/wrappingSub` (Task 0).
 - No new library dependency. SCTP is in-tree (`src/sctp/`, own plan); MLow is in-tree (own plan); Opus uses the bundled libopus, so VoIP requires `BAILEYS_WITH_OPUS=ON`.
