@@ -113,7 +113,9 @@ std::optional<SackChunkView> SackChunkView::parse(const ChunkView& c) noexcept {
                        TsnRange(c.value.subspan(12 + gaps * 4, dups * 4))};
 }
 
-PacketBuilder::PacketBuilder(uint16_t srcPort, uint16_t dstPort, uint32_t vtag, size_t capacity) : capacity_(capacity) {
+PacketBuilder::PacketBuilder(uint16_t srcPort, uint16_t dstPort, uint32_t vtag, size_t capacity,
+                             std::pmr::memory_resource* memory)
+    : buf_(memory), capacity_(capacity) {
   buf_.reserve(std::min<size_t>(capacity, 1500));
   put16(srcPort);
   put16(dstPort);
@@ -122,11 +124,13 @@ PacketBuilder::PacketBuilder(uint16_t srcPort, uint16_t dstPort, uint32_t vtag, 
 }
 
 void PacketBuilder::put16(uint16_t v) {
-  buf_.push_back(static_cast<uint8_t>(v >> 8));
-  buf_.push_back(static_cast<uint8_t>(v));
+  const uint8_t b[] = {static_cast<uint8_t>(v >> 8), static_cast<uint8_t>(v)};
+  buf_.insert(buf_.end(), b, b + 2);
 }
 void PacketBuilder::put32(uint32_t v) {
-  for (int s = 24; s >= 0; s -= 8) buf_.push_back(static_cast<uint8_t>(v >> s));
+  const uint8_t b[] = {static_cast<uint8_t>(v >> 24), static_cast<uint8_t>(v >> 16), static_cast<uint8_t>(v >> 8),
+                       static_cast<uint8_t>(v)};
+  buf_.insert(buf_.end(), b, b + 4);
 }
 
 size_t PacketBuilder::room() const noexcept {
@@ -217,6 +221,11 @@ bool PacketBuilder::add(const SackChunk& c) {
 }
 
 Bytes PacketBuilder::finish() {
+  const auto p = seal();
+  return Bytes(p.begin(), p.end());
+}
+
+std::span<const uint8_t> PacketBuilder::seal() {
   buf_.resize(padded(buf_.size()), 0);
   buf_[8] = buf_[9] = buf_[10] = buf_[11] = 0;
   const uint32_t crc = crc32c(buf_);

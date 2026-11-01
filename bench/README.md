@@ -4,6 +4,7 @@
   client against a fake server) and `micro_bench` (bulk CPU paths).
 - [Networking](#networking-our-clients-vs-ixwebsocket): our WebSocket/HTTP
   clients against IXWebSocket, and what they put on the wire.
+- [SCTP](#sctp-srcsctp-vs-usrsctp): `sctp_bench`, our stack against usrsctp.
 
 ## Library under load
 
@@ -188,3 +189,51 @@ Checked beyond the byte captures (tests/test_net.cpp):
 - **Proxies:** HTTP CONNECT, HTTPS CONNECT (TLS in TLS), SOCKS4a and SOCKS5,
   each with and without credentials. HTTPS also went through a real CONNECT
   proxy with a TLS-intercepting CA (the sandbox's), to GitHub.
+
+## SCTP: src/sctp vs usrsctp
+
+```bash
+cmake -S . -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release -DBAILEYS_BUILD_BENCH=ON \
+      -DBAILEYS_SCTP_REFERENCE_TESTS=ON
+cmake --build build-rel --target sctp_bench
+build-rel/bench/sctp_bench --mib 1024     # also --only ours|usrsctp, --only-workload bulk1k|...
+SCTP_BENCH_PROFILE=samples.txt build-rel/bench/sctp_bench ...  # program counters, 1 kHz
+```
+
+Both stacks run the same workload in one process pinned to one core, each side
+answering after every datagram, as a real transport does. CPU time covers
+sender, receiver and the shared harness. No DTLS, no sockets, no latency. Medians
+of 5 runs, 1 GiB (a quarter of it under loss), GCC 16.2 `-O2`, usrsctp `c625e21950`:
+
+| Workload | ours, ns/msg | usrsctp, ns/msg | ours / usrsctp | plan's aim |
+|---|---:|---:|---:|---|
+| bulk, 1 KiB messages | 543 | 2202 | 0.25 (1886 vs 465 MB/s) | 4.0x, aim 1.5x |
+| bulk, 16 KiB messages | 9744 | 32173 | 0.30 (1681 vs 509 MB/s) | 3.3x, aim 1.5x |
+| 64 B unordered, no retransmission | 184 | 469 | 0.39 | aim <= 0.7 |
+| ping-pong, 100 B | 883 | 2229 | 0.40 | aim <= 0.7 |
+| bulk 1 KiB, 1 % loss | 1304 | 2431 | 0.54 | |
+| bulk 16 KiB, 1 % loss | 14237 | 33886 | 0.42 | |
+
+| Memory | ours | usrsctp | |
+|---|---:|---:|---|
+| one idle association | 17.5 KiB | 9.5 KiB | **aim missed** |
+| 1000 queued 1 KiB messages | 1.16 MB | 1.49 MB | usrsctp's figure scaled up: it took 256 |
+
+Read these with care:
+
+- usrsctp spends 42 % of its time in software CRC32C, we use the CPU's
+  instruction (24 %). A hardware CRC would save usrsctp roughly a third of its CPU,
+  so our lead here is partly that; on a CPU without the instruction it shrinks.
+- Ours talks I-DATA to itself, usrsctp DATA to itself: 4 bytes per chunk.
+- The harness is in both columns. DTLS, sockets and the codec are in neither:
+  these numbers say nothing about the CPU of a whole call.
+- Idle memory stays above usrsctp's; not broken down further. Accepted for now:
+  it is one association per call.
+
+The steady state allocates nothing (`Sctp.SteadyStateAllocatesNothing`, plain
+and fragmented): containers and buffers of the data path come from one
+`std::pmr::unsynchronized_pool_resource` per association, which keeps its memory
+until the association goes. What the profile asked for: three-lane CRC32C,
+no per-packet scan of the send queue for expired messages, a once-only
+scheduler pick per chunk, delivering whole in-order messages straight from the
+packet, and the TSN bitmap only once there is a gap.

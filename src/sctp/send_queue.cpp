@@ -7,23 +7,30 @@
 namespace wa::sctp {
 
 void SendQueue::setPriority(uint16_t stream, uint16_t priority) {
-  streams_[stream].priority = std::max<uint16_t>(priority, 1);
+  picked_.reset();
+  this->stream(stream).priority = std::max<uint16_t>(priority, 1);
 }
 
-void SendQueue::push(OutMessage m) {
-  Stream& s = streams_[m.stream];
+void SendQueue::push(const OutParams& params, std::span<const uint8_t> data) {
+  picked_.reset();
+  Stream& s = stream(params.stream);
   if (s.queue.empty()) s.finish = std::max(s.finish, virtualTime_);  // WFQ: no credit for idle time
-  s.buffered += m.data.size();
-  total_ += m.data.size();
-  m.order = order_++;
-  s.queue.push_back(std::make_shared<OutMessage>(std::move(m)));
+  s.buffered += data.size();
+  total_ += data.size();
+  if (params.expiresAt && (!nextExpiry_ || *params.expiresAt < *nextExpiry_)) nextExpiry_ = params.expiresAt;
+  auto m =
+      std::allocate_shared<OutMessage>(std::pmr::polymorphic_allocator<OutMessage>(memory_), params, data, memory_);
+  m->order = order_++;
+  s.queue.push_back(std::move(m));
 }
 
 void SendQueue::clear() {
+  picked_.reset();
   streams_.clear();
   current_.reset();
   lastStream_ = 0xffff;
   virtualTime_ = 0;
+  nextExpiry_.reset();
   total_ = 0;
 }
 
@@ -39,15 +46,17 @@ bool SendQueue::drained(uint16_t stream) const {
 
 void SendQueue::pause(std::span<const uint16_t> streams) {
   for (uint16_t s : streams)
-    if (auto& from = streams_[s].pausedFrom; !from) from = order_;
+    if (auto& from = stream(s).pausedFrom; !from) from = order_;
+  picked_.reset();
 }
 
 void SendQueue::resume(std::span<const uint16_t> streams) {
-  for (uint16_t s : streams) streams_[s].pausedFrom.reset();
+  for (uint16_t s : streams) stream(s).pausedFrom.reset();
+  picked_.reset();
 }
 
-void SendQueue::resetSequence(uint16_t stream) {
-  Stream& s = streams_[stream];
+void SendQueue::resetSequence(uint16_t id) {
+  Stream& s = stream(id);
   s.nextSsn = 0;
   s.nextMid = s.nextUnorderedMid = 0;
 }
@@ -56,7 +65,7 @@ bool SendQueue::eligible(const Stream& s) const {
   return !s.queue.empty() && (!s.pausedFrom || s.queue.front()->order < *s.pausedFrom);
 }
 
-std::optional<uint16_t> SendQueue::pick(bool idata) const {
+std::optional<uint16_t> SendQueue::pickUncached(bool idata) const {
   if (!idata && current_) return current_;  // DATA: finish the message first (§6.9)
   std::optional<uint16_t> best;
   const Stream* bs = nullptr;
@@ -112,6 +121,7 @@ std::optional<Fragment> SendQueue::next(size_t maxPayload, bool idata) {
   // WFQ: bytes over weight; 2^16 scales priorities 1..65535 without losing precision.
   s.finish += (uint64_t{f.length} << 16) / s.priority;
   virtualTime_ = s.finish;
+  picked_.reset();
   lastStream_ = *id;
   current_ = f.ending ? std::nullopt : std::optional<uint16_t>(*id);
   if (f.ending) s.queue.pop_front();
@@ -120,10 +130,14 @@ std::optional<Fragment> SendQueue::next(size_t maxPayload, bool idata) {
 
 std::vector<std::shared_ptr<const OutMessage>> SendQueue::expire(std::chrono::steady_clock::time_point now) {
   std::vector<std::shared_ptr<const OutMessage>> partlySent;
+  if (!nextExpiry_ || *nextExpiry_ > now) return partlySent;  // called for every packet: no scan
+  nextExpiry_.reset();
+  picked_.reset();
   for (auto& [id, s] : streams_) {
     for (auto it = s.queue.begin(); it != s.queue.end();) {
       const OutMessage& m = **it;
       if (!m.expiresAt || *m.expiresAt > now) {
+        if (m.expiresAt && (!nextExpiry_ || *m.expiresAt < *nextExpiry_)) nextExpiry_ = m.expiresAt;
         ++it;
         continue;
       }
@@ -147,6 +161,7 @@ bool SendQueue::discard(const OutMessage* m) {
   Stream& s = sit->second;
   const auto it = std::ranges::find_if(s.queue, [m](const auto& p) { return p.get() == m; });
   if (it == s.queue.end()) return false;
+  picked_.reset();
   s.buffered -= m->data.size() - m->cut;
   total_ -= m->data.size() - m->cut;
   if (current_ == m->stream && it == s.queue.begin()) current_.reset();

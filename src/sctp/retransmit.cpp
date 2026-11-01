@@ -9,6 +9,7 @@ namespace wa::sctp {
 
 void Retransmitter::reset(uint32_t initialTsn, uint32_t peerRwnd, size_t mtu) {
   q_.clear();
+  marked_ = 0;
   nextTsn_ = initialTsn;
   cumAck_ = tsnNext(initialTsn, 0xffffffffu);  // initial TSN - 1
   mtu_ = mtu;
@@ -34,6 +35,7 @@ void Retransmitter::abandon(const OutMessage* m) {
   for (InFlight& c : q_) {
     if (c.frag.msg.get() != m || c.abandoned) continue;
     if (!c.gapAcked && !c.retransmit) flight_ -= c.frag.length;
+    if (c.retransmit) --marked_;
     c.retransmit = false;
     c.abandoned = true;
     if (!any) abandoned_.push_back(c.frag.msg);
@@ -54,6 +56,7 @@ void Retransmitter::markLost(InFlight& c, std::chrono::steady_clock::time_point 
     return;
   }
   c.retransmit = true;
+  ++marked_;
   flight_ -= c.frag.length;
 }
 
@@ -106,6 +109,7 @@ bool Retransmitter::hasInFlight(uint16_t stream) const noexcept {
 }
 
 InFlight* Retransmitter::nextRetransmit() noexcept {
+  if (marked_ == 0) return nullptr;  // called for every packet
   for (InFlight& c : q_)
     if (c.retransmit) return &c;
   return nullptr;
@@ -113,6 +117,7 @@ InFlight* Retransmitter::nextRetransmit() noexcept {
 
 void Retransmitter::retransmitted(InFlight& c, std::chrono::steady_clock::time_point now) {
   c.retransmit = false;
+  --marked_;
   ++c.sends;
   c.sentAt = now;
   flight_ += c.frag.length;
@@ -137,6 +142,7 @@ Retransmitter::SackResult Retransmitter::onSack(uint32_t cumAck, std::optional<u
   while (!q_.empty() && tsnLessEq(q_.front().tsn, cumAck)) {
     InFlight& c = q_.front();
     if (!c.gapAcked && !c.retransmit && !c.abandoned) flight_ -= c.frag.length;
+    if (c.retransmit) --marked_;
     if (!c.gapAcked && !c.abandoned) {
       newlyAcked += c.frag.length;
       highestNewlyAcked = c.tsn;
@@ -148,18 +154,19 @@ Retransmitter::SackResult Retransmitter::onSack(uint32_t cumAck, std::optional<u
   cumAck_ = cumAck;
 
   // Gap Ack Blocks: offsets from the cumulative ack (§3.3.4).
+  // Blocks come in ascending order (§3.3.4), as q_ does: one walk over both. Out-of-order
+  // blocks only go unused, and a hostile SACK costs no more than an honest one.
+  auto gap = gaps.begin();
+  const auto gapsEnd = gaps.end();
   for (InFlight& c : q_) {
     if (c.abandoned) continue;
     const uint32_t off = tsnDistance(cumAck, c.tsn);
-    bool acked = false;
-    for (const GapBlock g : gaps)
-      if (off >= g.start && off <= g.end) {
-        acked = true;
-        break;
-      }
+    while (gap != gapsEnd && (*gap).end < off) ++gap;
+    const bool acked = gap != gapsEnd && off >= (*gap).start;
     if (acked && !c.gapAcked) {
       c.gapAcked = true;
       if (!c.retransmit) flight_ -= c.frag.length;
+      if (c.retransmit) --marked_;
       c.retransmit = false;
       newlyAcked += c.frag.length;
       highestNewlyAcked = c.tsn;

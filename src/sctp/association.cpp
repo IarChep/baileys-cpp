@@ -122,12 +122,12 @@ void Association::sendChunk(uint32_t vtag, ChunkType type, uint8_t flags, std::s
     outbox_.back().b.addRaw(type, flags, value);
     return;
   }
-  outbox_.push_back({PacketBuilder(opt_.localPort, opt_.remotePort, vtag, opt_.mtu), vtag, bundle});
+  outbox_.push_back({PacketBuilder(opt_.localPort, opt_.remotePort, vtag, opt_.mtu, &pool_), vtag, bundle});
   outbox_.back().b.addRaw(type, flags, value);  // a chunk larger than the MTU is dropped
 }
 
 void Association::sendInitChunk(uint32_t vtag, const InitChunk& c) {
-  outbox_.push_back({PacketBuilder(opt_.localPort, opt_.remotePort, vtag, opt_.mtu), vtag, false});
+  outbox_.push_back({PacketBuilder(opt_.localPort, opt_.remotePort, vtag, opt_.mtu, &pool_), vtag, false});
   outbox_.back().b.add(c);
 }
 
@@ -169,32 +169,33 @@ void Association::sendAbort(uint32_t vtag, bool tBit, std::span<const CauseTlv> 
 size_t Association::pollOutbound(std::span<uint8_t> out, Clock::time_point now) noexcept {
   lastNow_ = now;
   maybeStartReset(now);
-  for (;;) {
-    Pending p{PacketBuilder(opt_.localPort, opt_.remotePort, peerTag_, opt_.mtu), peerTag_, true};
-    if (!outbox_.empty()) {
-      p = std::move(outbox_.front());
-      outbox_.pop_front();
-    } else if (!fillData(p.b, now)) {
-      return 0;
-    }
-    if (p.b.empty()) continue;
-    const Bytes packet = p.b.finish();
-    if (packet.size() > out.size()) continue;  // caller broke the size contract
-    std::copy(packet.begin(), packet.end(), out.begin());
+  const auto emit = [&](PacketBuilder& b) -> size_t {
+    if (b.empty()) return 0;
+    const auto packet = b.seal();
+    if (packet.size() > out.size()) return 0;  // caller broke the size contract
+    std::ranges::copy(packet, out.begin());
     ++metrics_.txPackets;
-    if (lowWatermarkPending_) {
-      lowWatermarkPending_ = false;
-      notify(cb_.onBufferedAmountLow);
-    }
     return packet.size();
+  };
+  size_t n = 0;
+  while (n == 0 && !outbox_.empty()) {
+    n = emit(outbox_.front().b);
+    outbox_.pop_front();
   }
+  if (n == 0 && dataToSend(now)) {
+    PacketBuilder b(opt_.localPort, opt_.remotePort, peerTag_, opt_.mtu, &pool_);
+    if (fillData(b, now)) n = emit(b);
+  }
+  if (n != 0 && lowWatermarkPending_) {
+    lowWatermarkPending_ = false;
+    notify(cb_.onBufferedAmountLow);
+  }
+  return n;
 }
 
 bool Association::dataPending() const noexcept { return !sendq_.empty() || !tx_.empty(); }
 
-// One packet of DATA: a delayed SACK rides along, then retransmissions, then
-// new fragments as far as cwnd and the peer's window allow (§6.1, §7.2).
-bool Association::fillData(PacketBuilder& b, Clock::time_point now) {
+bool Association::dataToSend(Clock::time_point now) {
   if (state_ != State::Established && state_ != State::ShutdownPending && state_ != State::ShutdownReceived)
     return false;
   if (prsctp_) {  // RFC 3758 §3.5: lifetimes end while queued too
@@ -204,6 +205,12 @@ bool Association::fillData(PacketBuilder& b, Clock::time_point now) {
     }
     dropAbandoned();
   }
+  return tx_.nextRetransmit() != nullptr || (sendq_.peekSize(opt_.mtu, idata_) && tx_.mayStartNew(1));
+}
+
+// One packet of DATA: a delayed SACK rides along, then retransmissions, then
+// new fragments as far as cwnd and the peer's window allow (§6.1, §7.2).
+bool Association::fillData(PacketBuilder& b, Clock::time_point now) {
   const size_t header = idata_ ? 16 : 12;
   const auto add = [&](uint32_t tsn, const Fragment& f) {
     const OutMessage& m = *f.msg;
@@ -213,9 +220,6 @@ bool Association::fillData(PacketBuilder& b, Clock::time_point now) {
     return b.add(DataChunk{tsn, m.stream, static_cast<uint16_t>(m.seq), m.ppid, m.unordered, f.beginning, f.ending,
                            false, f.payload()});
   };
-  const bool retransmit = tx_.nextRetransmit() != nullptr;
-  const bool fresh = sendq_.peekSize(opt_.mtu, idata_) && tx_.mayStartNew(1);
-  if (!retransmit && !fresh) return false;
   if (sackTimer_.at) sendSackInto(b);
   bool any = false;
   for (InFlight* c; (c = tx_.nextRetransmit()) != nullptr;) {
@@ -266,15 +270,12 @@ Error Association::send(uint16_t stream, Ppid ppid, std::span<const uint8_t> dat
   if (data.empty() || stream >= metrics_.outboundStreams) return Error::InvalidArgument;
   if (data.size() > opt_.maxMessageSize) return Error::MessageTooLarge;
   if (sendq_.buffered() + data.size() > opt_.maxSendBuffer) return Error::WouldBlock;
-  OutMessage m{.stream = stream,
-               .ppid = static_cast<uint32_t>(ppid),
-               .unordered = o.unordered,
-               .data = Bytes(data.begin(), data.end())};
+  OutParams m{.stream = stream, .ppid = static_cast<uint32_t>(ppid), .unordered = o.unordered};
   if (prsctp_) {  // without the peer's FORWARD-TSN support everything is reliable (RFC 3758 §3.3)
     m.maxRetransmits = o.maxRetransmits;
     if (o.lifetime) m.expiresAt = lastNow_ + *o.lifetime;
   }
-  sendq_.push(std::move(m));
+  sendq_.push(m, data);
   if (sendq_.buffered() > opt_.sendBufferLowWatermark) aboveLowWatermark_ = true;
   return Error::None;
 }
@@ -671,23 +672,22 @@ void Association::processChunks(const PacketView& p, Clock::time_point now) {
 
 void Association::deliver() {
   while (reasm_.hasReady() && state_ != State::Closed) {
-    const Message m = reasm_.popReady();
+    const auto m = reasm_.popReady();
     notify(cb_.onMessage, m.stream, static_cast<Ppid>(m.ppid), std::span<const uint8_t>(m.data));
   }
 }
 
-Bytes Association::sackValue() {
+std::span<const uint8_t> Association::sackValue() {
   const size_t held = std::min<size_t>(reasm_.bytesHeld(), opt_.aRwnd);
   const auto dups = rx_.duplicates();
-  const size_t maxGaps = (opt_.mtu - 12 - 16) / 4 - dups.size();
-  const auto gaps = rx_.gaps(maxGaps);
-  Bytes v;
-  v.reserve(12 + 4 * (gaps.size() + dups.size()));
+  rx_.gaps((opt_.mtu - 12 - 16) / 4 - dups.size(), sackGaps_);
+  Bytes& v = sackValue_;
+  v.clear();
   put32(v, rx_.cumAck());
   put32(v, static_cast<uint32_t>(opt_.aRwnd - held));
-  put16(v, static_cast<uint16_t>(gaps.size()));
+  put16(v, static_cast<uint16_t>(sackGaps_.size()));
   put16(v, static_cast<uint16_t>(dups.size()));
-  for (const GapBlock g : gaps) {
+  for (const GapBlock g : sackGaps_) {
     put16(v, g.start);
     put16(v, g.end);
   }
@@ -745,6 +745,13 @@ bool Association::onData(const ChunkView& c, bool& duplicate) {
     appendTlv(causes, static_cast<uint16_t>(cause.code), cause.body);
     sendChunk(peerTag_, ChunkType::Error, 0, causes);
     return true;
+  }
+  // The usual case: a whole message, next in line. The packet's bytes go straight to the user.
+  const bool whole = d ? d->beginning && d->ending : i->beginning && i->ending;
+  const bool unordered = d ? d->unordered : i->unordered;
+  if (whole && payload.size() <= opt_.maxMessageSize && reasm_.inOrderNow(stream, unordered, d ? d->ssn : i->mid, !d)) {
+    notify(cb_.onMessage, stream, static_cast<Ppid>(d ? d->ppid : i->ppidOrFsn), payload);
+    return state_ != State::Closed;
   }
   if ((d ? reasm_.add(*d, tsn64) : reasm_.add(*i)) == Reassembly::Result::TooLarge)
     return violation("message larger than the receive limit");

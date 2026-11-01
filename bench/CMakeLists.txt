@@ -15,6 +15,13 @@ add_executable(load_bench load_bench.cpp)
 target_include_directories(load_bench PRIVATE ${PROJECT_SOURCE_DIR}/tests)
 target_link_libraries(load_bench PRIVATE baileys-cpp ixwebsocket ZLIB::ZLIB GTest::gtest)
 
+# src/sctp against usrsctp: CPU, memory (needs BAILEYS_SCTP_REFERENCE_TESTS).
+if(BAILEYS_SCTP_REFERENCE_TESTS)
+  add_executable(sctp_bench sctp_bench.cpp ${PROJECT_SOURCE_DIR}/tests/sctp/reference/usrsctp_peer.cpp)
+  target_include_directories(sctp_bench PRIVATE ${PROJECT_SOURCE_DIR}/tests/sctp ${PROJECT_SOURCE_DIR}/src)
+  target_link_libraries(sctp_bench PRIVATE baileys_sctp usrsctp)
+endif()
+
 # Warnings on every target of this directory
 get_property(_baileys_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(_t IN LISTS _baileys_targets)

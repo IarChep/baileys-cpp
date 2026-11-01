@@ -12,6 +12,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <memory_resource>
 #include <optional>
 #include <span>
 #include <vector>
@@ -21,14 +22,19 @@
 
 namespace wa::sctp {
 
-struct OutMessage {
+struct OutParams {
   uint16_t stream = 0;
   uint32_t ppid = 0;
   bool unordered = false;
-  Bytes data;
   // PR-SCTP (RFC 3758 / RFC 7496): abandon after this many retransmissions / at this time.
   std::optional<uint16_t> maxRetransmits;
   std::optional<std::chrono::steady_clock::time_point> expiresAt;
+};
+
+struct OutMessage : OutParams {
+  OutMessage(const OutParams& p, std::span<const uint8_t> bytes, std::pmr::memory_resource* memory)
+      : OutParams(p), data(bytes.begin(), bytes.end(), memory) {}
+  std::pmr::vector<uint8_t> data;
   size_t cut = 0;      // bytes already cut into fragments
   uint32_t seq = 0;    // SSN (DATA) or MID (I-DATA), assigned with the first fragment
   uint32_t fsn = 0;    // I-DATA: next fragment sequence number
@@ -45,9 +51,10 @@ struct Fragment {
 
 class SendQueue {
  public:
+  explicit SendQueue(std::pmr::memory_resource* memory = std::pmr::get_default_resource()) : memory_(memory) {}
   void setScheduler(Scheduler s) noexcept { scheduler_ = s; }
   void setPriority(uint16_t stream, uint16_t priority);
-  void push(OutMessage m);
+  void push(const OutParams& params, std::span<const uint8_t> data);
   // The next fragment of at most `maxPayload` bytes, or nullopt when nothing can go.
   std::optional<Fragment> next(size_t maxPayload, bool idata);
   // Size of the payload the next call would produce, without cutting it.
@@ -72,7 +79,8 @@ class SendQueue {
 
  private:
   struct Stream {
-    std::deque<std::shared_ptr<OutMessage>> queue;
+    explicit Stream(std::pmr::memory_resource* memory) : queue(memory) {}
+    std::pmr::deque<std::shared_ptr<OutMessage>> queue;
     uint16_t priority = 256;
     uint64_t finish = 0;                 // WFQ virtual finish time
     std::optional<uint64_t> pausedFrom;  // messages of this order or later wait
@@ -80,14 +88,26 @@ class SendQueue {
     uint32_t nextMid = 0, nextUnorderedMid = 0;
     size_t buffered = 0;
   };
+  Stream& stream(uint16_t id) { return streams_.try_emplace(id, memory_).first->second; }
   [[nodiscard]] bool eligible(const Stream& s) const;
-  [[nodiscard]] std::optional<uint16_t> pick(bool idata) const;
+  [[nodiscard]] std::optional<uint16_t> pickUncached(bool idata) const;
+  [[nodiscard]] std::optional<uint16_t> pick(bool idata) const {  // peekSize then next: one choice
+    if (!picked_ || pickedFor_ != idata) {
+      picked_ = pickUncached(idata);
+      pickedFor_ = idata;
+    }
+    return *picked_;
+  }
 
+  std::pmr::memory_resource* memory_;
   std::map<uint16_t, Stream> streams_;
   Scheduler scheduler_ = Scheduler::RoundRobin;
-  std::optional<uint16_t> current_;  // DATA: the stream whose message is half sent
+  std::optional<uint16_t> current_;                        // DATA: the stream whose message is half sent
+  mutable std::optional<std::optional<uint16_t>> picked_;  // pick()'s answer, until the queue changes
+  mutable bool pickedFor_ = false;
   uint16_t lastStream_ = 0xffff;
   uint64_t order_ = 0, virtualTime_ = 0;
+  std::optional<std::chrono::steady_clock::time_point> nextExpiry_;  // nothing expires before it
   size_t total_ = 0;
 };
 

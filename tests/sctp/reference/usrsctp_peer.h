@@ -38,6 +38,10 @@ class UsrsctpEndpoint final : public Endpoint {
   [[nodiscard]] const std::vector<std::vector<uint16_t>>& incomingResets() const { return incomingResets_; }
   [[nodiscard]] bool established() const { return established_; }
   [[nodiscard]] const std::vector<Message>& messages() const { return messages_; }
+  // Benchmarks: count what arrives instead of keeping it.
+  void countOnly() { countOnly_ = true; }
+  [[nodiscard]] uint64_t bytesReceived() const { return bytesReceived_; }
+  [[nodiscard]] uint64_t recordsReceived() const { return recordsReceived_; }
 
   void deliver(std::span<const uint8_t> packet, Clock::time_point now) override;
   [[nodiscard]] std::optional<Clock::time_point> deadline() override;
@@ -61,6 +65,8 @@ class UsrsctpEndpoint final : public Endpoint {
   Clock::time_point lastTick_;
   std::deque<Bytes> outbox_;
   std::vector<Message> messages_;
+  bool countOnly_ = false;
+  uint64_t bytesReceived_ = 0, recordsReceived_ = 0;
   std::vector<std::vector<uint16_t>> incomingResets_;
 };
 

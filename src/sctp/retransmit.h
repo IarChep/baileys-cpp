@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <memory_resource>
 #include <optional>
 #include <vector>
 
@@ -27,6 +28,7 @@ struct InFlight {
 
 class Retransmitter {
  public:
+  explicit Retransmitter(std::pmr::memory_resource* memory = std::pmr::get_default_resource()) : q_(memory) {}
   void reset(uint32_t initialTsn, uint32_t peerRwnd, size_t mtu);
 
   [[nodiscard]] uint32_t assignTsn() noexcept;
@@ -85,7 +87,8 @@ class Retransmitter {
   [[nodiscard]] bool pastPolicy(const InFlight& c, std::chrono::steady_clock::time_point now) const;
   void markLost(InFlight& c, std::chrono::steady_clock::time_point now);  // retransmit or abandon
 
-  std::deque<InFlight> q_;  // by TSN
+  std::pmr::deque<InFlight> q_;  // by TSN
+  size_t marked_ = 0;            // chunks with `retransmit` set
   uint32_t nextTsn_ = 0, cumAck_ = 0;
   size_t mtu_ = 1200;
   size_t flight_ = 0;  // payload bytes outstanding and not gap-acked

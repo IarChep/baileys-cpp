@@ -188,6 +188,9 @@ void UsrsctpEndpoint::onReceive(const void* data, size_t length, uint16_t stream
     }
     return;
   }
+  bytesReceived_ += length;
+  if (flags & MSG_EOR) ++recordsReceived_;
+  if (countOnly_) return;
   const auto* b = static_cast<const uint8_t*>(data);
   messages_.push_back({stream, ppid, Bytes(b, b + length), unordered});
 }

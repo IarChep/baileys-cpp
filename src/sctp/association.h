@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <memory_resource>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -155,8 +156,9 @@ class Association {
   void deliver();
   void sendSack();
   void sendSackInto(PacketBuilder& b);
-  [[nodiscard]] Bytes sackValue();  // and resets the SACK bookkeeping
+  [[nodiscard]] std::span<const uint8_t> sackValue();  // and resets the SACK bookkeeping
   void startDataPath(uint32_t peerInitialTsn, uint32_t peerRwnd);
+  [[nodiscard]] bool dataToSend(Clock::time_point now);
   [[nodiscard]] bool fillData(PacketBuilder& b, Clock::time_point now);
   [[nodiscard]] bool dataPending() const noexcept;
   void onShutdownAck();
@@ -180,6 +182,11 @@ class Association {
 
   Options opt_;
   Callbacks cb_;
+  // Everything per packet and per message comes from here: after warm-up the data
+  // path never reaches the heap. ponytail: memory goes back to the heap only when the
+  // association does; peak bounded by maxSendBuffer + aRwnd.
+  std::pmr::unsynchronized_pool_resource pool_{
+      std::pmr::pool_options{.max_blocks_per_chunk = 8, .largest_required_pool_block = 2 * opt_.maxMessageSize}};
   State state_ = State::Closed;
   uint32_t localTag_ = 0, peerTag_ = 0;
   uint32_t localInitialTsn_ = 0;
@@ -208,9 +215,11 @@ class Association {
   bool idata_ = false;  // RFC 8260: both sides announced I-DATA
   TsnTracker rx_;
   uint64_t rxCum64_ = 0;  // rx_.cumAck() unwrapped
-  Reassembly reasm_{opt_.maxMessageSize};
-  SendQueue sendq_;
-  Retransmitter tx_;
+  Reassembly reasm_{opt_.maxMessageSize, &pool_};
+  SendQueue sendq_{&pool_};
+  Retransmitter tx_{&pool_};
+  Bytes sackValue_;                 // reused: what sackValue() returns
+  std::vector<GapBlock> sackGaps_;  // reused
   int packetsSinceSack_ = 0;
   bool dataAcked_ = false;      // a SACK went out since the association came up
   bool fastRtxPacket_ = false;  // §7.2.4: the next packet may exceed cwnd
@@ -222,7 +231,7 @@ class Association {
   // Backpressure: the queue went above the low watermark; tell the user when it is back.
   bool aboveLowWatermark_ = false, lowWatermarkPending_ = false;
   // ponytail: packets are built when queued and copied out; build in place at pollOutbound() when it shows in profiles.
-  std::deque<Pending> outbox_;
+  std::pmr::deque<Pending> outbox_{&pool_};
   Metrics metrics_;
 };
 

@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <memory_resource>
 #include <optional>
 #include <span>
 #include <vector>
@@ -275,7 +276,8 @@ struct SackChunk {
 // false (and adds nothing) when the chunk does not fit.
 class PacketBuilder {
  public:
-  PacketBuilder(uint16_t srcPort, uint16_t dstPort, uint32_t vtag, size_t capacity = 65535);
+  PacketBuilder(uint16_t srcPort, uint16_t dstPort, uint32_t vtag, size_t capacity = 65535,
+                std::pmr::memory_resource* memory = std::pmr::get_default_resource());
   bool addRaw(ChunkType type, uint8_t flags, std::span<const uint8_t> value);
   bool add(const DataChunk& c);
   bool add(const IDataChunk& c);
@@ -284,7 +286,8 @@ class PacketBuilder {
   [[nodiscard]] size_t size() const noexcept { return buf_.size(); }
   [[nodiscard]] size_t room() const noexcept;  // value bytes a further chunk could still carry
   [[nodiscard]] bool empty() const noexcept { return buf_.size() == 12; }
-  // The packet with its CRC32C.
+  // The packet with its CRC32C, in the builder's own buffer / as a copy.
+  [[nodiscard]] std::span<const uint8_t> seal();
   [[nodiscard]] Bytes finish();
 
  private:
@@ -295,7 +298,7 @@ class PacketBuilder {
   void putBytes(std::span<const uint8_t> b) { buf_.insert(buf_.end(), b.begin(), b.end()); }
   void end();
 
-  Bytes buf_;
+  std::pmr::vector<uint8_t> buf_;
   size_t capacity_;
   size_t chunkStart_ = 0;
 };

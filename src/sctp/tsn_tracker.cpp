@@ -6,7 +6,7 @@
 
 namespace wa::sctp {
 
-TsnTracker::TsnTracker() : bits_(kBits / 64) {}
+TsnTracker::TsnTracker() = default;
 
 void TsnTracker::reset(uint32_t cumAck) noexcept {
   std::ranges::fill(bits_, 0);
@@ -22,6 +22,7 @@ bool TsnTracker::bit(uint32_t offset) const noexcept {
 }
 
 void TsnTracker::set(uint32_t offset) noexcept {
+  if (bits_.empty()) bits_.resize(kBits / 64);
   const size_t i = (head_ + offset - 1) % kBits;
   bits_[i / 64] |= uint64_t{1} << (i % 64);
 }
@@ -39,6 +40,10 @@ void TsnTracker::advance() noexcept {
 
 TsnTracker::Seen TsnTracker::observe(uint32_t tsn) noexcept {
   const uint32_t offset = tsnDistance(cumAck_, tsn);
+  if (offset == 1 && highest_ == 0) {  // in order, no gaps: the usual case
+    cumAck_ = tsn;
+    return Seen::New;
+  }
   const bool past = offset == 0 || offset > 0x80000000u;  // at or before the ack point
   if (past || (offset <= highest_ && bit(offset))) {
     if (dupCount_ < kMaxDuplicates) dups_[dupCount_++] = tsn;
@@ -64,8 +69,8 @@ void TsnTracker::forwardTo(uint32_t tsn) noexcept {
   advance();
 }
 
-std::vector<GapBlock> TsnTracker::gaps(size_t max) const {
-  std::vector<GapBlock> out;
+void TsnTracker::gaps(size_t max, std::vector<GapBlock>& out) const {
+  out.clear();
   for (uint32_t off = 1; off <= highest_ && out.size() < max;) {
     if (!bit(off)) {
       ++off;
@@ -75,7 +80,6 @@ std::vector<GapBlock> TsnTracker::gaps(size_t max) const {
     while (off <= highest_ && bit(off)) ++off;
     out.push_back({static_cast<uint16_t>(start), static_cast<uint16_t>(off - 1)});
   }
-  return out;
 }
 
 }  // namespace wa::sctp

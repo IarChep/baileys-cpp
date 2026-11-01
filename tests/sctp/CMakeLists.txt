@@ -6,6 +6,14 @@ target_include_directories(sctp_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${PROJ
 target_link_libraries(sctp_tests PRIVATE baileys_sctp GTest::gtest_main)
 add_test(NAME sctp COMMAND sctp_tests)
 
+# Counts every heap allocation with a global operator new, which sanitizers own.
+if(NOT BAILEYS_SANITIZE)
+  add_executable(sctp_alloc_tests test_sctp_alloc.cpp)
+  target_include_directories(sctp_alloc_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  target_link_libraries(sctp_alloc_tests PRIVATE baileys_sctp GTest::gtest_main)
+  add_test(NAME sctp_alloc COMMAND sctp_alloc_tests)
+endif()
+
 # Against usrsctp (BAILEYS_SCTP_REFERENCE_TESTS): interop, differential, benchmarks.
 if(BAILEYS_SCTP_REFERENCE_TESTS)
   add_executable(sctp_reference_tests test_usrsctp_reference.cpp reference/usrsctp_peer.cpp vnet.cpp)
