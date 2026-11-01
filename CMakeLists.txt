@@ -111,6 +111,7 @@ set_target_properties(baileys_sctp PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(baileys_sctp PRIVATE mbedcrypto)  # cookie HMAC, CSPRNG
 baileys_set_warnings(baileys_sctp)
 baileys_integer_sanitize_sources(${_baileys_sctp_src})
+add_subdirectory(src/voip/mlow)
 
 set(BAILEYS_SOURCES
   # common: bytes/base64, JSON, logging, crypto primitives
