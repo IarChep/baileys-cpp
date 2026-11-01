@@ -167,6 +167,8 @@ void Association::sendAbort(uint32_t vtag, bool tBit, std::span<const CauseTlv> 
 }
 
 size_t Association::pollOutbound(std::span<uint8_t> out, Clock::time_point now) noexcept {
+  lastNow_ = now;
+  maybeStartReset(now);
   for (;;) {
     Pending p{PacketBuilder(opt_.localPort, opt_.remotePort, peerTag_, opt_.mtu), peerTag_, true};
     if (!outbox_.empty()) {
@@ -195,6 +197,13 @@ bool Association::dataPending() const noexcept { return !sendq_.empty() || !tx_.
 bool Association::fillData(PacketBuilder& b, Clock::time_point now) {
   if (state_ != State::Established && state_ != State::ShutdownPending && state_ != State::ShutdownReceived)
     return false;
+  if (prsctp_) {  // RFC 3758 §3.5: lifetimes end while queued too
+    for (const auto& m : sendq_.expire(now)) {
+      tx_.abandon(m.get());
+      abandonRest(m);
+    }
+    dropAbandoned();
+  }
   const size_t header = idata_ ? 16 : 12;
   const auto add = [&](uint32_t tsn, const Fragment& f) {
     const OutMessage& m = *f.msg;
@@ -241,6 +250,7 @@ bool Association::fillData(PacketBuilder& b, Clock::time_point now) {
 // ------------------------------------------------------------------ user calls
 
 void Association::connect(Clock::time_point now) noexcept {
+  lastNow_ = now;
   if (state_ != State::Closed) return;
   localTag_ = randomNonZero32();
   localInitialTsn_ = opt_.initialTsn.value_or(randomNonZero32());
@@ -256,10 +266,15 @@ Error Association::send(uint16_t stream, Ppid ppid, std::span<const uint8_t> dat
   if (data.empty() || stream >= metrics_.outboundStreams) return Error::InvalidArgument;
   if (data.size() > opt_.maxMessageSize) return Error::MessageTooLarge;
   if (sendq_.buffered() + data.size() > opt_.maxSendBuffer) return Error::WouldBlock;
-  sendq_.push(OutMessage{.stream = stream,
-                         .ppid = static_cast<uint32_t>(ppid),
-                         .unordered = o.unordered,
-                         .data = Bytes(data.begin(), data.end())});
+  OutMessage m{.stream = stream,
+               .ppid = static_cast<uint32_t>(ppid),
+               .unordered = o.unordered,
+               .data = Bytes(data.begin(), data.end())};
+  if (prsctp_) {  // without the peer's FORWARD-TSN support everything is reliable (RFC 3758 §3.3)
+    m.maxRetransmits = o.maxRetransmits;
+    if (o.lifetime) m.expiresAt = lastNow_ + *o.lifetime;
+  }
+  sendq_.push(std::move(m));
   if (sendq_.buffered() > opt_.sendBufferLowWatermark) aboveLowWatermark_ = true;
   return Error::None;
 }
@@ -275,7 +290,114 @@ Metrics Association::metrics() const noexcept {
   return m;
 }
 
-Error Association::resetStreams(std::span<const uint16_t>) noexcept { return Error::NotEstablished; }
+Error Association::resetStreams(std::span<const uint16_t> streams) noexcept {
+  if (state_ != State::Established) return Error::NotEstablished;
+  if (!(peerExtensions_ & kExtReconfig)) return Error::InvalidArgument;  // the peer cannot do it
+  for (uint16_t s : streams)
+    if (s >= metrics_.outboundStreams) return Error::InvalidArgument;
+  // §5.1.2: nothing new goes out on them until the reset is done; the request
+  // leaves once their current messages are fully cut (maybeStartReset).
+  for (uint16_t s : streams)
+    if (std::ranges::find(resetsWanted_, s) == resetsWanted_.end()) resetsWanted_.push_back(s);
+  sendq_.pause(streams);
+  return Error::None;
+}
+
+void Association::setStreamPriority(uint16_t stream, uint16_t priority) noexcept {
+  sendq_.setPriority(stream, priority);
+}
+
+void Association::maybeStartReset(Clock::time_point now) {
+  if (resetInFlight_ || resetsWanted_.empty() || state_ != State::Established) return;
+  // Only once nothing of these streams is in flight: a FORWARD-TSN could otherwise repeat
+  // an old SSN / MID after the peer reset the stream, and it would skip the new message.
+  for (uint16_t s : resetsWanted_)
+    if (sendq_.midMessage(s) || tx_.hasInFlight(s)) return;
+  resetInFlight_ =
+      ResetRequest{nextReconfigSeq_, tsnNext(tx_.nextTsn(), 0xffffffffu), std::exchange(resetsWanted_, {})};
+  nextReconfigSeq_ = tsnNext(nextReconfigSeq_);
+  sendResetRequest();
+  reconfigTimer_.start(now, rto());
+}
+
+void Association::sendResetRequest() {
+  // §4.1 Outgoing SSN Reset Request: request seq, response seq, our last assigned TSN, streams.
+  Bytes v;
+  put32(v, resetInFlight_->seq);
+  put32(v, tsnNext(peerReconfigSeq_, 0xffffffffu));
+  put32(v, resetInFlight_->lastTsn);
+  for (uint16_t s : resetInFlight_->streams) put16(v, s);
+  Bytes param;
+  appendTlv(param, kParamOutgoingSsnReset, v);
+  sendChunk(peerTag_, ChunkType::ReConfig, 0, param);
+}
+
+void Association::sendReconfigResponse(uint32_t seq, uint32_t result) {
+  Bytes v;
+  put32(v, seq);
+  put32(v, result);
+  Bytes param;
+  appendTlv(param, kParamReconfigResponse, v);
+  sendChunk(peerTag_, ChunkType::ReConfig, 0, param);
+}
+
+void Association::onReconfig(const ChunkView& c, Clock::time_point now) {
+  if (state_ != State::Established && state_ != State::ShutdownPending && state_ != State::ShutdownSent &&
+      state_ != State::ShutdownReceived)
+    return;
+  enum : uint32_t { kNothingToDo = 0, kPerformed = 1, kDenied = 2, kBadSequence = 5, kInProgress = 6 };
+  for (const ParamView& p : tlvsIn(c.value)) {
+    if (p.value.size() < 8 && p.type != kParamIncomingSsnReset) continue;
+    if (p.value.size() < 4) continue;
+    const uint32_t seq = get32(p.value);
+    if (p.type == kParamReconfigResponse) {
+      if (!resetInFlight_ || seq != resetInFlight_->seq) continue;
+      const uint32_t result = get32(p.value.subspan(4));
+      if (result == kInProgress) {  // §5.2.7: ask again later
+        reconfigTimer_.start(now, rto());
+        continue;
+      }
+      if (result == kPerformed || result == kNothingToDo)
+        for (uint16_t s : resetInFlight_->streams) sendq_.resetSequence(s);
+      // Not the ones asked for again meanwhile: their data must wait for that reset too.
+      for (const uint16_t s : resetInFlight_->streams)
+        if (std::ranges::find(resetsWanted_, s) == resetsWanted_.end()) sendq_.resume({&s, 1});
+      resetInFlight_.reset();
+      reconfigTimer_.stop();
+      continue;
+    }
+    // A request: §5.2.1 sequence numbers.
+    if (seq == tsnNext(peerReconfigSeq_, 0xffffffffu)) {  // the last one again: same answer
+      sendReconfigResponse(seq, lastReconfigResult_);
+      continue;
+    }
+    if (seq != peerReconfigSeq_) {
+      sendReconfigResponse(seq, kBadSequence);
+      continue;
+    }
+    if (p.type != kParamOutgoingSsnReset || p.value.size() < 12) {  // incoming / SSN-TSN / add streams
+      lastReconfigResult_ = kDenied;
+      peerReconfigSeq_ = tsnNext(peerReconfigSeq_);
+      sendReconfigResponse(seq, kDenied);
+      continue;
+    }
+    // §5.2.2: reset once everything up to the sender's last assigned TSN is here.
+    if (tsnLess(rx_.cumAck(), get32(p.value.subspan(8)))) {
+      sendReconfigResponse(seq, kInProgress);
+      continue;
+    }
+    std::vector<uint16_t> streams;
+    for (size_t i = 12; i + 1 < p.value.size(); i += 2)
+      streams.push_back(static_cast<uint16_t>(p.value[i] << 8 | p.value[i + 1]));
+    if (streams.empty()) reasm_.resetAllStreams();
+    else
+      for (uint16_t s : streams) reasm_.resetStream(s);
+    lastReconfigResult_ = kPerformed;
+    peerReconfigSeq_ = tsnNext(peerReconfigSeq_);
+    sendReconfigResponse(seq, kPerformed);
+    notify(cb_.onStreamsReset, std::span<const uint16_t>(streams));
+  }
+}
 
 size_t Association::bufferedAmount(uint16_t stream) const noexcept { return sendq_.buffered(stream); }
 
@@ -319,6 +441,7 @@ void Association::close() {
   t3_.stop();
   sackTimer_.stop();
   hbTimer_.stop();
+  reconfigTimer_.stop();
   cookie_.clear();
   sendq_.clear();
   tx_.reset(0, 0, opt_.mtu);
@@ -334,12 +457,13 @@ void Association::fail(std::string_view reason) {
 
 std::optional<Clock::time_point> Association::nextTimeout() const noexcept {
   std::optional<Clock::time_point> next;
-  for (const Timer* t : {&t1_, &t2_, &t5_, &t3_, &sackTimer_, &hbTimer_})
+  for (const Timer* t : {&t1_, &t2_, &t5_, &t3_, &sackTimer_, &hbTimer_, &reconfigTimer_})
     if (t->at && (!next || *t->at < *next)) next = t->at;
   return next;
 }
 
 void Association::handleTimeout(Clock::time_point now) noexcept {
+  lastNow_ = now;
   for (Timer* t : {&t1_, &t2_, &t5_})
     if (t->at && *t->at <= now) onTimerExpired(*t, now);
   if (sackTimer_.at && *sackTimer_.at <= now) sendSack();
@@ -352,11 +476,22 @@ void Association::handleTimeout(Clock::time_point now) noexcept {
       return;
     }
     sackSinceT3_ = false;
-    tx_.onT3Expired();
+    tx_.onT3Expired(now);
+    dropAbandoned();
+    sendForwardTsn();
     rtoEst_.backoff();
     t3_.at = now + rto();
   }
   if (hbTimer_.at && *hbTimer_.at <= now) onHeartbeatTimer(now);
+  if (reconfigTimer_.at && *reconfigTimer_.at <= now && resetInFlight_) {  // RFC 6525 §5.1.1
+    if (++errorCount_ > opt_.maxRetransmissions) {
+      sendAbort(peerTag_, false, {});
+      fail("peer unreachable: stream reset unanswered");
+      return;
+    }
+    sendResetRequest();
+    reconfigTimer_.at = now + rto();
+  }
 }
 
 void Association::armHeartbeat(Clock::time_point now) {
@@ -427,6 +562,7 @@ void Association::onTimerExpired(Timer& t, Clock::time_point now) {
 // ------------------------------------------------------------------ input
 
 void Association::handleInbound(std::span<const uint8_t> packet, Clock::time_point now) noexcept {
+  lastNow_ = now;
   const auto p = PacketView::parse(packet, true);
   if (!p || p->chunks().size() == 0) return;
   if (p->header().dstPort != opt_.localPort || p->header().srcPort != opt_.remotePort) return;
@@ -494,10 +630,13 @@ void Association::processChunks(const PacketView& p, Clock::time_point now) {
       case ChunkType::Init:
       case ChunkType::CookieEcho:  // only valid first in a packet
       case ChunkType::HeartbeatAck: onHeartbeatAck(c, now); break;
-      case ChunkType::ReConfig:
-      case ChunkType::Pad:
+      case ChunkType::ReConfig: onReconfig(c, now); break;
       case ChunkType::ForwardTsn:
-      case ChunkType::IForwardTsn: break;  // ponytail: RTT, PR-SCTP, reconfig: SCTP plan Tasks 5-6
+      case ChunkType::IForwardTsn:
+        if (state_ == State::Established || state_ == State::ShutdownPending || state_ == State::ShutdownSent)
+          onForwardTsn(c);
+        break;
+      case ChunkType::Pad: break;
       default: {
         const UnknownAction a = unknownChunkAction(static_cast<uint8_t>(c.type));
         if (a == UnknownAction::StopAndReport || a == UnknownAction::SkipAndReport) {
@@ -627,6 +766,8 @@ void Association::afterAck(const Retransmitter::SackResult& r, Clock::time_point
   if (r.cumAdvanced) errorCount_ = 0;
   if (r.rtt) rtoEst_.sample(*r.rtt);
   if (r.fastRetransmit) fastRtxPacket_ = true;
+  dropAbandoned();
+  sendForwardTsn();                               // RFC 3758 §3.5 C3
   if (tx_.empty()) t3_.stop();                    // §6.3.2 R2
   else if (r.cumAdvanced) t3_.start(now, rto());  // R3
   if (dataPending()) return;
@@ -642,8 +783,72 @@ void Association::afterAck(const Retransmitter::SackResult& r, Clock::time_point
   }
 }
 
+void Association::dropAbandoned() {
+  for (const auto& m : tx_.takeAbandoned()) abandonRest(m);
+}
+
+void Association::abandonRest(const std::shared_ptr<const OutMessage>& m) {
+  if (!sendq_.discard(m.get())) return;  // fully cut already
+  // The receiver holds the fragments sent so far and its stream waits for this
+  // SSN / MID: an end fragment on a fresh TSN, abandoned at once, lets the
+  // FORWARD-TSN carry both past it (what dcsctp does too).
+  tx_.addAbandoned(tx_.assignTsn(), Fragment{m, m->data.size(), 0, false, true, m->fsn});
+}
+
+void Association::sendForwardTsn() {
+  if (!prsctp_) return;
+  const auto f = tx_.forwardTsn(idata_);
+  if (!f) return;
+  // RFC 3758 §3.2 FORWARD-TSN: new cumulative TSN, (stream, SSN) pairs; RFC 8260 §2.3
+  // I-FORWARD-TSN: (stream, reserved | U, MID) entries.
+  Bytes v;
+  put32(v, f->newCumTsn);
+  for (const auto& s : f->skipped) {
+    put16(v, s.stream);
+    if (idata_) {
+      put16(v, s.unordered ? 1 : 0);
+      put32(v, s.seq);
+    } else {
+      put16(v, static_cast<uint16_t>(s.seq));
+    }
+  }
+  sendChunk(peerTag_, idata_ ? ChunkType::IForwardTsn : ChunkType::ForwardTsn, 0, v);
+}
+
+void Association::onForwardTsn(const ChunkView& c) {
+  if (c.value.size() < 4) return;
+  const bool idataChunk = c.type == ChunkType::IForwardTsn;
+  if (idataChunk != idata_) return;  // the kind that does not go with our DATA chunks
+  const uint32_t before = rx_.cumAck();
+  const uint32_t newCum = get32(c.value);
+  if (tsnLess(before, newCum) && tsnDistance(before, newCum) <= TsnTracker::kWindow) {
+    rx_.forwardTo(newCum);
+    rxCum64_ += tsnDistance(before, rx_.cumAck());
+    reasm_.forget(rxCum64_);
+    const size_t stride = idataChunk ? 8 : 4;
+    for (size_t i = 4; i + stride <= c.value.size(); i += stride) {
+      const auto e = c.value.subspan(i);
+      const auto stream = static_cast<uint16_t>(e[0] << 8 | e[1]);
+      if (idataChunk) reasm_.skipMid(stream, (e[3] & 1) != 0, get32(e.subspan(4)));
+      else reasm_.skipSsn(stream, static_cast<uint16_t>(e[2] << 8 | e[3]));
+    }
+    deliver();
+    if (state_ == State::Closed) return;
+  }
+  sendSack();  // §3.6: acknowledge at once
+}
+
 void Association::startDataPath(uint32_t peerInitialTsn, uint32_t peerRwnd) {
   idata_ = (peerExtensions_ & kExtIData) != 0;
+  prsctp_ = (peerExtensions_ & (idata_ ? kExtIForwardTsn : kExtForwardTsn)) != 0;
+  tx_.setPartialReliability(prsctp_);
+  sendq_.setScheduler(opt_.scheduler);
+  nextReconfigSeq_ = localInitialTsn_;
+  peerReconfigSeq_ = peerInitialTsn;
+  lastReconfigResult_ = 0;
+  resetInFlight_.reset();
+  resetsWanted_.clear();
+  reconfigTimer_.stop();
   rx_.reset(tsnNext(peerInitialTsn, 0xffffffffu));
   rxCum64_ = uint64_t{1} << 32;
   reasm_.clear();

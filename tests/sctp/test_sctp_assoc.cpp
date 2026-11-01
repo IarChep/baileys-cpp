@@ -261,8 +261,13 @@ TEST(Sctp, ReflectedHandshakeIgnored) {
   passive.connect();
   passive.expect(ChunkType::Init);
   PacketBuilder b(5000, 5000, passive.localTag);
-  b.add(InitChunk{.ack = true, .initiateTag = passive.localTag, .aRwnd = 1500, .outStreams = 1, .inStreams = 1,
-                  .initialTsn = 1, .params = {{kParamStateCookie, {1, 2, 3, 4}}}});
+  b.add(InitChunk{.ack = true,
+                  .initiateTag = passive.localTag,
+                  .aRwnd = 1500,
+                  .outStreams = 1,
+                  .inStreams = 1,
+                  .initialTsn = 1,
+                  .params = {{kParamStateCookie, {1, 2, 3, 4}}}});
   passive.assoc().handleInbound(b.finish(), passive.now());
   passive.expectNothingFor(10ms);
   EXPECT_EQ(passive.assoc().state(), State::CookieWait);

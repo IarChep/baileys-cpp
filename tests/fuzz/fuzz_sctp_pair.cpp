@@ -1,8 +1,9 @@
 // Fuzz target: two sctp::Associations over a link the fuzzer controls -
 // which packet is delivered, dropped, duplicated or reordered, when time
-// moves, what each side sends. Then the link heals. Invariants: no message is
-// delivered twice or out of its stream's order; once healed, everything sent
-// arrives (unless the association aborted, e.g. retransmissions exhausted).
+// moves, what each side sends (reliable or PR-SCTP), when a stream is reset.
+// Then the link heals. Invariants: no message is delivered twice or out of
+// its stream's order; once healed, every reliable message arrives (unless the
+// association aborted, e.g. retransmissions exhausted).
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -29,8 +30,9 @@ struct Reader {
 struct Side {
   Association assoc;
   std::deque<wa::Bytes> toPeer;
-  // Per (stream, unordered): the sequence numbers sent / received.
-  std::map<std::pair<uint16_t, bool>, std::vector<uint32_t>> sent, received;
+  // Per (stream, unordered): whether message #i must arrive (sent), the numbers received.
+  std::map<std::pair<uint16_t, bool>, std::vector<bool>> sent;
+  std::map<std::pair<uint16_t, bool>, std::vector<uint32_t>> received;
   bool aborted = false;
 
   explicit Side(const Options& o)
@@ -48,12 +50,20 @@ struct Side {
     const uint16_t stream = r.u8() % 4;
     const bool unordered = r.u8() & 1;
     const size_t size = 5 + size_t{r.u8()} * 40;  // up to ~10 KiB: fragments at MTU 1200
+    SendOptions opts{.unordered = unordered};
+    switch (r.u8() % 4) {  // reliability: RFC 7496 retransmission limit, RFC 3758 lifetime
+      case 1: opts.maxRetransmits = 0; break;
+      case 2: opts.maxRetransmits = 1; break;
+      case 3: opts.lifetime = std::chrono::milliseconds(r.u8() * 4); break;
+      default: break;
+    }
     auto& seqs = sent[{stream, unordered}];
     const auto seq = static_cast<uint32_t>(seqs.size());
     wa::Bytes d(size, 0x5a);
     d[0] = unordered;
     for (int i = 0; i < 4; ++i) d[1 + static_cast<size_t>(i)] = static_cast<uint8_t>(seq >> (24 - 8 * i));
-    if (assoc.send(stream, Ppid::Binary, d, {.unordered = unordered}) == Error::None) seqs.push_back(seq);
+    if (assoc.send(stream, Ppid::Binary, d, opts) == Error::None)
+      seqs.push_back(!opts.maxRetransmits && !opts.lifetime);
   }
 
   void drain(Clock::time_point now) {
@@ -62,28 +72,27 @@ struct Side {
   }
 };
 
-// Ordered: received is exactly a prefix of sent. Unordered: no duplicates, all were sent.
+// Everything received was sent, at most once; ordered streams in increasing order
+// (abandoned PR-SCTP messages may be missing). Complete: every reliable one arrived.
 void check(const Side& tx, const Side& rx, bool complete) {
   for (const auto& [key, got] : rx.received) {
     const auto it = tx.sent.find(key);
     if (it == tx.sent.end()) std::abort();
-    const auto& want = it->second;
-    if (got.size() > want.size()) std::abort();
-    if (!key.second) {
-      for (size_t i = 0; i < got.size(); ++i)
-        if (got[i] != want[i]) std::abort();
-    } else {
-      std::vector<bool> seen(want.size());
-      for (const uint32_t s : got) {
-        if (s >= want.size() || seen[s]) std::abort();
-        seen[s] = true;
-      }
+    std::vector<bool> seen(it->second.size());
+    for (size_t i = 0; i < got.size(); ++i) {
+      if (got[i] >= seen.size() || seen[got[i]]) std::abort();
+      if (!key.second && i > 0 && got[i] < got[i - 1]) std::abort();
+      seen[got[i]] = true;
     }
   }
   if (!complete) return;
-  for (const auto& [key, want] : tx.sent) {
+  for (const auto& [key, reliable] : tx.sent) {
     const auto it = rx.received.find(key);
-    if ((it == rx.received.end() ? 0 : it->second.size()) != want.size()) std::abort();
+    std::vector<bool> seen(reliable.size());
+    if (it != rx.received.end())
+      for (const uint32_t s : it->second) seen[s] = true;
+    for (size_t i = 0; i < reliable.size(); ++i)
+      if (reliable[i] && !seen[i]) std::abort();
   }
 }
 
@@ -108,7 +117,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   for (int steps = 0; r.n > 0 && steps < 400; ++steps) {
     a.drain(now);
     b.drain(now);
-    switch (r.u8() % 10) {
+    switch (r.u8() % 11) {
       case 0: a.send(r); break;
       case 1: b.send(r); break;
       case 2:
@@ -138,6 +147,12 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
       case 9:
         if (b.toPeer.size() >= 2) std::swap(b.toPeer[0], b.toPeer[1]);
         break;
+      case 10: {  // RFC 6525 stream reset
+        Side& s = r.u8() & 1 ? a : b;
+        const uint16_t stream = r.u8() % 4;
+        (void)s.assoc.resetStreams({&stream, 1});
+        break;
+      }
     }
     check(a, b, false);
     check(b, a, false);

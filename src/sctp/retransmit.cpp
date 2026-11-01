@@ -1,6 +1,7 @@
 #include "sctp/retransmit.h"
 
 #include <algorithm>
+#include <utility>
 
 #include "sctp/tsn.h"
 
@@ -18,6 +19,64 @@ void Retransmitter::reset(uint32_t initialTsn, uint32_t peerRwnd, size_t mtu) {
   ssthresh_ = peerRwnd;
   partialBytesAcked_ = 0;
   fastRecovery_ = false;
+  abandoned_.clear();
+}
+
+bool Retransmitter::pastPolicy(const InFlight& c, std::chrono::steady_clock::time_point now) const {
+  if (!prsctp_) return false;
+  const OutMessage& m = *c.frag.msg;
+  // RFC 7496 §4.1: retransmitted maxRetransmits times already; §4.2 (RFC 3758): lifetime over.
+  return (m.maxRetransmits && c.sends > *m.maxRetransmits) || (m.expiresAt && *m.expiresAt <= now);
+}
+
+void Retransmitter::abandon(const OutMessage* m) {
+  bool any = false;
+  for (InFlight& c : q_) {
+    if (c.frag.msg.get() != m || c.abandoned) continue;
+    if (!c.gapAcked && !c.retransmit) flight_ -= c.frag.length;
+    c.retransmit = false;
+    c.abandoned = true;
+    if (!any) abandoned_.push_back(c.frag.msg);
+    any = true;
+  }
+  updateRwnd();
+}
+
+void Retransmitter::addAbandoned(uint32_t tsn, Fragment placeholder) {
+  q_.push_back(InFlight{.tsn = tsn, .frag = std::move(placeholder), .abandoned = true, .sends = 0});
+}
+
+std::vector<std::shared_ptr<const OutMessage>> Retransmitter::takeAbandoned() { return std::exchange(abandoned_, {}); }
+
+void Retransmitter::markLost(InFlight& c, std::chrono::steady_clock::time_point now) {
+  if (pastPolicy(c, now)) {
+    abandon(c.frag.msg.get());
+    return;
+  }
+  c.retransmit = true;
+  flight_ -= c.frag.length;
+}
+
+std::optional<Retransmitter::Forward> Retransmitter::forwardTsn(bool idata) const {
+  // C1, C2: the Advanced.Peer.Ack.Point moves over abandoned chunks right after the cumulative ack.
+  uint32_t point = cumAck_;
+  for (const InFlight& c : q_) {
+    if (!c.abandoned || c.tsn != tsnNext(point)) break;
+    point = c.tsn;
+  }
+  if (point == cumAck_) return std::nullopt;
+  Forward f{point, {}};
+  for (const InFlight& c : q_) {
+    if (tsnLess(point, c.tsn)) break;
+    const OutMessage& m = *c.frag.msg;
+    if (!idata && m.unordered) continue;  // FORWARD-TSN lists ordered streams only
+    const auto same = std::ranges::find_if(f.skipped, [&](const Skipped& s) {
+      return s.stream == m.stream && s.unordered == m.unordered && (!idata || s.seq == m.seq);
+    });
+    if (same == f.skipped.end()) f.skipped.push_back({m.stream, m.unordered, m.seq});
+    else if (!idata) same->seq = m.seq;  // TSN order = SSN order within a stream: the last one is the highest
+  }
+  return f;
 }
 
 uint32_t Retransmitter::assignTsn() noexcept {
@@ -40,6 +99,10 @@ void Retransmitter::updateRwnd() noexcept {
 bool Retransmitter::mayStartNew(size_t bytes) const noexcept {
   if (flight_ >= cwnd_) return false;     // §6.1 B
   return bytes <= rwnd_ || flight_ == 0;  // §6.1 A: one chunk may always be in flight
+}
+
+bool Retransmitter::hasInFlight(uint16_t stream) const noexcept {
+  return std::ranges::any_of(q_, [stream](const InFlight& c) { return c.frag.msg->stream == stream; });
 }
 
 InFlight* Retransmitter::nextRetransmit() noexcept {
@@ -73,8 +136,8 @@ Retransmitter::SackResult Retransmitter::onSack(uint32_t cumAck, std::optional<u
   r.cumAdvanced = cumAck != cumAck_;
   while (!q_.empty() && tsnLessEq(q_.front().tsn, cumAck)) {
     InFlight& c = q_.front();
-    if (!c.gapAcked && !c.retransmit) flight_ -= c.frag.length;
-    if (!c.gapAcked) {
+    if (!c.gapAcked && !c.retransmit && !c.abandoned) flight_ -= c.frag.length;
+    if (!c.gapAcked && !c.abandoned) {
       newlyAcked += c.frag.length;
       highestNewlyAcked = c.tsn;
       anyNewlyAcked = true;
@@ -86,6 +149,7 @@ Retransmitter::SackResult Retransmitter::onSack(uint32_t cumAck, std::optional<u
 
   // Gap Ack Blocks: offsets from the cumulative ack (§3.3.4).
   for (InFlight& c : q_) {
+    if (c.abandoned) continue;
     const uint32_t off = tsnDistance(cumAck, c.tsn);
     bool acked = false;
     for (const GapBlock g : gaps)
@@ -111,12 +175,11 @@ Retransmitter::SackResult Retransmitter::onSack(uint32_t cumAck, std::optional<u
   if (anyNewlyAcked) {
     for (InFlight& c : q_) {
       if (!tsnLess(c.tsn, highestNewlyAcked)) break;
-      if (c.gapAcked || c.retransmit || c.fastRetransmitted) continue;
+      if (c.gapAcked || c.retransmit || c.fastRetransmitted || c.abandoned) continue;
       if (++c.misses >= 3) {
-        c.retransmit = true;
         c.fastRetransmitted = true;
-        flight_ -= c.frag.length;
-        r.fastRetransmit = true;
+        markLost(c, now);
+        r.fastRetransmit = r.fastRetransmit || c.retransmit;
       }
     }
   }
@@ -149,17 +212,16 @@ Retransmitter::SackResult Retransmitter::onSack(uint32_t cumAck, std::optional<u
   return r;
 }
 
-void Retransmitter::onT3Expired() {
+void Retransmitter::onT3Expired(std::chrono::steady_clock::time_point now) {
   // §7.2.3, then §6.3.3 E3: everything not acknowledged goes again.
   ssthresh_ = static_cast<uint32_t>(std::max<size_t>(cwnd_ / 2, 4 * mtu_));
   cwnd_ = static_cast<uint32_t>(mtu_);
   partialBytesAcked_ = 0;
   fastRecovery_ = false;
   for (InFlight& c : q_) {
-    if (c.gapAcked || c.retransmit) continue;
-    c.retransmit = true;
+    if (c.gapAcked || c.retransmit || c.abandoned) continue;
     c.misses = 0;
-    flight_ -= c.frag.length;
+    markLost(c, now);
   }
   updateRwnd();
 }

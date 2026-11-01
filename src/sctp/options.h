@@ -8,6 +8,10 @@
 
 namespace wa::sctp {
 
+// Which stream sends next (RFC 8260 §3): first come first served, round robin,
+// or weighted fair queueing by per-stream priority (RFC 8831 §6.4 weights).
+enum class Scheduler : uint8_t { Fcfs, RoundRobin, WeightedFairQueue };
+
 struct Options {
   uint16_t localPort = 5000, remotePort = 5000;  // RFC 8841 §4: 5000 when SDP says nothing
   size_t mtu = 1200;                             // largest packet we send
@@ -22,7 +26,8 @@ struct Options {
   std::chrono::milliseconds heartbeatInterval{30000};  // HB.interval (§8.3); 0 turns heartbeats off
   size_t maxSendBuffer = 4 * 1024 * 1024;              // send() beyond it: WouldBlock
   size_t sendBufferLowWatermark = 0;                   // onBufferedAmountLow when the queue drains to it
-  std::optional<uint32_t> initialTsn;                  // random when unset; set for reproducible tests only
+  Scheduler scheduler = Scheduler::RoundRobin;
+  std::optional<uint32_t> initialTsn;  // random when unset; set for reproducible tests only
 };
 
 }  // namespace wa::sctp

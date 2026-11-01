@@ -3,15 +3,21 @@
 // a packet has room for them (RFC 9260 §6.9, RFC 8260 §2). Each message is
 // stored once; a fragment is a view (offset, length) into it, shared with the
 // retransmission queue until the peer acknowledges it.
+//
+// One queue per stream; a scheduler (RFC 8260 §3) picks the stream that sends
+// next - per message with DATA (a message's fragments go back to back,
+// §6.9), per fragment with I-DATA.
 #include <chrono>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <memory>
 #include <optional>
 #include <span>
-#include <unordered_map>
+#include <vector>
 
 #include "common.h"
+#include "sctp/options.h"
 
 namespace wa::sctp {
 
@@ -20,9 +26,13 @@ struct OutMessage {
   uint32_t ppid = 0;
   bool unordered = false;
   Bytes data;
-  size_t cut = 0;    // bytes already cut into fragments
-  uint32_t seq = 0;  // SSN (DATA) or MID (I-DATA), assigned with the first fragment
-  uint32_t fsn = 0;  // I-DATA: next fragment sequence number
+  // PR-SCTP (RFC 3758 / RFC 7496): abandon after this many retransmissions / at this time.
+  std::optional<uint16_t> maxRetransmits;
+  std::optional<std::chrono::steady_clock::time_point> expiresAt;
+  size_t cut = 0;      // bytes already cut into fragments
+  uint32_t seq = 0;    // SSN (DATA) or MID (I-DATA), assigned with the first fragment
+  uint32_t fsn = 0;    // I-DATA: next fragment sequence number
+  uint64_t order = 0;  // enqueue order (FCFS)
 };
 
 struct Fragment {
@@ -35,28 +45,50 @@ struct Fragment {
 
 class SendQueue {
  public:
+  void setScheduler(Scheduler s) noexcept { scheduler_ = s; }
+  void setPriority(uint16_t stream, uint16_t priority);
   void push(OutMessage m);
-  // The next fragment of at most `maxPayload` bytes, or nullopt when nothing
-  // is queued. DATA keeps a message's fragments back to back (§6.9); I-DATA
-  // takes one fragment per stream in turn, so a large message on one stream
-  // does not hold up the others.
+  // The next fragment of at most `maxPayload` bytes, or nullopt when nothing can go.
   std::optional<Fragment> next(size_t maxPayload, bool idata);
   // Size of the payload the next call would produce, without cutting it.
   [[nodiscard]] std::optional<size_t> peekSize(size_t maxPayload, bool idata) const;
-  [[nodiscard]] bool empty() const noexcept { return queue_.empty(); }
+
+  // Stream reset (RFC 6525 §5.1.2): a paused stream finishes the message it is
+  // in the middle of, then sends nothing until resumed.
+  void pause(std::span<const uint16_t> streams);
+  void resume(std::span<const uint16_t> streams);
+  [[nodiscard]] bool midMessage(uint16_t stream) const;  // a message of it is partly cut
+  void resetSequence(uint16_t stream);                   // SSN / MID back to 0
+
+  // PR-SCTP: drops the queued messages whose lifetime has ended, except the
+  // partly sent ones: those are returned, for the caller to abandon and discard.
+  std::vector<std::shared_ptr<const OutMessage>> expire(std::chrono::steady_clock::time_point now);
+  bool discard(const OutMessage* m);  // the unsent rest of an abandoned message; false: not queued
+
+  [[nodiscard]] bool empty() const noexcept { return total_ == 0; }
   [[nodiscard]] size_t buffered(uint16_t stream) const;
   [[nodiscard]] size_t buffered() const noexcept { return total_; }
   void clear();
 
  private:
-  [[nodiscard]] size_t pick(bool idata) const;  // index into queue_
+  struct Stream {
+    std::deque<std::shared_ptr<OutMessage>> queue;
+    uint16_t priority = 256;
+    uint64_t finish = 0;  // WFQ virtual finish time
+    bool paused = false;
+    uint16_t nextSsn = 0;
+    uint32_t nextMid = 0, nextUnorderedMid = 0;
+    size_t buffered = 0;
+  };
+  [[nodiscard]] bool eligible(const Stream& s) const;
+  [[nodiscard]] std::optional<uint16_t> pick(bool idata) const;
 
-  std::deque<std::shared_ptr<OutMessage>> queue_;  // in the order the user sent them
-  std::unordered_map<uint16_t, uint16_t> nextSsn_;
-  std::unordered_map<uint16_t, uint32_t> nextMid_, nextUnorderedMid_;
-  std::unordered_map<uint16_t, size_t> buffered_;
-  size_t total_ = 0;
+  std::map<uint16_t, Stream> streams_;
+  Scheduler scheduler_ = Scheduler::RoundRobin;
+  std::optional<uint16_t> current_;  // DATA: the stream whose message is half sent
   uint16_t lastStream_ = 0xffff;
+  uint64_t order_ = 0, virtualTime_ = 0;
+  size_t total_ = 0;
 };
 
 }  // namespace wa::sctp

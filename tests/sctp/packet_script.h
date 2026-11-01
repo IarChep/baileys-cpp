@@ -108,7 +108,8 @@ class PacketScript {
   bool connected = false, closed = false;
   int connectedCount = 0;
   std::optional<std::string> aborted;
-  std::vector<Message> messages;  // delivered to the user
+  std::vector<Message> messages;              // delivered to the user
+  std::vector<std::vector<uint16_t>> resets;  // onStreamsReset
 
  private:
   void pump();

@@ -99,6 +99,8 @@ class Association {
   void abort(std::string_view reason, Clock::time_point now) noexcept;
 
   [[nodiscard]] State state() const noexcept { return state_; }
+  // RFC 8260 §3.6 weight under Scheduler::WeightedFairQueue (RFC 8831 §6.4: 128 / 256 / 512 / 1024).
+  void setStreamPriority(uint16_t stream, uint16_t priority) noexcept;
   [[nodiscard]] size_t bufferedAmount(uint16_t stream) const noexcept;
   [[nodiscard]] Metrics metrics() const noexcept;
 
@@ -133,6 +135,14 @@ class Association {
   void onCookieEcho(const PacketView& p, const ChunkView& c, Clock::time_point now);
   void onCookieAck(Clock::time_point now);
   void onHeartbeatAck(const ChunkView& c, Clock::time_point now);
+  void onForwardTsn(const ChunkView& c);
+  void onReconfig(const ChunkView& c, Clock::time_point now);
+  void sendForwardTsn();
+  void dropAbandoned();
+  void abandonRest(const std::shared_ptr<const OutMessage>& m);
+  void maybeStartReset(Clock::time_point now);
+  void sendResetRequest();
+  void sendReconfigResponse(uint32_t seq, uint32_t result);
   void onHeartbeatTimer(Clock::time_point now);
   void armHeartbeat(Clock::time_point now);
   void onShutdown(const ChunkView& c, Clock::time_point now);
@@ -176,6 +186,20 @@ class Association {
   Bytes cookie_;                       // COOKIE-ECHOED: what to resend
   Timer t1_, t2_, t5_;                 // T1-init/T1-cookie, T2-shutdown, T5-shutdown-guard
   Timer t3_, sackTimer_, hbTimer_;     // T3-rtx, delayed SACK, heartbeat
+  Timer reconfigTimer_;                // RFC 6525 §5.1.1: our request unanswered
+  Clock::time_point lastNow_{};        // the latest time any call saw (send() has no clock)
+  bool prsctp_ = false;                // RFC 3758: both sides support FORWARD-TSN
+
+  // Stream reconfiguration (RFC 6525): request sequence numbers start at the initial TSNs.
+  struct ResetRequest {
+    uint32_t seq;
+    uint32_t lastTsn;
+    std::vector<uint16_t> streams;
+  };
+  uint32_t nextReconfigSeq_ = 0, peerReconfigSeq_ = 0;
+  std::optional<ResetRequest> resetInFlight_;
+  std::vector<uint16_t> resetsWanted_;  // asked for, waiting for the in-flight one / their messages
+  uint32_t lastReconfigResult_ = 0;     // for a retransmitted request already performed
   RtoEstimator rtoEst_{opt_.rtoInitial, opt_.rtoMin, opt_.rtoMax};
 
   // Data path.

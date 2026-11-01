@@ -234,40 +234,136 @@ TEST(Ref, ThroughputUnderLossComparableToUsrsctp) {
   constexpr size_t kTotal = 4 * 1024 * 1024;
   for (const double loss : {0.01, 0.05}) {
     const VirtualNet::Link link{.delay = 25ms, .loss = loss};
-    double ours = 0, usr = 0;
-    {
-      Options o;  // usrsctp's RTO defaults, so the comparison is about congestion control
-      o.rtoInitial = 3000ms;
-      o.rtoMin = 1000ms;
-      VirtualNet net(17);
-      OursEndpoint a(o), b(o);
-      net.attach(Side::A, a);
-      net.attach(Side::B, b);
-      net.setLink(Side::A, link);
-      net.setLink(Side::B, link);
-      a.assoc.connect(net.now());
-      net.runFor(20s);
-      ASSERT_EQ(b.connected, 1);
-      ours = transferSeconds<OursEndpoint, OursEndpoint>(
-          a, b, net, kTotal,
-          [](OursEndpoint& e, const wa::Bytes& m) { return e.assoc.send(0, Ppid::Binary, m) == Error::None; },
-          [](const OursEndpoint& e) { return e.messages.size(); });
+    std::vector<double> oursT, usrT;
+    for (uint64_t seed = 1; seed <= 15; ++seed) {  // one seed says little: 11-17 s at 1 % loss
+      {
+        Options o;  // usrsctp's RTO defaults and packet size, so the comparison is about congestion control
+        o.mtu = 1280;
+        o.rtoInitial = 3000ms;
+        o.rtoMin = 1000ms;
+        VirtualNet net(seed);
+        OursEndpoint a(o), b(o);
+        net.attach(Side::A, a);
+        net.attach(Side::B, b);
+        net.setLink(Side::A, link);
+        net.setLink(Side::B, link);
+        a.assoc.connect(net.now());
+        net.runFor(20s);
+        ASSERT_EQ(b.connected, 1);
+        oursT.push_back(transferSeconds<OursEndpoint, OursEndpoint>(
+            a, b, net, kTotal,
+            [](OursEndpoint& e, const wa::Bytes& m) { return e.assoc.send(0, Ppid::Binary, m) == Error::None; },
+            [](const OursEndpoint& e) { return e.messages.size(); }));
+      }
+      {
+        VirtualNet net(seed);
+        UsrsctpEndpoint a(UsrsctpEndpoint::Role::Client, net.now()), b(UsrsctpEndpoint::Role::Server, net.now());
+        net.attach(Side::A, a);
+        net.attach(Side::B, b);
+        net.setLink(Side::A, link);
+        net.setLink(Side::B, link);
+        a.connect();
+        net.runFor(20s);
+        ASSERT_TRUE(b.established());
+        usrT.push_back(transferSeconds<UsrsctpEndpoint, UsrsctpEndpoint>(
+            a, b, net, kTotal, [](UsrsctpEndpoint& e, const wa::Bytes& m) { return e.send(0, 53, m); },
+            [](const UsrsctpEndpoint& e) { return e.messages().size(); }));
+      }
     }
-    {
-      VirtualNet net(17);
-      UsrsctpEndpoint a(UsrsctpEndpoint::Role::Client, net.now()), b(UsrsctpEndpoint::Role::Server, net.now());
-      net.attach(Side::A, a);
-      net.attach(Side::B, b);
-      net.setLink(Side::A, link);
-      net.setLink(Side::B, link);
-      a.connect();
-      net.runFor(20s);
-      ASSERT_TRUE(b.established());
-      usr = transferSeconds<UsrsctpEndpoint, UsrsctpEndpoint>(
-          a, b, net, kTotal, [](UsrsctpEndpoint& e, const wa::Bytes& m) { return e.send(0, 53, m); },
-          [](const UsrsctpEndpoint& e) { return e.messages().size(); });
-    }
-    std::printf("loss %.0f %%: ours %.1f s, usrsctp %.1f s (goodput ratio %.2f)\n", loss * 100, ours, usr, usr / ours);
-    EXPECT_GE(usr / ours, 0.9) << "loss " << loss;
+    std::ranges::sort(oursT);
+    std::ranges::sort(usrT);
+    const auto q = [](const std::vector<double>& v, double f) {
+      return v[static_cast<size_t>(f * double(v.size() - 1))];
+    };
+    std::printf(
+        "loss %.0f %%: ours min %.1f med %.1f max %.1f | usrsctp min %.1f med %.1f max %.1f | median ratio %.2f\n",
+        loss * 100, q(oursT, 0), q(oursT, .5), q(oursT, 1), q(usrT, 0), q(usrT, .5), q(usrT, 1),
+        q(usrT, .5) / q(oursT, .5));
+    EXPECT_GE(q(usrT, .5) / q(oursT, .5), 0.9) << "loss " << loss;
   }
+}
+
+// ------------------------------------------------------------------ interop: PR-SCTP and stream reset
+
+namespace {
+
+// Wires `ours` and usrsctp together; ours connects.
+struct Mixed {
+  VirtualNet net{23};
+  OursEndpoint ours;
+  UsrsctpEndpoint usr{UsrsctpEndpoint::Role::Server, net.now()};
+  explicit Mixed(VirtualNet::Link link) {
+    using namespace std::chrono_literals;
+    net.attach(Side::A, ours);
+    net.attach(Side::B, usr);
+    net.setLink(Side::A, {.delay = link.delay});
+    net.setLink(Side::B, {.delay = link.delay});
+    ours.assoc.connect(net.now());
+    net.runFor(3s);
+    net.setLink(Side::A, link);
+    net.setLink(Side::B, link);
+  }
+  void heal() {
+    using namespace std::chrono_literals;
+    net.setLink(Side::A, {.delay = 20ms});
+    net.setLink(Side::B, {.delay = 20ms});
+  }
+};
+
+}  // namespace
+
+// RFC 7496 SCTP_PR_SCTP_RTX = 0 both ways under 20 % loss: FORWARD-TSN keeps each receiver
+// from stalling - a reliable message afterwards still arrives.
+TEST(Ref, PrSctpInteropWithUsrsctp) {
+  using namespace wa::sctp;
+  using namespace std::chrono_literals;
+  Mixed m({.delay = 20ms, .loss = 0.2});
+  ASSERT_EQ(m.ours.connected, 1);
+  ASSERT_TRUE(m.usr.established());
+  for (int i = 0; i < 200; ++i) {
+    ASSERT_EQ(m.ours.assoc.send(1, Ppid::Binary, wa::Bytes(300, 1), {.unordered = i % 2 == 0, .maxRetransmits = 0}),
+              Error::None);
+    ASSERT_TRUE(m.usr.send(1, 53, wa::Bytes(300, 2), i % 2 == 0, 0));
+    m.net.runFor(10ms);
+  }
+  m.net.runFor(5s);
+  m.heal();
+  ASSERT_EQ(m.ours.assoc.send(1, Ppid::Binary, wa::Bytes(7, 9)), Error::None);
+  ASSERT_TRUE(m.usr.send(1, 53, wa::Bytes(7, 9)));
+  m.net.runFor(10s);
+  ASSERT_FALSE(m.ours.messages.empty());
+  ASSERT_FALSE(m.usr.messages().empty());
+  EXPECT_EQ(m.ours.messages.back().data, wa::Bytes(7, 9));
+  EXPECT_EQ(m.usr.messages().back().data, wa::Bytes(7, 9));
+  EXPECT_LT(m.ours.messages.size(), 201u);  // some were really dropped
+  EXPECT_LT(m.usr.messages().size(), 201u);
+}
+
+TEST(Ref, StreamResetInteropWithUsrsctp) {
+  using namespace wa::sctp;
+  using namespace std::chrono_literals;
+  Mixed m({.delay = 20ms});
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_EQ(m.ours.assoc.send(2, Ppid::Binary, wa::Bytes(10, static_cast<uint8_t>(i))), Error::None);
+    ASSERT_TRUE(m.usr.send(3, 53, wa::Bytes(10, static_cast<uint8_t>(i))));
+  }
+  m.net.runFor(1s);
+  // ours resets its outgoing stream 2; usrsctp sees an incoming reset, then SSN 0 again.
+  const uint16_t two[] = {2};
+  ASSERT_EQ(m.ours.assoc.resetStreams(two), Error::None);
+  m.net.runFor(1s);
+  ASSERT_EQ(m.usr.incomingResets().size(), 1u);
+  EXPECT_EQ(m.usr.incomingResets()[0], std::vector<uint16_t>{2});
+  ASSERT_EQ(m.ours.assoc.send(2, Ppid::Binary, wa::Bytes(10, 7)), Error::None);
+  // usrsctp resets its outgoing stream 3.
+  ASSERT_TRUE(m.usr.resetOutgoing({3}));
+  m.net.runFor(1s);
+  ASSERT_EQ(m.ours.resets.size(), 1u);
+  EXPECT_EQ(m.ours.resets[0], std::vector<uint16_t>{3});
+  ASSERT_TRUE(m.usr.send(3, 53, wa::Bytes(10, 8)));
+  m.net.runFor(1s);
+  ASSERT_EQ(m.usr.messages().size(), 4u);
+  EXPECT_EQ(m.usr.messages().back().data, wa::Bytes(10, 7));
+  ASSERT_EQ(m.ours.messages.size(), 4u);
+  EXPECT_EQ(m.ours.messages.back().data, wa::Bytes(10, 8));
 }

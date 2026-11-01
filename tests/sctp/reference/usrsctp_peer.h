@@ -5,6 +5,7 @@
 // time by usrsctp_handle_timers, so a run is as deterministic as usrsctp
 // allows (its RTT samples still read the wall clock).
 #include <deque>
+#include <optional>
 #include <vector>
 
 #include "vnet.h"
@@ -29,7 +30,12 @@ class UsrsctpEndpoint final : public Endpoint {
   UsrsctpEndpoint& operator=(const UsrsctpEndpoint&) = delete;
 
   void connect();  // client: send INIT
-  bool send(uint16_t stream, uint32_t ppid, const Bytes& data, bool unordered = false);
+  // maxRetransmits: PR-SCTP with the SCTP_PR_SCTP_RTX policy (RFC 7496).
+  bool send(uint16_t stream, uint32_t ppid, const Bytes& data, bool unordered = false,
+            std::optional<uint16_t> maxRetransmits = std::nullopt);
+  bool resetOutgoing(const std::vector<uint16_t>& streams);  // SCTP_RESET_STREAMS
+  // Streams the peer reset (SCTP_STREAM_RESET_EVENT, incoming), in order.
+  [[nodiscard]] const std::vector<std::vector<uint16_t>>& incomingResets() const { return incomingResets_; }
   [[nodiscard]] bool established() const { return established_; }
   [[nodiscard]] const std::vector<Message>& messages() const { return messages_; }
 
@@ -55,6 +61,7 @@ class UsrsctpEndpoint final : public Endpoint {
   Clock::time_point lastTick_;
   std::deque<Bytes> outbox_;
   std::vector<Message> messages_;
+  std::vector<std::vector<uint16_t>> incomingResets_;
 };
 
 }  // namespace wa::sctp::test

@@ -58,11 +58,17 @@ sockaddr_conn addressOf(void* token, uint16_t port) {
 }
 
 void subscribeAssocChange(struct socket* s) {
-  sctp_event ev{};
-  ev.se_assoc_id = SCTP_ALL_ASSOC;
-  ev.se_on = 1;
-  ev.se_type = SCTP_ASSOC_CHANGE;
-  usrsctp_setsockopt(s, IPPROTO_SCTP, SCTP_EVENT, &ev, sizeof ev);
+  for (const uint16_t type : {uint16_t{SCTP_ASSOC_CHANGE}, uint16_t{SCTP_STREAM_RESET_EVENT}}) {
+    sctp_event ev{};
+    ev.se_assoc_id = SCTP_ALL_ASSOC;
+    ev.se_on = 1;
+    ev.se_type = type;
+    usrsctp_setsockopt(s, IPPROTO_SCTP, SCTP_EVENT, &ev, sizeof ev);
+  }
+  sctp_assoc_value reset{};
+  reset.assoc_id = SCTP_ALL_ASSOC;
+  reset.assoc_value = SCTP_ENABLE_RESET_STREAM_REQ;
+  usrsctp_setsockopt(s, IPPROTO_SCTP, SCTP_ENABLE_STREAM_RESET, &reset, sizeof reset);
 }
 
 }  // namespace
@@ -97,20 +103,42 @@ void UsrsctpEndpoint::connect() {
     throw std::runtime_error("usrsctp_connect failed");
 }
 
-bool UsrsctpEndpoint::send(uint16_t stream, uint32_t ppid, const Bytes& data, bool unordered) {
+bool UsrsctpEndpoint::send(uint16_t stream, uint32_t ppid, const Bytes& data, bool unordered,
+                           std::optional<uint16_t> maxRetransmits) {
   struct socket* s = role_ == Role::Server ? accepted_ : sock_;
   if (!s) return false;
-  sctp_sndinfo info{};
-  info.snd_sid = stream;
-  info.snd_ppid = htonl(ppid);
-  info.snd_flags = unordered ? SCTP_UNORDERED : 0;
-  return usrsctp_sendv(s, data.data(), data.size(), nullptr, 0, &info, sizeof info, SCTP_SENDV_SNDINFO, 0) >= 0;
+  sctp_sendv_spa spa{};
+  spa.sendv_flags = SCTP_SEND_SNDINFO_VALID;
+  spa.sendv_sndinfo.snd_sid = stream;
+  spa.sendv_sndinfo.snd_ppid = htonl(ppid);
+  spa.sendv_sndinfo.snd_flags = unordered ? SCTP_UNORDERED : 0;
+  if (maxRetransmits) {
+    spa.sendv_flags |= SCTP_SEND_PRINFO_VALID;
+    spa.sendv_prinfo.pr_policy = SCTP_PR_SCTP_RTX;
+    spa.sendv_prinfo.pr_value = *maxRetransmits;
+  }
+  return usrsctp_sendv(s, data.data(), data.size(), nullptr, 0, &spa, sizeof spa, SCTP_SENDV_SPA, 0) >= 0;
+}
+
+bool UsrsctpEndpoint::resetOutgoing(const std::vector<uint16_t>& streams) {
+  struct socket* s = role_ == Role::Server ? accepted_ : sock_;
+  if (!s) return false;
+  std::vector<uint8_t> buf(sizeof(sctp_reset_streams) + streams.size() * sizeof(uint16_t));
+  auto* r = reinterpret_cast<sctp_reset_streams*>(buf.data());
+  r->srs_assoc_id = SCTP_ALL_ASSOC;
+  r->srs_flags = SCTP_STREAM_RESET_OUTGOING;
+  r->srs_number_streams = static_cast<uint16_t>(streams.size());
+  std::memcpy(r->srs_stream_list, streams.data(), streams.size() * sizeof(uint16_t));
+  return usrsctp_setsockopt(s, IPPROTO_SCTP, SCTP_RESET_STREAMS, buf.data(), static_cast<socklen_t>(buf.size())) == 0;
 }
 
 void UsrsctpEndpoint::tryAccept() {
   if (role_ != Role::Server || accepted_) return;
   accepted_ = usrsctp_accept(sock_, nullptr, nullptr);
-  if (accepted_) usrsctp_set_non_blocking(accepted_, 1);
+  if (accepted_) {
+    usrsctp_set_non_blocking(accepted_, 1);
+    subscribeAssocChange(accepted_);
+  }
 }
 
 void UsrsctpEndpoint::tick(Clock::time_point now) {
@@ -152,6 +180,12 @@ void UsrsctpEndpoint::onReceive(const void* data, size_t length, uint16_t stream
   if (flags & MSG_NOTIFICATION) {
     const auto* n = static_cast<const sctp_notification*>(data);
     if (n->sn_header.sn_type == SCTP_ASSOC_CHANGE && n->sn_assoc_change.sac_state == SCTP_COMM_UP) established_ = true;
+    if (n->sn_header.sn_type == SCTP_STREAM_RESET_EVENT &&
+        n->sn_strreset_event.strreset_flags & SCTP_STREAM_RESET_INCOMING_SSN) {
+      const auto& e = n->sn_strreset_event;
+      const size_t count = (e.strreset_length - sizeof e) / sizeof(uint16_t);
+      incomingResets_.emplace_back(e.strreset_stream_list, e.strreset_stream_list + count);
+    }
     return;
   }
   const auto* b = static_cast<const uint8_t*>(data);

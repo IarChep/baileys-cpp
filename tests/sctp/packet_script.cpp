@@ -139,20 +139,22 @@ const Chunk& Sent::chunk(size_t i) const {
 PacketScript::PacketScript(const Options& options)
     : opt_(options),
       now_(Clock::time_point{} + std::chrono::hours(1)),
-      assoc_(options, Callbacks{
-                          .onConnected =
-                              [this] {
-                                connected = true;
-                                ++connectedCount;
-                              },
-                          .onMessage =
-                              [this](uint16_t stream, Ppid ppid, std::span<const uint8_t> data) {
-                                messages.push_back(
-                                    {stream, static_cast<uint32_t>(ppid), false, Bytes(data.begin(), data.end())});
-                              },
-                          .onAborted = [this](Error, std::string_view why) { aborted = std::string(why); },
-                          .onClosed = [this] { closed = true; },
-                      }) {}
+      assoc_(
+          options,
+          Callbacks{
+              .onConnected =
+                  [this] {
+                    connected = true;
+                    ++connectedCount;
+                  },
+              .onMessage =
+                  [this](uint16_t stream, Ppid ppid, std::span<const uint8_t> data) {
+                    messages.push_back({stream, static_cast<uint32_t>(ppid), false, Bytes(data.begin(), data.end())});
+                  },
+              .onAborted = [this](Error, std::string_view why) { aborted = std::string(why); },
+              .onClosed = [this] { closed = true; },
+              .onStreamsReset = [this](std::span<const uint16_t> s) { resets.emplace_back(s.begin(), s.end()); },
+          }) {}
 
 void PacketScript::connect() { assoc_.connect(now_); }
 void PacketScript::shutdown() { assoc_.shutdown(now_); }

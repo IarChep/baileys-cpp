@@ -2,6 +2,8 @@
 
 #include "utils/wrapping.h"
 
+#include <vector>
+
 namespace wa::sctp {
 
 void Reassembly::clear() {
@@ -38,6 +40,75 @@ void Reassembly::complete(Message m, uint64_t seq, bool idata) {
     ready_.push_back(std::move(it->second));
     waiting.erase(it);
   }
+}
+
+void Reassembly::advance(std::map<uint64_t, Message>& waiting, uint64_t& next, uint64_t upTo) {
+  if (upTo < next) return;
+  for (auto it = waiting.begin(); it != waiting.end() && it->first <= upTo; it = waiting.erase(it)) {
+    held_ -= it->second.data.size() + kEntryOverhead;
+    ready_.push_back(std::move(it->second));
+  }
+  next = upTo + 1;
+  for (auto it = waiting.find(next); it != waiting.end(); it = waiting.find(++next)) {
+    held_ -= it->second.data.size() + kEntryOverhead;
+    ready_.push_back(std::move(it->second));
+    waiting.erase(it);
+  }
+}
+
+void Reassembly::forget(uint64_t cumTsn64) {
+  for (auto it = dataFragments_.begin(); it != dataFragments_.end() && it->first <= cumTsn64;) {
+    held_ -= it->second.payload.size() + kEntryOverhead;
+    it = dataFragments_.erase(it);
+  }
+}
+
+void Reassembly::skipSsn(uint16_t stream, uint16_t ssn) {
+  Stream& s = streams_[stream];
+  const auto delta = static_cast<int16_t>(utils::wrappingSub(ssn, static_cast<uint16_t>(s.nextSsn)));
+  advance(s.waitingSsn, s.nextSsn, utils::wrappingAdd(s.nextSsn, static_cast<uint64_t>(int64_t{delta})));
+}
+
+void Reassembly::skipMid(uint16_t stream, bool unordered, uint32_t mid) {
+  Stream& s = streams_[stream];
+  const auto drop = [&](const std::pair<bool, uint32_t>& key) {
+    const auto it = s.idata.find(key);
+    if (it == s.idata.end()) return;
+    for (const auto& [fsn, f] : it->second) held_ -= f.payload.size() + kEntryOverhead;
+    s.idata.erase(it);
+  };
+  if (unordered) {
+    drop({true, mid});
+    return;
+  }
+  const auto delta = static_cast<int32_t>(utils::wrappingSub(mid, static_cast<uint32_t>(s.nextMid)));
+  const uint64_t upTo = utils::wrappingAdd(s.nextMid, static_cast<uint64_t>(int64_t{delta}));
+  // Partial ordered messages at or before upTo can never complete now (bounded by what is held).
+  std::vector<std::pair<bool, uint32_t>> stale;
+  for (const auto& [key, frags] : s.idata) {
+    if (key.first) continue;
+    const auto d = static_cast<int32_t>(utils::wrappingSub(key.second, static_cast<uint32_t>(s.nextMid)));
+    if (utils::wrappingAdd(s.nextMid, static_cast<uint64_t>(int64_t{d})) <= upTo) stale.push_back(key);
+  }
+  for (const auto& key : stale) drop(key);
+  advance(s.waitingMid, s.nextMid, upTo);
+}
+
+void Reassembly::resetStream(uint16_t stream) {
+  Stream& s = streams_[stream];
+  for (auto* waiting : {&s.waitingSsn, &s.waitingMid})
+    for (const auto& [seq, m] : *waiting) held_ -= m.data.size() + kEntryOverhead;
+  for (const auto& [key, frags] : s.idata)
+    if (!key.first)
+      for (const auto& [fsn, f] : frags) held_ -= f.payload.size() + kEntryOverhead;
+  std::erase_if(s.idata, [](const auto& kv) { return !kv.first.first; });
+  s.waitingSsn.clear();
+  s.waitingMid.clear();
+  s.nextSsn = s.nextMid = uint64_t{1} << 32;
+}
+
+void Reassembly::resetAllStreams() {
+  for (auto& [id, s] : streams_) resetStream(id);
 }
 
 Reassembly::Result Reassembly::add(const DataChunkView& c, uint64_t tsn64) {

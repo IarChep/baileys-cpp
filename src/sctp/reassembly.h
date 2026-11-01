@@ -36,6 +36,16 @@ class Reassembly {
   Result add(const DataChunkView& c, uint64_t tsn64);
   Result add(const IDataChunkView& c);
 
+  // FORWARD-TSN / I-FORWARD-TSN (RFC 3758 §3.6, RFC 8260 §2.3): drop DATA
+  // fragments up to the new cumulative TSN, move a stream past an abandoned
+  // SSN / MID (delivering what waited behind it).
+  void forget(uint64_t cumTsn64);
+  void skipSsn(uint16_t stream, uint16_t ssn);
+  void skipMid(uint16_t stream, bool unordered, uint32_t mid);
+  // Stream reset (RFC 6525 §5.2.2): the stream's next SSN / MID is 0 again.
+  void resetStream(uint16_t stream);
+  void resetAllStreams();
+
   // Complete messages, in delivery order.
   [[nodiscard]] bool hasReady() const noexcept { return !ready_.empty(); }
   Message popReady();
@@ -60,6 +70,8 @@ class Reassembly {
   };
 
   void complete(Message m, uint64_t seq64, bool idata);
+  // Moves `next` past `upTo` and delivers the waiting messages it reaches.
+  void advance(std::map<uint64_t, Message>& waiting, uint64_t& next, uint64_t upTo);
 
   size_t maxMessageSize_;
   size_t held_ = 0;
