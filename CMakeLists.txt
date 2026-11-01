@@ -130,7 +130,11 @@ set(BAILEYS_SOURCES
   src/socket/ws_client.cpp src/socket/socket.cpp src/socket/version.cpp src/socket/usync.cpp
   src/socket/chats.cpp src/socket/groups.cpp src/socket/newsletter.cpp src/socket/mex.cpp
   src/socket/messages_send.cpp src/socket/messages_recv.cpp src/socket/business.cpp
-  src/socket/communities.cpp)
+  src/socket/communities.cpp
+  # VoIP calls (meowcaller / whatsapp-rust port): key schedule, media, signaling
+  src/voip/keys.cpp)
+# Written for the integer sanitizers: intended wraps go through utils/wrapping.h.
+baileys_integer_sanitize_sources(src/voip/keys.cpp)
 
 if(BAILEYS_SHARED)
   add_library(baileys-cpp SHARED ${BAILEYS_SOURCES} $<TARGET_OBJECTS:wa_proto>)

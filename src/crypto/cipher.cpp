@@ -199,6 +199,20 @@ Bytes HmacSha256::mac(std::initializer_list<std::span<const uint8_t>> parts) con
 
 Bytes hmacSha256(const Bytes& key, const Bytes& data) { return HmacSha256(key).mac(data); }
 
+Bytes hmacSha1(std::span<const uint8_t> key, std::initializer_list<std::span<const uint8_t>> parts) {
+  mbedtls_md_context_t ctx;
+  mbedtls_md_init(&ctx);
+  Bytes out(20);
+  int rc = mbedtls_md_setup(&ctx, md(MBEDTLS_MD_SHA1), 1);
+  if (rc == 0) rc = mbedtls_md_hmac_starts(&ctx, inPtr(key), key.size());
+  for (const auto& p : parts)
+    if (rc == 0 && !p.empty()) rc = mbedtls_md_hmac_update(&ctx, p.data(), p.size());
+  if (rc == 0) rc = mbedtls_md_hmac_finish(&ctx, out.data());
+  mbedtls_md_free(&ctx);
+  if (rc != 0) fail("HMAC-SHA1 failed", rc);
+  return out;
+}
+
 Bytes hmacSha512(const Bytes& key, const Bytes& data) {
   Bytes out(64);
   int rc = mbedtls_md_hmac(md(MBEDTLS_MD_SHA512), inPtr(key), key.size(), inPtr(data), data.size(), out.data());
@@ -254,14 +268,16 @@ Bytes aesGcmDecrypt(const Bytes& ciphertext, const Bytes& key, const Bytes& iv, 
 }
 
 Bytes aesCtr(const Bytes& data, const Bytes& key, const Bytes& iv) {
-  checkKey(key);
+  if (key.size() != 16 && key.size() != 32) fail("AES-CTR key must be 16 or 32 bytes");
   if (iv.size() != 16) fail("AES-CTR IV must be 16 bytes");
   mbedtls_cipher_context_t ctx;
   mbedtls_cipher_init(&ctx);
   Bytes out(data.size() + 16);
   size_t olen = 0;
-  int rc = mbedtls_cipher_setup(&ctx, mbedtls_cipher_info_from_type(MBEDTLS_CIPHER_AES_256_CTR));
-  if (rc == 0) rc = mbedtls_cipher_setkey(&ctx, key.data(), 256, MBEDTLS_ENCRYPT);
+  const bool aes128 = key.size() == 16;
+  int rc = mbedtls_cipher_setup(
+      &ctx, mbedtls_cipher_info_from_type(aes128 ? MBEDTLS_CIPHER_AES_128_CTR : MBEDTLS_CIPHER_AES_256_CTR));
+  if (rc == 0) rc = mbedtls_cipher_setkey(&ctx, key.data(), aes128 ? 128 : 256, MBEDTLS_ENCRYPT);
   if (rc == 0) rc = mbedtls_cipher_crypt(&ctx, iv.data(), iv.size(), inPtr(data), data.size(), out.data(), &olen);
   mbedtls_cipher_free(&ctx);
   if (rc != 0) fail("AES-CTR failed", rc);

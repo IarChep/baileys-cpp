@@ -126,6 +126,14 @@ foreach(_t IN LISTS _baileys_targets)
   baileys_set_warnings(${_t})
 endforeach()
 
+# VoIP: key schedule, RTP/RTCP, STUN, call stanzas (src/voip), against the
+# meowcaller / whatsapp-rust vectors in voip/vectors.
+add_executable(test_voip_keys voip/test_voip_keys.cpp)
+target_link_libraries(test_voip_keys PRIVATE baileys-cpp GTest::gtest_main)
+target_compile_definitions(test_voip_keys PRIVATE WA_VOIP_VECTORS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/voip/vectors")
+baileys_integer_sanitize_sources(voip/test_voip_keys.cpp)
+add_test(NAME voip_keys COMMAND test_voip_keys)
+
 # ------------------------------------------------------- runtime safety
 add_executable(test_wrapping test_wrapping.cpp)
 target_link_libraries(test_wrapping PRIVATE baileys-cpp GTest::gtest_main)
