@@ -28,10 +28,11 @@ add_custom_command(OUTPUT ${_mlow_inc}
   DEPENDS mlow_gen_tables ${_mlow_seeds}
   COMMENT "Expanding the MLow seed ROMs")
 
-set(_baileys_mlow_src math.cpp range_coder.cpp tables.cpp packet.cpp)
+set(_baileys_mlow_src math.cpp range_coder.cpp tables.cpp packet.cpp params_codec.cpp)
 list(TRANSFORM _baileys_mlow_src PREPEND ${_mlow_dir}/)
 add_library(baileys_mlow STATIC ${_baileys_mlow_src} ${_mlow_inc})
 target_include_directories(baileys_mlow PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 set_target_properties(baileys_mlow PROPERTIES POSITION_INDEPENDENT_CODE ON)
 baileys_mlow_strict_fp(baileys_mlow)
-baileys_integer_sanitize_sources(${_mlow_dir}/range_coder.cpp ${_mlow_dir}/tables.cpp ${_mlow_dir}/packet.cpp)
+baileys_integer_sanitize_sources(${_mlow_dir}/range_coder.cpp ${_mlow_dir}/tables.cpp ${_mlow_dir}/packet.cpp
+  ${_mlow_dir}/params_codec.cpp)

@@ -2,6 +2,7 @@
 // Port of whatsapp-rust wacore/src/voip/mlow/rangecoder.rs @ 0d1373a8 (João Lucas de Oliveira Lopes, MIT).
 // The Opus/CELT range coder (RFC 6716 §4.1, ec_dec / ec_enc) MLow reuses
 // verbatim: range-coded symbols from the front of the buffer, raw bits from the back.
+#include <array>
 #include <cstdint>
 #include <span>
 
@@ -29,6 +30,11 @@ class RangeDecoder {
   [[nodiscard]] int tell() const noexcept;  // bits consumed, rounded up
   [[nodiscard]] uint32_t storage() const noexcept { return storage_; }
   [[nodiscard]] int err() const noexcept { return err_; }
+  // The ec_dec words after the buffer pointer, as the WASM snapshots them.
+  [[nodiscard]] std::array<uint32_t, 11> oracleState() const noexcept {
+    return {storage_, endOffs_, endWindow_, static_cast<uint32_t>(nendBits_), static_cast<uint32_t>(nbitsTotal_), offs_,
+            rng_,     val_,     ext_,       static_cast<uint32_t>(rem_),      static_cast<uint32_t>(err_)};
+  }
 
  private:
   uint32_t readByte() noexcept;

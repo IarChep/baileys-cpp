@@ -208,6 +208,14 @@ std::vector<int16_t> loadRawS16(std::string_view name) {
   return out;
 }
 
+std::vector<uint8_t> unhex(std::string_view hex) {
+  const auto nibble = [](char c) { return c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10; };
+  std::vector<uint8_t> out(hex.size() / 2);
+  for (size_t i = 0; i < out.size(); ++i)
+    out[i] = static_cast<uint8_t>(nibble(hex[2 * i]) << 4 | nibble(hex[2 * i + 1]));
+  return out;
+}
+
 JsonDoc loadJson(std::string_view name) {
   const auto p = path(name);
   if (!p) throw std::runtime_error("no fixture " + std::string(name));

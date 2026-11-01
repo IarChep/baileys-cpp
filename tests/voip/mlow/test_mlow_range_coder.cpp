@@ -14,13 +14,6 @@ namespace {
 
 constexpr std::array<uint8_t, 6> kIcdf = {255, 200, 150, 90, 30, 0};
 
-std::vector<uint8_t> unhex(const std::string& s) {
-  std::vector<uint8_t> out;
-  for (size_t i = 0; i + 1 < s.size(); i += 2)
-    out.push_back(static_cast<uint8_t>(std::stoi(s.substr(i, 2), nullptr, 16)));
-  return out;
-}
-
 uint32_t u(const Cbor& op, const char* k) { return static_cast<uint32_t>(op.at(k).integer()); }
 
 std::vector<std::vector<uint16_t>> cdfTables(const Cbor& v) {
@@ -37,7 +30,7 @@ std::vector<std::vector<uint16_t>> cdfTables(const Cbor& v) {
 TEST(MlowRangeCoder, DecoderMatchesVectors) {
   MLOW_NEED_FIXTURE("rc_vectors.cbor.zst");
   const Cbor v = fixtures::loadCbor("rc_vectors.cbor.zst");
-  const auto bytes = unhex(v.at("bytesHex").text());
+  const auto bytes = fixtures::unhex(v.at("bytesHex").text());
   RangeDecoder d(bytes);
   size_t i = 0;
   for (const Cbor& op : v.at("ops").array()) {
@@ -54,7 +47,7 @@ TEST(MlowRangeCoder, DecoderMatchesVectors) {
   EXPECT_EQ(d.err(), 0);
 
   const auto tables = cdfTables(v);
-  const auto cdfBytes = unhex(v.at("cdfBytesHex").text());
+  const auto cdfBytes = fixtures::unhex(v.at("cdfBytesHex").text());
   RangeDecoder c(cdfBytes);
   for (const Cbor& op : v.at("cdfOps").array())
     EXPECT_EQ(c.decodeCdf(tables.at(u(op, "kind"))), static_cast<int>(u(op, "a")));
@@ -64,7 +57,7 @@ TEST(MlowRangeCoder, DecoderMatchesVectors) {
 TEST(MlowRangeCoder, EncoderMatchesVectors) {
   MLOW_NEED_FIXTURE("rc_vectors.cbor.zst");
   const Cbor v = fixtures::loadCbor("rc_vectors.cbor.zst");
-  const auto want = unhex(v.at("bytesHex").text());
+  const auto want = fixtures::unhex(v.at("bytesHex").text());
   std::vector<uint8_t> out(want.size());
   RangeEncoder e(out);
   for (const Cbor& op : v.at("ops").array()) {
@@ -81,7 +74,7 @@ TEST(MlowRangeCoder, EncoderMatchesVectors) {
   EXPECT_EQ(out, want);
 
   const auto tables = cdfTables(v);
-  const auto cdfWant = unhex(v.at("cdfBytesHex").text());
+  const auto cdfWant = fixtures::unhex(v.at("cdfBytesHex").text());
   std::vector<uint8_t> cdfOut(cdfWant.size());
   RangeEncoder c(cdfOut);
   for (const Cbor& op : v.at("cdfOps").array()) c.encodeCdf(static_cast<int>(u(op, "a")), tables.at(u(op, "kind")));

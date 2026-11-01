@@ -48,7 +48,8 @@ std::vector<uint8_t> zstdDecompress(const std::vector<uint8_t>& compressed);
 Cbor loadCbor(std::string_view name);  // name.cbor.zst
 std::vector<int16_t> loadRawS16(std::string_view name);
 using JsonDoc = std::unique_ptr<yyjson_doc, void (*)(yyjson_doc*)>;
-JsonDoc loadJson(std::string_view name);  // throws on a missing file or bad JSON
+JsonDoc loadJson(std::string_view name);
+std::vector<uint8_t> unhex(std::string_view hex);  // throws on a missing file or bad JSON
 
 }  // namespace fixtures
 
