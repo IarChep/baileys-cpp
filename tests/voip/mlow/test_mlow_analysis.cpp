@@ -464,3 +464,70 @@ TEST(MlowPitch, MatchesWasm) {
     EXPECT_EQ(res.blocksegIdx, r.at("blockseg_idx").integer()) << i;
   }
 }
+
+// ---- smpl_lsf_quant ----
+
+#include "voip/mlow/lsf_quant.h"
+
+namespace {
+
+LsfQuantResult quantRecord(const Cbor& r, std::span<const float> prev, bool cond, const Nlsf& nlsf) {
+  const auto a = farr<17>(r.at("A"));
+  const int voiced = static_cast<int>(r.at("voiced").integer()), lowRate = static_cast<int>(r.at("lowRate").integer());
+  const float rdw = static_cast<float>(r.at("RDw_adj").number());
+  const int surv = static_cast<int>(r.at("surv").integer());
+  return cond ? lsfQuantCond(a, nlsf, prev, voiced, lowRate, rdw, surv) : lsfQuant(a, nlsf, voiced, lowRate, rdw, surv);
+}
+
+}  // namespace
+
+TEST(MlowLsfQuant, MatchesC) {
+  MLOW_NEED_FIXTURE("lsf_quant_io.cbor.zst");
+  const Cbor recs = fixtures::loadCbor("lsf_quant_io.cbor.zst");
+  ASSERT_GE(recs.size(), 12u);
+  for (size_t n = 0; n < recs.size(); ++n) {
+    const Cbor& r = recs[n];
+    const LsfQuantResult res =
+        quantRecord(r, floats(r.at("prev_lsf")), r.at("cond_coding").integer() != 0, farr<16>(r.at("lsf")));
+    for (size_t k = 0; k < 17; ++k) ASSERT_EQ(res.qi[k], r.at("qi")[k].integer()) << n;
+    for (size_t k = 0; k < 16; ++k) EXPECT_NEAR(res.qlsf[k], r.at("qlsf")[k].number(), 1e-4) << n;
+  }
+}
+
+TEST(MlowLsfQuant, MatchesWasm) {
+  MLOW_NEED_FIXTURE("wasm_lsf_quant.cbor.zst");
+  const Cbor recs = fixtures::loadCbor("wasm_lsf_quant.cbor.zst");
+  ASSERT_EQ(recs.size(), 330u);
+  std::vector<float> previous(16, 0.0f);
+  int conditional = 0;
+  for (size_t i = 0; i < recs.size(); ++i) {
+    const Cbor& r = recs[i];
+    const bool cond = !std::holds_alternative<std::monostate>(r.at("cond").value);
+    conditional += cond ? 1 : 0;
+    const LsfQuantResult res = quantRecord(r, previous, cond, a2nlsf16(farr<17>(r.at("A"))));
+    for (size_t k = 0; k < 17; ++k) ASSERT_EQ(res.qi[k], r.at("qi")[k].integer()) << i;
+    const auto want = floats(r.at("qlsf"));
+    for (size_t k = 0; k < 16; ++k) EXPECT_NEAR(res.qlsf[k], want[k], 1e-4) << i;
+    previous = want;
+  }
+  EXPECT_EQ(conditional, 219);
+}
+
+// The decoder rebuilds the quantizer's envelope from the wire indices (smpl_lpc.rs).
+TEST(MlowLsfQuant, DecoderReconstructsCQlsf) {
+  MLOW_NEED_FIXTURE("lsf_quant_io.cbor.zst");
+  const Cbor recs = fixtures::loadCbor("lsf_quant_io.cbor.zst");
+  std::vector<float> prevNlsf;
+  float worst = 0;
+  for (const Cbor& r : recs.array()) {
+    const LsfQuantResult res =
+        quantRecord(r, floats(r.at("prev_lsf")), r.at("cond_coding").integer() != 0, farr<16>(r.at("lsf")));
+    std::array<int, 16> stage2{};
+    std::copy_n(res.qi.begin() + 1, 16, stage2.begin());
+    const Nlsf rec = reconstructNlsf(static_cast<int>(r.at("voiced").integer()), 0, res.qi[0], stage2, prevNlsf);
+    const auto want = floats(r.at("qlsf"));
+    for (size_t k = 0; k < 16; ++k) worst = std::max(worst, std::fabs(rec[k] - want[k]));
+    prevNlsf.assign(rec.begin(), rec.end());
+  }
+  EXPECT_LT(worst, 1e-3f);
+}
