@@ -1,0 +1,31 @@
+#pragma once
+// Our Association as a VirtualNet endpoint.
+#include <optional>
+#include <string>
+
+#include "sctp/association.h"
+#include "vnet.h"
+
+namespace wa::sctp::test {
+
+class OursEndpoint final : public Endpoint {
+ public:
+  explicit OursEndpoint(const Options& options = {})
+      : assoc(options, Callbacks{
+                           .onConnected = [this] { ++connected; },
+                           .onAborted = [this](Error, std::string_view why) { aborted = std::string(why); },
+                           .onClosed = [this] { closed = true; },
+                       }) {}
+
+  void deliver(std::span<const uint8_t> packet, Clock::time_point now) override { assoc.handleInbound(packet, now); }
+  std::optional<Clock::time_point> deadline() override { return assoc.nextTimeout(); }
+  void fire(Clock::time_point now) override { assoc.handleTimeout(now); }
+  size_t drain(std::span<uint8_t> out, Clock::time_point now) override { return assoc.pollOutbound(out, now); }
+
+  int connected = 0;
+  bool closed = false;
+  std::optional<std::string> aborted;
+  Association assoc;  // last: its callbacks write the members above
+};
+
+}  // namespace wa::sctp::test

@@ -5,6 +5,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <stdexcept>
 
 namespace wa::sctp::test {
@@ -12,8 +13,17 @@ namespace {
 
 constexpr auto kTick = std::chrono::milliseconds(10);
 
+// usrsctp knows an endpoint by an address token. Its associations outlive the
+// endpoint (an aborted or closing one keeps its timers), so tokens are never
+// reused and output for a token whose endpoint is gone is dropped.
+std::map<uintptr_t, UsrsctpEndpoint*>& live() {
+  static std::map<uintptr_t, UsrsctpEndpoint*> m;
+  return m;
+}
+
 int connOutput(void* addr, void* buffer, size_t length, uint8_t, uint8_t) {
-  static_cast<UsrsctpEndpoint*>(addr)->onOutput(buffer, length);
+  const auto it = live().find(reinterpret_cast<uintptr_t>(addr));
+  if (it != live().end()) it->second->onOutput(buffer, length);
   return 0;
 }
 
@@ -60,12 +70,15 @@ void subscribeAssocChange(struct socket* s) {
 UsrsctpEndpoint::UsrsctpEndpoint(Role role, Clock::time_point start, uint16_t port)
     : role_(role), port_(port), lastTick_(start) {
   initOnce();
-  usrsctp_register_address(this);
+  static uintptr_t nextToken = 1;
+  token_ = reinterpret_cast<void*>(nextToken++);
+  live()[reinterpret_cast<uintptr_t>(token_)] = this;
+  usrsctp_register_address(token_);
   sock_ = usrsctp_socket(AF_CONN, SOCK_STREAM, IPPROTO_SCTP, receiveCb, nullptr, 0, this);
   if (!sock_) throw std::runtime_error("usrsctp_socket failed");
   usrsctp_set_non_blocking(sock_, 1);
   subscribeAssocChange(sock_);
-  sockaddr_conn self = addressOf(this, port_);
+  sockaddr_conn self = addressOf(token_, port_);
   if (usrsctp_bind(sock_, reinterpret_cast<sockaddr*>(&self), sizeof self) < 0)
     throw std::runtime_error("usrsctp_bind failed");
   if (role_ == Role::Server && usrsctp_listen(sock_, 1) < 0) throw std::runtime_error("usrsctp_listen failed");
@@ -74,11 +87,12 @@ UsrsctpEndpoint::UsrsctpEndpoint(Role role, Clock::time_point start, uint16_t po
 UsrsctpEndpoint::~UsrsctpEndpoint() {
   if (accepted_) usrsctp_close(accepted_);
   if (sock_) usrsctp_close(sock_);
-  usrsctp_deregister_address(this);
+  usrsctp_deregister_address(token_);
+  live().erase(reinterpret_cast<uintptr_t>(token_));
 }
 
 void UsrsctpEndpoint::connect() {
-  sockaddr_conn peer = addressOf(this, port_);  // AF_CONN: the remote is our own token (see header)
+  sockaddr_conn peer = addressOf(token_, port_);  // AF_CONN: the remote is our own token (see header)
   if (usrsctp_connect(sock_, reinterpret_cast<sockaddr*>(&peer), sizeof peer) < 0 && errno != EINPROGRESS)
     throw std::runtime_error("usrsctp_connect failed");
 }
@@ -109,7 +123,7 @@ void UsrsctpEndpoint::tick(Clock::time_point now) {
 
 void UsrsctpEndpoint::deliver(std::span<const uint8_t> packet, Clock::time_point now) {
   tick(now);
-  usrsctp_conninput(this, packet.data(), packet.size(), 0);
+  usrsctp_conninput(token_, packet.data(), packet.size(), 0);
   tryAccept();
 }
 

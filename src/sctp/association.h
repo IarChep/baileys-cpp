@@ -1,0 +1,161 @@
+#pragma once
+// One SCTP association (RFC 9260) as a sans-I/O state machine. The caller
+// feeds it inbound packets and the time, fires its timer at nextTimeout(),
+// and drains outbound packets with pollOutbound(); it owns no socket, thread,
+// clock or lock, so it runs over DTLS (RFC 8261), UDP or an in-memory link.
+//
+// An Association that has not connect()ed acts as the passive side: it
+// answers INIT with a stateless INIT ACK + cookie (§5.1.3) and comes up on
+// COOKIE ECHO. After the association closes it listens again.
+//
+// Callbacks run synchronously inside the calls that trigger them and may call
+// back into the Association (send, shutdown), but must not destroy it.
+#include <chrono>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <vector>
+
+#include "common.h"
+#include "sctp/cookie.h"
+#include "sctp/options.h"
+#include "sctp/wire.h"
+
+namespace wa::sctp {
+
+using Clock = std::chrono::steady_clock;
+
+enum class Error : uint8_t {
+  None,
+  WouldBlock,
+  MessageTooLarge,
+  NotEstablished,
+  StreamClosed,
+  Aborted,
+  InvalidArgument
+};
+enum class State : uint8_t {
+  Closed,
+  CookieWait,
+  CookieEchoed,
+  Established,
+  ShutdownPending,
+  ShutdownSent,
+  ShutdownReceived,
+  ShutdownAckSent
+};
+enum class Ppid : uint32_t { DcepControl = 50, String = 51, Binary = 53, StringEmpty = 56, BinaryEmpty = 57 };
+
+struct SendOptions {
+  bool unordered = false;
+  std::optional<uint16_t> maxRetransmits;
+  std::optional<std::chrono::milliseconds> lifetime;
+};
+
+struct Callbacks {
+  std::function<void()> onConnected;  // also after a peer restart (§5.2.4 A)
+  std::function<void(uint16_t stream, Ppid, std::span<const uint8_t>)> onMessage;
+  std::function<void(Error, std::string_view reason)> onAborted;  // by the peer or by a timeout
+  std::function<void()> onClosed;                                 // graceful shutdown completed
+  std::function<void(std::span<const uint16_t>)> onStreamsReset;
+  std::function<void()> onBufferedAmountLow;
+};
+
+struct Metrics {
+  uint64_t txPackets = 0, rxPackets = 0, retransmissions = 0;
+  uint32_t peerRwnd = 0;
+  uint16_t outboundStreams = 0, inboundStreams = 0;  // negotiated (§5.1.1)
+};
+
+// Extensions (RFC 9260 §3.3.2 Supported Extensions, RFC 3758) as bits.
+enum Extension : uint8_t { kExtReconfig = 1, kExtForwardTsn = 2, kExtIData = 4, kExtIForwardTsn = 8 };
+
+class Association {
+ public:
+  Association(const Options& options, Callbacks callbacks) noexcept;
+
+  void connect(Clock::time_point now) noexcept;  // active side: send INIT
+  void handleInbound(std::span<const uint8_t> packet, Clock::time_point now) noexcept;
+  void handleTimeout(Clock::time_point now) noexcept;
+  [[nodiscard]] std::optional<Clock::time_point> nextTimeout() const noexcept;
+  // Moves the next outbound packet into `out` (size >= Options::mtu); 0 = nothing to send.
+  [[nodiscard]] size_t pollOutbound(std::span<uint8_t> out, Clock::time_point now) noexcept;
+
+  [[nodiscard]] Error send(uint16_t stream, Ppid ppid, std::span<const uint8_t> data,
+                           const SendOptions& options = {}) noexcept;
+  [[nodiscard]] Error resetStreams(std::span<const uint16_t> streams) noexcept;
+  void shutdown(Clock::time_point now) noexcept;
+  void abort(std::string_view reason, Clock::time_point now) noexcept;
+
+  [[nodiscard]] State state() const noexcept { return state_; }
+  [[nodiscard]] size_t bufferedAmount(uint16_t stream) const noexcept;
+  [[nodiscard]] Metrics metrics() const noexcept { return metrics_; }
+
+ private:
+  struct Timer {
+    std::optional<Clock::time_point> at;
+    Clock::duration rto{};
+    int errors = 0;
+    void start(Clock::time_point now, Clock::duration initial) {
+      rto = initial;
+      errors = 0;
+      at = now + rto;
+    }
+    void stop() { at.reset(); }
+  };
+  struct CauseTlv {
+    Cause code;
+    Bytes body;
+  };
+
+  struct Pending {  // a packet being built; control chunks bundle into it (§6.10)
+    PacketBuilder b;
+    uint32_t vtag;
+    bool bundle;
+  };
+
+  void processChunks(const PacketView& p, Clock::time_point now);
+  void handleOutOfTheBlue(const PacketView& p);
+  [[nodiscard]] bool tagAcceptable(const PacketView& p) const;
+  void onInit(const ChunkView& c, Clock::time_point now);
+  void onInitAck(const ChunkView& c, Clock::time_point now);
+  void onCookieEcho(const PacketView& p, const ChunkView& c, Clock::time_point now);
+  void onCookieAck();
+  void onShutdown(Clock::time_point now);
+  void onShutdownAck();
+  void onShutdownComplete();
+  void onAbort(const ChunkView& c);
+  void onError(const ChunkView& c, Clock::time_point now);
+  void onTimerExpired(Timer& t, Clock::time_point now);
+
+  [[nodiscard]] std::vector<Param> extensionParams() const;
+  void sendInit();
+  void sendInitChunk(uint32_t vtag, const InitChunk& c);
+  void sendCookieEcho(std::span<const uint8_t> unrecognizedParams = {});
+  void sendShutdown();
+  void sendShutdownAck();
+  void sendChunk(uint32_t vtag, ChunkType type, uint8_t flags, std::span<const uint8_t> value);
+  void sendAbort(uint32_t vtag, bool tBit, std::span<const CauseTlv> causes);
+  void establish(const CookieState& c);
+  void close();                        // drops the TCB; the Association listens again
+  void fail(std::string_view reason);  // close() + onAborted
+  [[nodiscard]] Clock::duration rto() const;
+
+  Options opt_;
+  Callbacks cb_;
+  State state_ = State::Closed;
+  uint32_t localTag_ = 0, peerTag_ = 0;
+  uint32_t localInitialTsn_ = 0, peerCumTsn_ = 0;
+  uint8_t peerExtensions_ = 0;
+  uint32_t cookiePreservativeMs_ = 0;  // §5.2.6: asked for after a Stale Cookie error
+  Bytes cookie_;                       // COOKIE-ECHOED: what to resend
+  Timer t1_, t2_, t5_;                 // T1-init/T1-cookie, T2-shutdown, T5-shutdown-guard
+  // ponytail: packets are built when queued and copied out; build in place at pollOutbound() when it shows in profiles.
+  std::deque<Pending> outbox_;
+  Metrics metrics_;
+};
+
+}  // namespace wa::sctp

@@ -78,3 +78,45 @@ TEST(Usrsctp, WirePacketsRoundTripThroughOurViews) {
                       ChunkType::Sack})
     EXPECT_TRUE(kinds.contains(static_cast<int>(k))) << "chunk type " << static_cast<int>(k);
 }
+
+// ------------------------------------------------------------------ our stack against usrsctp
+
+#include "ours_endpoint.h"
+
+namespace {
+
+// usrsctp and our Association, `ours` connecting or accepting; the first 3 s
+// lose packets at `loss`, so INIT / COOKIE ECHO retransmissions are exercised.
+void handshake(bool oursConnects, uint64_t seed, double loss) {
+  using namespace wa::sctp;
+  using namespace std::chrono_literals;
+  VirtualNet net(seed);
+  OursEndpoint ours;
+  UsrsctpEndpoint peer(oursConnects ? UsrsctpEndpoint::Role::Server : UsrsctpEndpoint::Role::Client, net.now());
+  net.attach(Side::A, ours);
+  net.attach(Side::B, peer);
+  for (Side s : {Side::A, Side::B}) net.setLink(s, {.delay = 25ms, .loss = loss});
+  if (oursConnects) ours.assoc.connect(net.now());
+  else peer.connect();
+  net.runFor(3s);
+  for (Side s : {Side::A, Side::B}) net.setLink(s, {.delay = 25ms});
+  net.runFor(60s);
+  ASSERT_EQ(ours.connected, 1) << "seed " << seed;
+  ASSERT_TRUE(peer.established()) << "seed " << seed;
+  ours.assoc.shutdown(net.now());
+  net.runFor(2s);
+  EXPECT_TRUE(ours.closed) << "seed " << seed;
+  EXPECT_FALSE(ours.aborted) << "seed " << seed;
+}
+
+}  // namespace
+
+TEST(Sctp, HandshakeOursToUsrsctp) {
+  handshake(true, 1, 0);
+  for (uint64_t seed = 2; seed < 12; ++seed) handshake(true, seed, 0.3);
+}
+
+TEST(Sctp, HandshakeUsrsctpToOurs) {
+  handshake(false, 1, 0);
+  for (uint64_t seed = 2; seed < 12; ++seed) handshake(false, seed, 0.3);
+}

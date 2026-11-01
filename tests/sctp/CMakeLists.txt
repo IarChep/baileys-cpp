@@ -1,9 +1,9 @@
 # SCTP (src/sctp) tests, on the deterministic virtual network (vnet.h).
 # Links baileys_sctp only (no protobuf/zlib): MSan-safe.
-add_executable(sctp_tests test_vnet.cpp test_sctp_wire.cpp vnet.cpp)
+add_executable(sctp_tests test_vnet.cpp test_sctp_wire.cpp test_sctp_assoc.cpp vnet.cpp packet_script.cpp
+  etsi/as_tests.cpp etsi/at_tests.cpp etsi/imh_tests.cpp etsi/dm_tests.cpp etsi/e_tests.cpp)
 target_include_directories(sctp_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/src)
 target_link_libraries(sctp_tests PRIVATE baileys_sctp GTest::gtest_main)
-baileys_integer_sanitize_sources(test_sctp_wire.cpp)
 add_test(NAME sctp COMMAND sctp_tests)
 
 # Against usrsctp (BAILEYS_SCTP_REFERENCE_TESTS): interop, differential, benchmarks.

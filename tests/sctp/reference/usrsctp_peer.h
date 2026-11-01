@@ -48,6 +48,7 @@ class UsrsctpEndpoint final : public Endpoint {
 
   Role role_;
   uint16_t port_;
+  void* token_ = nullptr;              // our AF_CONN address in usrsctp
   struct socket* sock_ = nullptr;      // client socket, or the server's listener
   struct socket* accepted_ = nullptr;  // server: the association's socket
   bool established_ = false;

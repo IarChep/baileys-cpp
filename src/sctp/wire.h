@@ -42,6 +42,29 @@ inline constexpr uint16_t kParamHeartbeatInfo = 1, kParamStateCookie = 7, kParam
                           kParamAddOutgoingStreams = 17, kParamAddIncomingStreams = 18,
                           kParamSupportedExtensions = 0x8008, kParamForwardTsnSupported = 0xc000;
 
+inline constexpr uint16_t kParamIpv4 = 5, kParamIpv6 = 6, kParamHostName = 11;
+
+// Error causes in ERROR and ABORT chunks (RFC 9260 §3.3.10).
+enum class Cause : uint16_t {
+  InvalidStream = 1,
+  MissingMandatoryParameter = 2,
+  StaleCookie = 3,
+  OutOfResource = 4,
+  UnresolvableAddress = 5,
+  UnrecognizedChunk = 6,
+  InvalidMandatoryParameter = 7,
+  UnrecognizedParameters = 8,
+  NoUserData = 9,
+  CookieWhileShuttingDown = 10,
+  RestartWithNewAddresses = 11,
+  UserInitiatedAbort = 12,
+  ProtocolViolation = 13,
+};
+
+// The T bit of ABORT and SHUTDOWN COMPLETE: the verification tag is the one
+// the receiver of the packet would put on its own packets (§8.5.1).
+inline constexpr uint8_t kFlagT = 0x01;
+
 // DATA / I-DATA flags.
 inline constexpr uint8_t kFlagEnding = 0x01, kFlagBeginning = 0x02, kFlagUnordered = 0x04, kFlagImmediate = 0x08;
 
@@ -105,6 +128,13 @@ using ParamRange = TlvRange<ParamView, 4>;
 // Validates a TLV sequence: every length >= 4 and inside `bytes` (the last
 // element's padding may be missing). nullopt when malformed.
 [[nodiscard]] std::optional<size_t> countTlvs(std::span<const uint8_t> bytes) noexcept;
+// The TLVs of `bytes` (parameters, or the error causes of ERROR / ABORT), or
+// none when the list is malformed. A TlvRange built by hand must have been
+// validated by countTlvs: iterating trusts every length.
+[[nodiscard]] inline ParamRange tlvsIn(std::span<const uint8_t> bytes) noexcept {
+  const auto n = countTlvs(bytes);
+  return n ? ParamRange(bytes, *n) : ParamRange();
+}
 
 class PacketView {
  public:

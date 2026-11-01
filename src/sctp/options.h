@@ -1,0 +1,22 @@
+#pragma once
+// Tunables of an SCTP association. Defaults are RFC 9260 §16's, except the
+// WebRTC ones (RFC 8831 §6): MTU 1200, 65535 streams each way, RTO.Min 200 ms.
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+
+namespace wa::sctp {
+
+struct Options {
+  uint16_t localPort = 5000, remotePort = 5000;  // RFC 8841 §4: 5000 when SDP says nothing
+  size_t mtu = 1200;                             // largest packet we send
+  uint16_t outboundStreams = 65535, maxInboundStreams = 65535;
+  uint32_t aRwnd = 1024 * 1024;  // advertised receive window
+  size_t maxMessageSize = 256 * 1024;
+  int maxRetransmissions = 10;     // Association.Max.Retrans
+  int maxInitRetransmissions = 8;  // Max.Init.Retransmits
+  std::chrono::milliseconds rtoInitial{1000}, rtoMin{200}, rtoMax{60000};
+  std::chrono::milliseconds validCookieLife{60000};
+};
+
+}  // namespace wa::sctp

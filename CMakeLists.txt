@@ -101,12 +101,14 @@ target_include_directories(wa_proto PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_BIN
   $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/proto>)
 
 # SCTP for WebRTC data channels (VoIP's relay link). Its own library: it needs
-# no protobuf/zlib, so its tests run under MSan; linked into baileys-cpp.
-add_library(baileys_sctp STATIC src/sctp/crc32c.cpp src/sctp/wire.cpp)
+# only mbedcrypto (no protobuf/zlib), so its tests run under MSan; linked into baileys-cpp.
+set(_baileys_sctp_src src/sctp/crc32c.cpp src/sctp/wire.cpp src/sctp/cookie.cpp src/sctp/association.cpp)
+add_library(baileys_sctp STATIC ${_baileys_sctp_src})
 target_include_directories(baileys_sctp PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>)
 set_target_properties(baileys_sctp PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(baileys_sctp PRIVATE mbedcrypto)  # cookie HMAC, CSPRNG
 baileys_set_warnings(baileys_sctp)
-baileys_integer_sanitize_sources(src/sctp/crc32c.cpp src/sctp/wire.cpp)
+baileys_integer_sanitize_sources(${_baileys_sctp_src})
 
 set(BAILEYS_SOURCES
   # common: bytes/base64, JSON, logging, crypto primitives

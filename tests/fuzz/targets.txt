@@ -5,3 +5,4 @@
 # `check.sh full` reports corpus line coverage of the files under them.
 # Canaries are not listed (they crash by design).
 sctp_packet src/sctp/wire src/sctp/crc32c
+sctp_assoc src/sctp/association src/sctp/cookie src/sctp/options
