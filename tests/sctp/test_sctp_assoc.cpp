@@ -216,11 +216,11 @@ TEST(Sctp, UnknownChunkTypes) {
   // 0xbf (10): skip.
   s.inject({{static_cast<ChunkType>(0xbf), 0, {1, 2, 3, 4}}, heartbeat({3})});
   s.expect(ChunkType::HeartbeatAck);
-  // 0xff (11): skip and report.
+  // 0xff (11): skip and report - the report goes first, as the chunk came first.
   s.inject({{static_cast<ChunkType>(0xff), 0, {1, 2, 3, 4}}, heartbeat({4})});
-  const Sent both = s.expect(ChunkType::HeartbeatAck);
+  const Sent both = s.expect(ChunkType::Error);
   ASSERT_EQ(both.chunks.size(), 2u);
-  EXPECT_EQ(both.chunk(1).type, ChunkType::Error);
+  EXPECT_EQ(both.chunk(1).type, ChunkType::HeartbeatAck);
 }
 
 // Cause lists whose lengths lie (fuzz_sctp_assoc's first findings): ignored, never read past.

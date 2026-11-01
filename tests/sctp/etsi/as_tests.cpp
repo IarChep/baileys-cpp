@@ -231,8 +231,36 @@ TEST(Etsi, SCTP_AS_V_1_10_2) {
   weClose(s, 2);
 }
 
-TEST(Etsi, SCTP_AS_V_1_11_1) { GTEST_SKIP() << "needs the data path (SCTP Task 4)"; }
-TEST(Etsi, SCTP_AS_V_1_11_2) { GTEST_SKIP() << "needs the data path (SCTP Task 4)"; }
+// Address parameters are accepted and data flows (single-homed).
+TEST(Etsi, SCTP_AS_V_1_11_1) {
+  PacketScript s(rtoInfo(100, 800, 100));
+  s.inject(init(1, 1, 1, 1, {ipv4Param(1, 1, 1, 1), ipv4Param(2, 2, 2, 2)}));
+  s.expect(ChunkType::InitAck);
+  s.echoCookie();
+  s.expect(ChunkType::CookieAck);
+  ASSERT_EQ(s.assoc().send(0, Ppid::Binary, Bytes(1000, 'w')), Error::None);
+  s.expect(ChunkType::Data);
+  s.expect(ChunkType::Data, 100ms);
+  s.inject(sack(s.cumAck(1), 1500));
+  s.inject(shutdown(s.cumAck(1)));
+  s.expect(ChunkType::ShutdownAck);
+  s.inject(shutdownComplete());
+  EXPECT_TRUE(s.closed);
+}
+
+TEST(Etsi, SCTP_AS_V_1_11_2) {
+  PacketScript s(rtoInfo(100, 800, 100));
+  s.connect();
+  s.expect(ChunkType::Init);
+  s.inject(initAck(2, 1, 1, 1, {stateCookie4(), ipv4Param(1, 1, 1, 1), ipv4Param(2, 2, 2, 2)}));
+  s.expect(ChunkType::CookieEcho);
+  s.inject(cookieAck());
+  ASSERT_EQ(s.assoc().send(0, Ppid::Binary, Bytes(1000, 'w')), Error::None);
+  s.expect(ChunkType::Data);
+  s.expect(ChunkType::Data, 100ms);
+  s.inject(sack(s.cumAck(1), 1500));
+  weClose(s, 0);
+}
 
 // Host Name Address: ABORT with Unresolvable Address (RFC 9260 §5.1.2: MUST NOT be sent, MAY abort).
 TEST(Etsi, SCTP_AS_V_1_12_1) {

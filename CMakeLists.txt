@@ -102,7 +102,8 @@ target_include_directories(wa_proto PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_BIN
 
 # SCTP for WebRTC data channels (VoIP's relay link). Its own library: it needs
 # only mbedcrypto (no protobuf/zlib), so its tests run under MSan; linked into baileys-cpp.
-set(_baileys_sctp_src src/sctp/crc32c.cpp src/sctp/wire.cpp src/sctp/cookie.cpp src/sctp/association.cpp)
+set(_baileys_sctp_src src/sctp/crc32c.cpp src/sctp/wire.cpp src/sctp/cookie.cpp src/sctp/association.cpp
+  src/sctp/tsn_tracker.cpp src/sctp/reassembly.cpp src/sctp/send_queue.cpp src/sctp/retransmit.cpp)
 add_library(baileys_sctp STATIC ${_baileys_sctp_src})
 target_include_directories(baileys_sctp PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>)
 set_target_properties(baileys_sctp PROPERTIES POSITION_INDEPENDENT_CODE ON)

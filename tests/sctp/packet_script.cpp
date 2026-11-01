@@ -92,6 +92,19 @@ Chunk data(uint32_t tsn, uint16_t sid, uint16_t ssn, uint32_t ppid, const Bytes&
   c.value.insert(c.value.end(), payload.begin(), payload.end());
   return c;
 }
+Chunk sack(uint32_t cumTsn, uint32_t arwnd, const std::vector<GapBlock>& gaps, const std::vector<uint32_t>& dups) {
+  Chunk c{ChunkType::Sack, 0, {}};
+  put32(c.value, cumTsn);
+  put32(c.value, arwnd);
+  put16(c.value, static_cast<uint16_t>(gaps.size()));
+  put16(c.value, static_cast<uint16_t>(dups.size()));
+  for (const GapBlock& g : gaps) {
+    put16(c.value, g.start);
+    put16(c.value, g.end);
+  }
+  for (uint32_t d : dups) put32(c.value, d);
+  return c;
+}
 Chunk heartbeat(const Bytes& info) { return {ChunkType::Heartbeat, 0, tlv(kParamHeartbeatInfo, info)}; }
 Chunk errorChunk(const std::vector<Bytes>& causes) {
   Chunk c{ChunkType::Error, 0, {}};
@@ -131,6 +144,11 @@ PacketScript::PacketScript(const Options& options)
                               [this] {
                                 connected = true;
                                 ++connectedCount;
+                              },
+                          .onMessage =
+                              [this](uint16_t stream, Ppid ppid, std::span<const uint8_t> data) {
+                                messages.push_back(
+                                    {stream, static_cast<uint32_t>(ppid), false, Bytes(data.begin(), data.end())});
                               },
                           .onAborted = [this](Error, std::string_view why) { aborted = std::string(why); },
                           .onClosed = [this] { closed = true; },
@@ -254,6 +272,11 @@ void PacketScript::advance(Clock::duration d) {
     assoc_.handleTimeout(now_);
   }
   now_ = target;
+}
+
+void PacketScript::discardSent() {
+  pump();
+  queue_.clear();
 }
 
 void PacketScript::expectNothingFor(Clock::duration d) {

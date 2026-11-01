@@ -6,7 +6,26 @@
 
 using namespace wa::sctp::test::etsi;
 
-TEST(Etsi, SCTP_E_I_6_3) { GTEST_SKIP() << "needs the data path (SCTP Task 4)"; }
+// DATA for a stream that does not exist: ERROR Invalid Stream Identifier, acknowledged, not delivered.
+TEST(Etsi, SCTP_E_I_6_3) {
+  Options o;
+  o.outboundStreams = 1;
+  o.maxInboundStreams = 1;
+  PacketScript s(o);
+  s.establishActive(1);
+  s.advance(100ms);
+  s.inject(data(1, 1, 0, 0, Bytes(1000, 'd')));
+  const Sent p = s.expect(ChunkType::Error);
+  const auto causes = tlvsOf(p.chunk().value);
+  ASSERT_EQ(causes.size(), 1u);
+  EXPECT_EQ(causes[0].first, static_cast<uint16_t>(Cause::InvalidStream));
+  EXPECT_EQ(causes[0].second, (Bytes{0, 1, 0, 0}));
+  ASSERT_EQ(p.chunks.size(), 2u);
+  EXPECT_EQ(p.chunk(1).type, ChunkType::Sack);
+  EXPECT_EQ(be32(p.chunk(1).value), 1u);
+  EXPECT_TRUE(s.messages.empty());
+  weClose(s, 1);
+}
 
 // INIT ACK without a State Cookie: ABORT with Missing Mandatory Parameter.
 TEST(Etsi, SCTP_E_I_6_4) {
@@ -69,4 +88,14 @@ TEST(Etsi, SCTP_E_O_6_1) {
   EXPECT_EQ(s.assoc().state(), State::CookieWait);
 }
 
-TEST(Etsi, SCTP_E_O_6_2) { GTEST_SKIP() << "needs the data path (SCTP Task 4)"; }
+// Stale Cookie error once established: ignored.
+TEST(Etsi, SCTP_E_O_6_2) {
+  PacketScript s;
+  s.establishActive(1);
+  s.inject(errorChunk({cause(Cause::StaleCookie, {0x00, 0x0f, 0x42, 0x40})}));
+  s.advance(100ms);
+  s.inject(data(1, 0, 0, 0, Bytes(1000, 'd')));
+  EXPECT_EQ(be32(s.expect(ChunkType::Sack).chunk().value), 1u);
+  EXPECT_EQ(s.messages.size(), 1u);
+  weClose(s, 1);
+}

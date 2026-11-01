@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 namespace wa::sctp {
 
@@ -17,6 +18,8 @@ struct Options {
   int maxInitRetransmissions = 8;  // Max.Init.Retransmits
   std::chrono::milliseconds rtoInitial{1000}, rtoMin{200}, rtoMax{60000};
   std::chrono::milliseconds validCookieLife{60000};
+  std::chrono::milliseconds delayedAckTimeout{200};  // RFC 9260 §6.2: at most 500 ms
+  std::optional<uint32_t> initialTsn;                // random when unset; set for reproducible tests only
 };
 
 }  // namespace wa::sctp

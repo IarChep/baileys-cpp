@@ -18,6 +18,7 @@
 
 #include "common.h"
 #include "sctp/association.h"
+#include "sctp/reassembly.h"
 #include "utils/wrapping.h"
 
 namespace wa::sctp::test {
@@ -49,6 +50,8 @@ Chunk abortChunk(bool t = false, const std::vector<Bytes>& causes = {});
 Chunk data(uint32_t tsn, uint16_t sid, uint16_t ssn, uint32_t ppid, const Bytes& payload,
            uint8_t flags = kFlagBeginning | kFlagEnding);
 Chunk heartbeat(const Bytes& info);
+Chunk sack(uint32_t cumTsn, uint32_t arwnd, const std::vector<GapBlock>& gaps = {},
+           const std::vector<uint32_t>& dups = {});
 Chunk errorChunk(const std::vector<Bytes>& causes);
 
 // The parameters (or error causes) of a TLV list, e.g. an ERROR chunk's value.
@@ -85,6 +88,7 @@ class PacketScript {
   Sent expect(ChunkType type, Clock::duration after = 0ms, Clock::duration tolerance = 1ms);
   void expectNothingFor(Clock::duration d);
   void advance(Clock::duration d);  // fires timers; packets sent meanwhile stay queued for expect()
+  void discardSent();               // forgets the packets queued so far
 
   // The handshakes most ETSI scripts open with (packetdrill's defaults:
   // the peer's tag 2 / initial TSN `peerTsn` / 1 stream each way).
@@ -104,6 +108,7 @@ class PacketScript {
   bool connected = false, closed = false;
   int connectedCount = 0;
   std::optional<std::string> aborted;
+  std::vector<Message> messages;  // delivered to the user
 
  private:
   void pump();

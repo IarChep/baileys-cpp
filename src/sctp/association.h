@@ -22,6 +22,10 @@
 #include "common.h"
 #include "sctp/cookie.h"
 #include "sctp/options.h"
+#include "sctp/reassembly.h"
+#include "sctp/retransmit.h"
+#include "sctp/send_queue.h"
+#include "sctp/tsn_tracker.h"
 #include "sctp/wire.h"
 
 namespace wa::sctp {
@@ -66,7 +70,8 @@ struct Callbacks {
 
 struct Metrics {
   uint64_t txPackets = 0, rxPackets = 0, retransmissions = 0;
-  uint32_t peerRwnd = 0;
+  uint32_t peerRwnd = 0, cwnd = 0;
+  size_t flightSize = 0;
   uint16_t outboundStreams = 0, inboundStreams = 0;  // negotiated (§5.1.1)
 };
 
@@ -92,7 +97,7 @@ class Association {
 
   [[nodiscard]] State state() const noexcept { return state_; }
   [[nodiscard]] size_t bufferedAmount(uint16_t stream) const noexcept;
-  [[nodiscard]] Metrics metrics() const noexcept { return metrics_; }
+  [[nodiscard]] Metrics metrics() const noexcept;
 
  private:
   struct Timer {
@@ -124,7 +129,18 @@ class Association {
   void onInitAck(const ChunkView& c, Clock::time_point now);
   void onCookieEcho(const PacketView& p, const ChunkView& c, Clock::time_point now);
   void onCookieAck();
-  void onShutdown(Clock::time_point now);
+  void onShutdown(const ChunkView& c, Clock::time_point now);
+  // DATA / I-DATA (§6.2); false when it aborted the association.
+  bool onData(const ChunkView& c, bool& duplicate);
+  void onSack(const ChunkView& c, Clock::time_point now);
+  void afterAck(const Retransmitter::SackResult& r, Clock::time_point now);
+  void deliver();
+  void sendSack();
+  void sendSackInto(PacketBuilder& b);
+  [[nodiscard]] Bytes sackValue();  // and resets the SACK bookkeeping
+  void startDataPath(uint32_t peerInitialTsn, uint32_t peerRwnd);
+  [[nodiscard]] bool fillData(PacketBuilder& b, Clock::time_point now);
+  [[nodiscard]] bool dataPending() const noexcept;
   void onShutdownAck();
   void onShutdownComplete();
   void onAbort(const ChunkView& c);
@@ -148,11 +164,24 @@ class Association {
   Callbacks cb_;
   State state_ = State::Closed;
   uint32_t localTag_ = 0, peerTag_ = 0;
-  uint32_t localInitialTsn_ = 0, peerCumTsn_ = 0;
+  uint32_t localInitialTsn_ = 0;
   uint8_t peerExtensions_ = 0;
   uint32_t cookiePreservativeMs_ = 0;  // §5.2.6: asked for after a Stale Cookie error
   Bytes cookie_;                       // COOKIE-ECHOED: what to resend
   Timer t1_, t2_, t5_;                 // T1-init/T1-cookie, T2-shutdown, T5-shutdown-guard
+  Timer t3_, sackTimer_;               // T3-rtx, delayed SACK
+
+  // Data path.
+  bool idata_ = false;  // RFC 8260: both sides announced I-DATA
+  TsnTracker rx_;
+  uint64_t rxCum64_ = 0;  // rx_.cumAck() unwrapped
+  Reassembly reasm_{opt_.maxMessageSize};
+  SendQueue sendq_;
+  Retransmitter tx_;
+  int packetsSinceSack_ = 0;
+  bool dataAcked_ = false;      // a SACK went out since the association came up
+  bool fastRtxPacket_ = false;  // §7.2.4: the next packet may exceed cwnd
+  int errorCount_ = 0;          // §8.1: consecutive T3 expiries
   // ponytail: packets are built when queued and copied out; build in place at pollOutbound() when it shows in profiles.
   std::deque<Pending> outbox_;
   Metrics metrics_;

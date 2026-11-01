@@ -4,6 +4,7 @@
 #include <string>
 
 #include "sctp/association.h"
+#include "sctp/reassembly.h"
 #include "vnet.h"
 
 namespace wa::sctp::test {
@@ -13,6 +14,11 @@ class OursEndpoint final : public Endpoint {
   explicit OursEndpoint(const Options& options = {})
       : assoc(options, Callbacks{
                            .onConnected = [this] { ++connected; },
+                           .onMessage =
+                               [this](uint16_t stream, Ppid ppid, std::span<const uint8_t> data) {
+                                 messages.push_back(
+                                     {stream, static_cast<uint32_t>(ppid), false, Bytes(data.begin(), data.end())});
+                               },
                            .onAborted = [this](Error, std::string_view why) { aborted = std::string(why); },
                            .onClosed = [this] { closed = true; },
                        }) {}
@@ -25,6 +31,7 @@ class OursEndpoint final : public Endpoint {
   int connected = 0;
   bool closed = false;
   std::optional<std::string> aborted;
+  std::vector<Message> messages;
   Association assoc;  // last: its callbacks write the members above
 };
 

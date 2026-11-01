@@ -23,12 +23,14 @@ Translation rules:
 
 | Group | File | Status |
 |---|---|---|
-| AS (association setup) | `as_tests.cpp` | 28 pass; `V_1_11_1`, `V_1_11_2` need the data path (Task 4) |
-| AT (association termination) | `at_tests.cpp` | 9 pass; `I_2_3`, `I_2_7_2`, `I_2_7_3`, `I_2_8`, `I_2_9`, `I_2_10`, `V_2_14` need the data path (Task 4) |
+| AS (association setup) | `as_tests.cpp` | 30 pass |
+| AT (association termination) | `at_tests.cpp` | 16 pass |
 | IMH (invalid message handling) | `imh_tests.cpp` | 10 pass |
 | DM (duplicated messages) | `dm_tests.cpp` | 15 pass |
-| E (errors) | `e_tests.cpp` | 4 pass; `I_6_3`, `O_6_2` need the data path (Task 4) |
-| D, A, FH, M, BDC, RT | — | data transfer, acknowledgement, fault handling, multi-homing, bundling, retransmission: Tasks 4–5 |
+| E (errors) | `e_tests.cpp` | 6 pass |
+| BDC (bundling), D (data), A (acknowledgement), M (miscellaneous) | `data_tests.cpp` | 8 + 12 + 3 + 4 pass |
+| RT (retransmission timer), FH (fault handling) | — | Task 5 |
+| multi-homing TPs | — | N/A: single-homed over one DTLS/UDP path |
 
 Deviations from the scripts:
 
@@ -38,6 +40,13 @@ Deviations from the scripts:
   reported ECONNREFUSED) contradicts the TP; the association ends at the ABORT.
 - `SCTP_DM_O_4_4`: the DATA/SACK exchange after the duplicate COOKIE ACK is
   left to the data-path tests; the TP's point (duplicate ignored) is checked.
+- `SCTP_BDC_I_7_2`, `SCTP_BDC_I_7_3`: the ABORT FreeBSD sends after discarding
+  the illegally bundled packet is not part of the TP.
+- `SCTP_AT_I_2_8`, `SCTP_A_O_9_3`: FreeBSD's extra SHUTDOWN / SACK copies are
+  not part of the TP; one SHUTDOWN + SACK per DATA packet (§9.2), one SACK (§6.2).
+- Delayed SACK (§6.2): the first DATA of an association, a gap and a duplicate
+  are acknowledged at once, otherwise every second packet or after 200 ms -
+  what the scripts' timings show.
 - `SCTP_AS_V_1_12_1`, `SCTP_AS_I_1_12_2`: a Host Name Address is answered with
   ABORT + Unresolvable Address (RFC 9260 §5.1.2 lets the receiver abort; this
   stack has no resolver, and runs over one DTLS/UDP path anyway).

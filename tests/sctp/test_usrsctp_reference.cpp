@@ -120,3 +120,87 @@ TEST(Sctp, HandshakeUsrsctpToOurs) {
   handshake(false, 1, 0);
   for (uint64_t seed = 2; seed < 12; ++seed) handshake(false, seed, 0.3);
 }
+
+// ------------------------------------------------------------------ differential: data delivery
+
+#include <algorithm>
+#include <map>
+#include <random>
+
+namespace {
+
+struct Sent {
+  uint16_t stream;
+  uint32_t ppid;
+  bool unordered;
+  wa::Bytes data;
+};
+
+std::vector<Sent> workload(uint64_t seed) {
+  std::mt19937_64 rng(seed);
+  std::vector<Sent> w;
+  for (int i = 0; i < 300; ++i) {
+    wa::Bytes b(1 + rng() % 5000);
+    for (auto& x : b) x = static_cast<uint8_t>(rng());
+    w.push_back({static_cast<uint16_t>(rng() % 8), 53, rng() % 4 == 0, std::move(b)});
+  }
+  return w;
+}
+
+// Per stream: the ordered messages in order; the unordered ones as a sorted list.
+std::map<std::pair<uint16_t, bool>, std::vector<wa::Bytes>> normalise(const std::vector<Sent>& msgs) {
+  std::map<std::pair<uint16_t, bool>, std::vector<wa::Bytes>> out;
+  for (const Sent& m : msgs) out[{m.stream, m.unordered}].push_back(m.data);
+  for (auto& [key, v] : out)
+    if (key.second) std::ranges::sort(v);
+  return out;
+}
+
+}  // namespace
+
+TEST(Ref, DataDeliveryMatchesUsrsctp) {
+  using namespace wa::sctp;
+  using namespace std::chrono_literals;
+  const auto w = workload(42);
+  const auto expected = normalise(w);
+  enum Kind { Ours, Usr };
+  for (Kind txKind : {Ours, Usr})
+    for (Kind rxKind : {Ours, Usr}) {
+      VirtualNet net(7);
+      OursEndpoint oursTx, oursRx;
+      UsrsctpEndpoint usrTx(UsrsctpEndpoint::Role::Client, net.now());
+      UsrsctpEndpoint usrRx(UsrsctpEndpoint::Role::Server, net.now());
+      Endpoint& tx = txKind == Ours ? static_cast<Endpoint&>(oursTx) : usrTx;
+      Endpoint& rx = rxKind == Ours ? static_cast<Endpoint&>(oursRx) : usrRx;
+      net.attach(Side::A, tx);
+      net.attach(Side::B, rx);
+      for (Side s : {Side::A, Side::B}) net.setLink(s, {.delay = 20ms, .jitter = 5ms, .loss = 0.01});
+      txKind == Ours ? oursTx.assoc.connect(net.now()) : usrTx.connect();
+      net.runFor(5s);
+      for (const Sent& m : w) {
+        bool ok = false;
+        for (int tries = 0; !ok && tries < 1000; ++tries) {
+          ok = txKind == Ours ? oursTx.assoc.send(m.stream, static_cast<Ppid>(m.ppid), m.data,
+                                                  {.unordered = m.unordered}) == Error::None
+                              : usrTx.send(m.stream, m.ppid, m.data, m.unordered);
+          if (!ok) net.runFor(10ms);
+        }
+        ASSERT_TRUE(ok);
+        net.runFor(2ms);
+      }
+      net.runFor(60s);
+      std::vector<Sent> got;
+      if (rxKind == Ours)
+        for (const auto& m : oursRx.messages) got.push_back({m.stream, m.ppid, false, m.data});
+      else
+        for (const auto& m : usrRx.messages()) got.push_back({m.stream, m.ppid, m.unordered, m.data});
+      // Our receiver does not report the U flag; take it from the workload.
+      if (rxKind == Ours) {
+        std::map<wa::Bytes, bool> unordered;
+        for (const Sent& m : w) unordered[m.data] = m.unordered;
+        for (Sent& m : got) m.unordered = unordered[m.data];
+      }
+      EXPECT_EQ(got.size(), w.size()) << "tx " << txKind << " rx " << rxKind;
+      EXPECT_EQ(normalise(got), expected) << "tx " << txKind << " rx " << rxKind;
+    }
+}
