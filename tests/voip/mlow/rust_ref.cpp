@@ -136,6 +136,11 @@ std::vector<RustRef::Decoded> RustRef::decode(int redundancy, const std::vector<
     uint32_t samples = 0;
     read(&samples, 4);
     Decoded d;
+    if (samples == 0xfffffffeu) {
+      d.panicked = true;
+      out.push_back(std::move(d));
+      continue;
+    }
     d.pcm.resize(samples);
     read(d.pcm.data(), samples * sizeof(float));
     read(d.report.data(), 4);

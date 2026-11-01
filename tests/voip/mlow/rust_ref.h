@@ -17,6 +17,7 @@ class RustRef {
   struct Decoded {
     std::vector<float> pcm;
     std::array<uint8_t, 4> report;  // decoded, concealed, offPoint, inactiveOrSid
+    bool panicked = false;          // the Rust decoder panicked; it was replaced by a fresh one
   };
 
   // nullopt when the harness was not built.

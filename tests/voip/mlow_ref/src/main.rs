@@ -5,11 +5,15 @@
 //!   encode-f32 <n> + n * 960 f32le  -> n * (u32le len, bytes); len 0xffffffff = error
 //!   encode-i16 <n> + n * 960 i16le  -> likewise
 //!   decode <red> <n> + n * (u32le len, bytes) -> n * (u32le samples, f32le pcm, 4 report bytes)
+//!     A decode that panics answers samples = 0xfffffffe (no pcm, no report) and the decoder is
+//!     replaced by a fresh one, so a differential run can resynchronize.
 use std::io::{self, BufRead, Read, Write};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use wacore::voip::mlow::{MlowDecoder, MlowEncoder};
 
 const FRAME: usize = 960;
 const ERROR: u32 = 0xffff_ffff;
+const PANICKED: u32 = 0xffff_fffe;
 
 fn write_packet(out: &mut impl Write, r: Result<(), impl std::fmt::Debug>, packet: &[u8]) -> io::Result<()> {
     if r.is_err() {
@@ -20,6 +24,7 @@ fn write_packet(out: &mut impl Write, r: Result<(), impl std::fmt::Debug>, packe
 }
 
 fn main() -> io::Result<()> {
+    std::panic::set_hook(Box::new(|_| {})); // a decode panic is answered, not printed
     let stdin = io::stdin();
     let mut input = stdin.lock();
     let stdout = io::stdout();
@@ -71,7 +76,13 @@ fn main() -> io::Result<()> {
                     input.read_exact(&mut len)?;
                     let mut payload = vec![0u8; u32::from_le_bytes(len) as usize];
                     input.read_exact(&mut payload)?;
-                    let pcm = dec.decode(&payload);
+                    let Ok(pcm) = catch_unwind(AssertUnwindSafe(|| dec.decode(&payload))) else {
+                        dec = MlowDecoder::new();
+                        dec.set_redundancy(red.parse().unwrap());
+                        out.write_all(&PANICKED.to_le_bytes())?;
+                        out.flush()?;
+                        continue;
+                    };
                     out.write_all(&(pcm.len() as u32).to_le_bytes())?;
                     for s in &pcm {
                         out.write_all(&s.to_le_bytes())?;

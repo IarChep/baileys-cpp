@@ -9,3 +9,5 @@ sctp_assoc src/sctp/association src/sctp/cookie src/sctp/options
 sctp_pair src/sctp
 dcep src/sctp/datachannel
 mlow_range src/voip/mlow/range_coder src/voip/mlow/packet
+mlow_decode src/voip/mlow/decoder src/voip/mlow/params_codec src/voip/mlow/excitation src/voip/mlow/synthesis src/voip/mlow/postfilter
+mlow_encode src/voip/mlow/encoder src/voip/mlow/analysis_ src/voip/mlow/celp_search src/voip/mlow/lsf_quant
