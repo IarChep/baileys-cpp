@@ -133,6 +133,11 @@ target_link_libraries(test_voip_keys PRIVATE baileys-cpp GTest::gtest_main)
 target_compile_definitions(test_voip_keys PRIVATE WA_VOIP_VECTORS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/voip/vectors")
 baileys_integer_sanitize_sources(voip/test_voip_keys.cpp)
 add_test(NAME voip_keys COMMAND test_voip_keys)
+add_executable(test_voip_rtp voip/test_voip_rtp.cpp)
+target_link_libraries(test_voip_rtp PRIVATE baileys-cpp GTest::gtest_main)
+target_compile_definitions(test_voip_rtp PRIVATE WA_VOIP_VECTORS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/voip/vectors")
+baileys_integer_sanitize_sources(voip/test_voip_rtp.cpp)
+add_test(NAME voip_rtp COMMAND test_voip_rtp)
 
 # ------------------------------------------------------- runtime safety
 add_executable(test_wrapping test_wrapping.cpp)
