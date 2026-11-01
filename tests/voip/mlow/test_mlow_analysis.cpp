@@ -290,3 +290,122 @@ TEST(MlowPerc, BitrateControllerActiveUnvoicedBudgetMatchesC) {
   const BitrateControllerInputs enc{.payloadSizeMs = 60, .mainBitRate = 20000, .complexity = 8};
   EXPECT_EQ(bc.control(enc, 0, 1, 0.9961f, 0.2f, -0.18f, 0, 3.0e-5f, 5.0e-5f, 0, 320, 80).maxPulsesPerSubfr[1], 23);
 }
+
+// ---- smpl_vad / smpl_signal_mode ----
+
+#include <yyjson.h>
+
+#include "voip/mlow/analysis_vad.h"
+
+TEST(MlowVad, SilenceGivesLowActivity) {
+  VadState vad;
+  const auto r = vad.processPacket(std::vector<int16_t>(960, 0), 320);
+  for (const float v : r.vadResults) EXPECT_LE(v, 0.05f);
+}
+
+TEST(MlowVad, OnsetOfSpeechLikeSignalIsActive) {
+  VadState vad;
+  const std::vector<int16_t> quiet(960, 0);
+  for (int i = 0; i < 30; ++i) vad.processPacket(quiet, 320);
+  uint32_t seed = 0x12345678;
+  std::vector<int16_t> loud(960);
+  for (size_t i = 0; i < loud.size(); ++i) {
+    const float t = static_cast<float>(i) / 16000.0f, pi = std::numbers::pi_v<float>;
+    const float tone =
+        m::sinf(2.0f * pi * 200.0f * t) + m::sinf(2.0f * pi * 900.0f * t) + m::sinf(2.0f * pi * 2500.0f * t);
+    seed = seed * 1664525u + 1013904223u;
+    const float noise = static_cast<float>(seed >> 16) / 65536.0f - 0.5f;
+    loud[i] = static_cast<int16_t>(6000.0f * (tone / 3.0f + 0.2f * noise));
+  }
+  const auto r = vad.processPacket(loud, 320);
+  EXPECT_GT(std::max({r.vadResults[0], r.vadResults[1], r.vadResults[2]}), 0.5f);
+}
+
+TEST(MlowVad, MatchesCGroundTruth) {
+  MLOW_NEED_FIXTURE("vad_ground_truth.json");
+  const auto pcm = fixtures::loadRawS16("synth_mic.raw");
+  VadState vad;
+  std::vector<std::pair<float, int>> results;
+  for (size_t p = 0; p + 960 <= pcm.size(); p += 960) {
+    const auto r = vad.processPacket(std::span(pcm).subspan(p, 960), 320);
+    for (const float v : r.vadResults) results.emplace_back(v, r.codedAsActiveVoice ? 1 : 0);
+  }
+  const auto doc = fixtures::loadJson("vad_ground_truth.json");
+  size_t i, n;
+  yyjson_val* rec;
+  yyjson_arr_foreach(yyjson_doc_get_root(doc.get()), i, n, rec) {
+    const auto idx = static_cast<size_t>(yyjson_get_uint(yyjson_obj_get(rec, "pkt")) * 3 +
+                                         yyjson_get_uint(yyjson_obj_get(rec, "frame")));
+    EXPECT_NEAR(results.at(idx).first, yyjson_get_num(yyjson_obj_get(rec, "spact")), 1e-4) << idx;
+    EXPECT_EQ(results.at(idx).second, yyjson_get_int(yyjson_obj_get(rec, "cav"))) << idx;
+  }
+}
+
+TEST(MlowVad, MatchesWasmRouting) {
+  MLOW_NEED_FIXTURE("wasm_derived_vad.json");
+  const auto pcm = fixtures::loadRawS16("synth_mic.raw");
+  const auto doc = fixtures::loadJson("wasm_derived_vad.json");
+  yyjson_val* gt = yyjson_doc_get_root(doc.get());
+  ASSERT_EQ(yyjson_arr_size(gt), 110u);
+  VadState vad;
+  int active = 0;
+  for (size_t p = 0; p < 110; ++p) {
+    const auto r = vad.processPacket(std::span(pcm).subspan(p * 960, 960), 320);
+    const int want = static_cast<int>(yyjson_get_int(yyjson_obj_get(yyjson_arr_get(gt, p), "cav")));
+    EXPECT_EQ(r.codedAsActiveVoice ? 1 : 0, want) << p;
+    active += want;
+  }
+  EXPECT_EQ(active, 99);
+}
+
+TEST(MlowVad, SpeechActivityMatchesWasm) {
+  MLOW_NEED_FIXTURE("wasm_signal_mode.cbor.zst");
+  const Cbor recs = fixtures::loadCbor("wasm_signal_mode.cbor.zst");
+  ASSERT_EQ(recs.size(), 330u);
+  const auto pcm = fixtures::loadRawS16("synth_mic.raw");
+  VadState vad;
+  for (size_t p = 0; p < 110; ++p) {
+    const auto r = vad.processPacket(std::span(pcm).subspan(p * 960, 960), 320);
+    for (size_t f = 0; f < 3; ++f)
+      EXPECT_EQ(r.vadResults[f], static_cast<float>(recs[p * 3 + f].at("sp_act_prob").number())) << p << "/" << f;
+  }
+}
+
+TEST(MlowSigMode, MatchesCGroundTruth) {
+  MLOW_NEED_FIXTURE("sigmode_ground_truth.cbor.zst");
+  const Cbor recs = fixtures::loadCbor("sigmode_ground_truth.cbor.zst");
+  ASSERT_GE(recs.size(), 12u);
+  VuvMode vuv;
+  float maxErr = 0, maxHarmErr = 0;
+  for (const Cbor& r : recs.array()) {
+    const float avgLag = static_cast<float>(r.at("avg_lag").number()), harm = static_cast<float>(r.at("harm").number());
+    const auto f2 = farr<kFLen>(r.at("F2"));
+    if (avgLag > 33.0f) maxHarmErr = std::max(maxHarmErr, std::fabs(harmStrengthAt(avgLag, buildF2w(f2)) - harm));
+    const float vs = getSignalMode(static_cast<float>(r.at("pitchcorr").number()), floats(r.at("lags")), avgLag, harm,
+                                   f2, static_cast<float>(r.at("sp_act_prob").number()), vuv, -0.1038f);
+    maxErr = std::max(maxErr, std::fabs(vs - static_cast<float>(r.at("vstr").number())));
+    EXPECT_EQ(vs > 0.0f, r.at("voiced").integer() != 0);
+  }
+  EXPECT_LT(maxErr, 1e-4f);
+  EXPECT_LT(maxHarmErr, 0.05f);
+}
+
+TEST(MlowSigMode, MatchesWasm) {
+  MLOW_NEED_FIXTURE("wasm_signal_mode.cbor.zst");
+  const Cbor recs = fixtures::loadCbor("wasm_signal_mode.cbor.zst");
+  ASSERT_EQ(recs.size(), 330u);
+  for (size_t i = 0; i < recs.size(); ++i) {
+    const Cbor& r = recs[i];
+    const auto in = floats(r.at("vuv_in"));
+    VuvMode st{.nrgLoBgn = in[2], .nrgHiBgn = in[3], .voicingPrev = in[0], .lastLagPrev = in[1]};
+    const float vs =
+        getSignalMode(static_cast<float>(r.at("pitchcorr").number()), floats(r.at("lags")),
+                      static_cast<float>(r.at("avg_lag").number()), static_cast<float>(r.at("harm").number()),
+                      farr<kFLen>(r.at("F2")), static_cast<float>(r.at("sp_act_prob").number()), st);
+    EXPECT_NEAR(vs, r.at("vstr").number(), 1e-5) << i;
+    const auto out = floats(r.at("vuv_out"));
+    const float got[4] = {st.voicingPrev, st.lastLagPrev, st.nrgLoBgn, st.nrgHiBgn};
+    for (size_t k = 0; k < 4; ++k) EXPECT_NEAR(got[k], out[k], 1e-5 * std::max(std::fabs(out[k]), 1.0f)) << i;
+    EXPECT_EQ(vs > 0.0f && r.at("cav").integer() != 0 ? 1 : 0, r.at("voiced").integer()) << i;
+  }
+}
