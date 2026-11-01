@@ -15,3 +15,15 @@
  * Pi 5, most phones/SBCs, Apple silicon), detected at run time; ignored on
  * other architectures. Media hashing and every Signal HMAC use it. */
 #define MBEDTLS_SHA256_USE_ARMV8_A_CRYPTO_IF_PRESENT
+
+/* MemorySanitizer cannot see through inline assembly (bignum asm, AES-NI,
+ * AESCE), and check_config.h rejects MBEDTLS_HAVE_ASM under it: the portable
+ * C implementations are used in MSan builds only (cmake/Sanitizers.cmake). */
+#if defined(__has_feature)
+#if __has_feature(memory_sanitizer)
+#undef MBEDTLS_HAVE_ASM
+#undef MBEDTLS_AESNI_C
+#undef MBEDTLS_AESCE_C
+#undef MBEDTLS_PADLOCK_C
+#endif
+#endif

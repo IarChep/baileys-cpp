@@ -1,0 +1,2 @@
+# ThreadSanitizer suppressions. Third-party code only, one reason per entry;
+# a report in src/ is fixed, never suppressed.

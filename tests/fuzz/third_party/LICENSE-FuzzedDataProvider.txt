@@ -1,0 +1,6 @@
+FuzzedDataProvider.h is copied unmodified from the LLVM Project
+(compiler-rt/include/fuzzer/FuzzedDataProvider.h, as shipped with Clang 23).
+
+Part of the LLVM Project, under the Apache License v2.0 with LLVM Exceptions.
+See https://llvm.org/LICENSE.txt for the full license text.
+SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception

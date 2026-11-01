@@ -497,6 +497,17 @@ tests/        unit tests, E2E tests against a fake server, Baileys interop vecto
   `run-clang-tidy -p build 'src/.*\.cpp$'` (uses the build's
   `compile_commands.json`). `src/` is clean; so is a
   `-DBAILEYS_WERROR=ON` build with GCC and Clang.
+- **Runtime checks.** `tools/check.sh quick` builds and tests with GCC
+  (hardened Debug: `_GLIBCXX_ASSERTIONS`, pattern-initialised locals,
+  `-Werror`), Clang ASan + UBSan (+ integer sanitizers for code written for
+  them) with the libFuzzer targets, and Clang TSan, then fuzzes the targets
+  the branch touches for 60 s each; `tools/check.sh full` adds MSan,
+  valgrind, 30 min per fuzz target, corpus coverage and a hardened Release
+  build. The modes are plain CMake options too: `-DBAILEYS_SANITIZE=address,undefined`
+  (or `thread`, `memory`), `-DBAILEYS_FUZZ=ON` (Clang). Fuzz targets, corpora
+  and regressions: [tests/fuzz/README.md](tests/fuzz/README.md). Intended
+  unsigned wrap-around is spelled `wa::utils::wrappingAdd/Sub/Mul`
+  ([src/utils/wrapping.h](src/utils/wrapping.h)).
 - **Idioms.** Resource owners are non-copyable (rule of five), results that must
   not be dropped are `[[nodiscard]]`, byte views are `std::span<const uint8_t>`,
   number parsing goes through `wa::parseInt`/`parseUint` (`std::from_chars`,

@@ -1,0 +1,6 @@
+# Fuzz targets for tools/check.sh: one line per target,
+#   <name> <path prefix> [<path prefix> ...]
+# The prefixes are the sources the target owns: a branch touching any of them
+# (or tests/fuzz/fuzz_<name>.cpp) gets that target in `check.sh quick`, and
+# `check.sh full` reports corpus line coverage of the files under them.
+# Canaries are not listed (they crash by design).

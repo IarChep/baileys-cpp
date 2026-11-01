@@ -79,6 +79,10 @@ endfunction()
 # mbedTLS configuration additions (threading): must be the same in every
 # translation unit that sees mbedTLS structs, so it is set for all targets.
 add_compile_definitions(MBEDTLS_USER_CONFIG_FILE="${CMAKE_CURRENT_SOURCE_DIR}/third_party/mbedtls_user_config.h")
+# Sanitizer / fuzzing modes (tools/check.sh): set before third_party so the
+# in-tree dependencies are instrumented too.
+include(cmake/Sanitizers.cmake)
+include(cmake/Fuzzing.cmake)
 add_subdirectory(third_party)
 
 # ------------------------------------------------------------------ library
