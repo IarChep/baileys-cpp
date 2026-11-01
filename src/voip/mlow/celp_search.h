@@ -44,9 +44,11 @@ class CelpEncoder {
     std::array<float, kCelpMaxSfLen> pulseSigns{}, num{}, den{};
   };
   struct Beam {
-    std::array<FcbState, kCelpMaxNumSurv> a, b;
-    FcbState* read = a.data();
-    FcbState* write = b.data();
+    // Ping-pong read/write states; an index, not pointers, so a copied encoder stays valid.
+    std::array<std::array<FcbState, kCelpMaxNumSurv>, 2> states;
+    int readIdx = 0;
+    FcbState* read() { return states[static_cast<size_t>(readIdx)].data(); }
+    FcbState* write() { return states[static_cast<size_t>(1 - readIdx)].data(); }
     std::array<Fcb, kCelpMaxNumSurv> fcbs{};
     int fcbsSize = 0;
     std::array<Fcb, kCelpMaxNumSurv * kCelpMaxNumSurv> cands{};
@@ -54,7 +56,7 @@ class CelpEncoder {
     std::array<uint64_t, kCelpMaxNumSurv * kCelpMaxNumSurv> unique{};
     int uniqueSize = 0;
     std::array<float, kCelpMaxSfLen> q{}, ddDen{}, dNew{};
-    void swap() { std::swap(read, write); }
+    void swap() { readIdx = 1 - readIdx; }
   };
   struct Out4 {
     std::array<std::array<int16_t, kMaxPulsesPerSf>, 2>& pulses;

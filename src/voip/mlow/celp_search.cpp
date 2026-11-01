@@ -404,8 +404,8 @@ void CelpEncoder::addPulse(int fcbIdx, const float* dAbs, const float* dSign, in
   Beam& sc = beam_;
   const int n = fcbSubfrLen_;
   const Fcb f = sc.fcbs[static_cast<size_t>(fcbIdx)];
-  const FcbState& rd = sc.read[f.stateIdx];
-  FcbState& wr = sc.write[idx];
+  const FcbState& rd = sc.read()[f.stateIdx];
+  FcbState& wr = sc.write()[idx];
   const auto np = static_cast<size_t>(f.nPulses);
   const float add = dAbs[f.posNew];
   for (int i = 0; i < n; ++i) wr.num[static_cast<size_t>(i)] = rd.num[static_cast<size_t>(i)] + add;
@@ -507,7 +507,7 @@ void CelpEncoder::fcbSearchDeldec(const float* d, float pitchSharp, int lag, con
   std::array<FcbState, 2> bestState{};
   std::array<float, 2> thr{};
   {
-    FcbState& st = sc.write[0];
+    FcbState& st = sc.write()[0];
     std::copy_n(dAbs.begin(), n, st.num.begin());
     if (pitchSharp == 0.0f) {
       std::fill_n(st.den.begin(), n, phi0 + 1e-16f);
@@ -531,7 +531,7 @@ void CelpEncoder::fcbSearchDeldec(const float* d, float pitchSharp, int lag, con
   }
   sc.swap();
   {
-    const FcbState& st = sc.read[0];
+    const FcbState& st = sc.read()[0];
     if (pitchSharp == 0.0f) std::copy_n(st.num.begin(), n, sc.q.begin());
     else celpQ(st.num.data(), st.den.data(), n, sc.q.data());
   }
@@ -540,7 +540,7 @@ void CelpEncoder::fcbSearchDeldec(const float* d, float pitchSharp, int lag, con
     if (f.wnrg > thr[static_cast<size_t>(r)]) {
       thr[static_cast<size_t>(r)] = f.wnrg;
       bestFcb[static_cast<size_t>(r)] = f;
-      bestState[static_cast<size_t>(r)] = sc.read[f.stateIdx];
+      bestState[static_cast<size_t>(r)] = sc.read()[f.stateIdx];
     }
   };
   std::array<int32_t, kCelpMaxNumSurv> sortIx{};
@@ -548,7 +548,7 @@ void CelpEncoder::fcbSearchDeldec(const float* d, float pitchSharp, int lag, con
   for (int i = 0; i < surv[0]; ++i) {
     const auto p = static_cast<size_t>(sortIx[static_cast<size_t>(i)]);
     sc.fcbs[static_cast<size_t>(sc.fcbsSize++)] = {
-        (sc.read[0].num[p] * sc.read[0].num[p]) / sc.read[0].den[p], 0, static_cast<int>(p), dSign[p], sgntrs_[p], 0};
+        (sc.read()[0].num[p] * sc.read()[0].num[p]) / sc.read()[0].den[p], 0, static_cast<int>(p), dSign[p], sgntrs_[p], 0};
   }
   checkBest(sc.fcbs[0], kCelpRateMain);
   if (maxPulses[kCelpRateFec] > 0) checkBest(sc.fcbs[0], kCelpRateFec);

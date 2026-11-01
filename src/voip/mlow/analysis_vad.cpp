@@ -36,7 +36,9 @@ int32_t addPosSat32(int32_t a, int32_t b) {
 int32_t clz32(int32_t x) { return std::countl_zero(static_cast<uint32_t>(x)); }
 void clzFrac(int32_t in, int32_t& lz, int32_t& fracQ7) {
   lz = clz32(in);
-  fracQ7 = static_cast<int32_t>(std::rotr(static_cast<uint32_t>(in), (24 - lz) & 31)) & 0x7f;
+  const auto x = static_cast<uint32_t>(in);
+  const int r = (24 - lz) & 31;  // rotate right; std::rotr negates an unsigned inside
+  fracQ7 = static_cast<int32_t>(x >> r | x << ((32 - r) & 31)) & 0x7f;
 }
 int32_t lin2log(int32_t in) {
   int32_t lz = 0, frac = 0;
