@@ -128,6 +128,26 @@ void RecvRoc::commit(uint32_t roc, uint16_t seq) noexcept {
   }
 }
 
+bool ReplayWindow::accepts(uint64_t index) const noexcept {
+  if (!init_ || index > highest_) return true;
+  const uint64_t behind = highest_ - index;
+  return behind < kSize && (seen_ >> behind & 1) == 0;
+}
+
+void ReplayWindow::mark(uint64_t index) noexcept {
+  if (!init_) {
+    init_ = true;
+    highest_ = index;
+    seen_ = 1;
+  } else if (index > highest_) {
+    const uint64_t ahead = index - highest_;
+    seen_ = ahead >= kSize ? 1 : (seen_ << ahead) | 1;
+    highest_ = index;
+  } else if (const uint64_t behind = highest_ - index; behind < kSize) {
+    seen_ |= uint64_t{1} << behind;
+  }
+}
+
 MediaPipeline::MediaPipeline(std::span<const uint8_t> callKey, std::string_view selfJid, std::string_view peerJid,
                              uint32_t ssrc, uint32_t samplesPerPacket)
     : sendKeys_(deriveE2eSrtpKeys(callKey, participantId(selfJid))),
@@ -168,11 +188,14 @@ std::optional<std::pair<RtpHeader, Bytes>> MediaPipeline::unprotect(std::span<co
   if (!header) return std::nullopt;
   std::lock_guard lk(recvMtx_);
   const uint32_t roc = recvRoc_.estimate(header->seq);
+  const uint64_t index = uint64_t{roc} << 16 | header->seq;
+  if (!replay_.accepts(index)) return std::nullopt;
   const auto expected = warpTag(recvKeys_.authKey, body, roc);
   uint8_t diff = 0;  // constant time
   for (size_t i = 0; i < kWarpTagLen; ++i) diff |= static_cast<uint8_t>(expected[i] ^ tag[i]);
   if (diff != 0) return std::nullopt;
   recvRoc_.commit(roc, header->seq);
+  replay_.mark(index);
   Bytes payload(body.begin() + static_cast<std::ptrdiff_t>(*headerLen), body.end());
   cryptPayload(recvKeys_, header->ssrc, header->seq, roc, payload);
   return std::pair{std::move(*header), std::move(payload)};
@@ -183,6 +206,7 @@ void MediaPipeline::rekeyRecv(std::span<const uint8_t> callKey, std::string_view
   std::lock_guard lk(recvMtx_);
   recvKeys_ = keys;
   recvRoc_ = RecvRoc{};
+  replay_ = ReplayWindow{};
 }
 
 SenderStats MediaPipeline::stats() const noexcept {

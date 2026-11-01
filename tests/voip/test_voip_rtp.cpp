@@ -160,3 +160,39 @@ TEST(VoipRtp, RekeyRecvSwitchesToTheAnsweringDevice) {
   a.rekeyRecv(kCallKey, other);
   ASSERT_TRUE(a.unprotect(wire));
 }
+
+// Replay protection (libsrtp-style 64-packet window): an authenticated packet
+// recorded off the relay path must not be accepted - and played - twice.
+TEST(VoipRtp, ReplayedPacketRejected) {
+  MediaPipeline a(kCallKey, kSelf, kPeer, 0x11111111, 960);
+  MediaPipeline b(kCallKey, kPeer, kSelf, 0x22222222, 960);
+  const Bytes first = a.protectAudio(Bytes(40, 0x01));
+  const Bytes second = a.protectAudio(Bytes(40, 0x02));
+  ASSERT_TRUE(b.unprotect(first));
+  EXPECT_FALSE(b.unprotect(first));
+  ASSERT_TRUE(b.unprotect(second));
+  EXPECT_FALSE(b.unprotect(first));
+  EXPECT_FALSE(b.unprotect(second));
+}
+
+TEST(VoipRtp, PacketsOlderThanTheWindowRejected) {
+  MediaPipeline a(kCallKey, kSelf, kPeer, 0x11111111, 960);
+  MediaPipeline b(kCallKey, kPeer, kSelf, 0x22222222, 960);
+  std::vector<Bytes> sent;
+  for (int i = 0; i < 100; ++i) sent.push_back(a.protectAudio(Bytes(40, static_cast<uint8_t>(i))));
+  ASSERT_TRUE(b.unprotect(sent[99]));
+  EXPECT_TRUE(b.unprotect(sent[50])) << "49 behind: inside the window, not seen yet";
+  EXPECT_TRUE(b.unprotect(sent[36])) << "63 behind: the window's last slot";
+  EXPECT_FALSE(b.unprotect(sent[35])) << "64 behind: outside the window";
+  EXPECT_FALSE(b.unprotect(sent[0]));
+}
+
+TEST(VoipRtp, RekeyStartsAFreshReplayWindow) {
+  const std::string other = "222222222222222:7@lid";
+  MediaPipeline a(kCallKey, kSelf, kPeer, 0x11111111, 960);
+  MediaPipeline peer(kCallKey, kPeer, kSelf, 0x22222222, 960);
+  for (int i = 0; i < 80; ++i) ASSERT_TRUE(a.unprotect(peer.protectAudio(Bytes(40, 0x01))));
+  a.rekeyRecv(kCallKey, other);
+  MediaPipeline device7(kCallKey, other, kSelf, 0x33333333, 960);
+  EXPECT_TRUE(a.unprotect(device7.protectAudio(Bytes(40, 0x77)))) << "seq 1 of a new device is not a replay";
+}

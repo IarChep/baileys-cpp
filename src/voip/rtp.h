@@ -83,6 +83,21 @@ class RecvRoc {
   bool init_ = false;
 };
 
+// libsrtp-style replay window over the 48-bit packet index (roc << 16 | seq):
+// the highest authenticated index and a 64-packet bitmap behind it. A packet
+// already seen, or older than the window, is a replay (or too late to play).
+class ReplayWindow {
+ public:
+  static constexpr uint64_t kSize = 64;
+  [[nodiscard]] bool accepts(uint64_t index) const noexcept;
+  void mark(uint64_t index) noexcept;  // only after the packet authenticated
+
+ private:
+  uint64_t highest_ = 0;
+  uint64_t seen_ = 0;  // bit i: highest_ - i was accepted
+  bool init_ = false;
+};
+
 struct SenderStats {
   uint32_t packetsSent = 0;
   uint32_t octetsSent = 0;
@@ -101,7 +116,7 @@ class MediaPipeline {
   [[nodiscard]] Bytes protectAudio(std::span<const uint8_t> payload);
   // Same for a caller-built header (video, app data).
   [[nodiscard]] Bytes protectRtp(const RtpHeader& header, std::span<const uint8_t> payload);
-  // Verifies the tag, then decrypts; nullopt for a malformed or forged packet.
+  // Verifies the tag, then decrypts; nullopt for a malformed, forged or replayed packet.
   [[nodiscard]] std::optional<std::pair<RtpHeader, Bytes>> unprotect(std::span<const uint8_t> packet);
   // The answering device differs from the one the call was keyed for.
   void rekeyRecv(std::span<const uint8_t> callKey, std::string_view peerJid);
@@ -117,6 +132,7 @@ class MediaPipeline {
   std::mutex recvMtx_;
   SrtpKeys recvKeys_;
   RecvRoc recvRoc_;
+  ReplayWindow replay_;
   std::atomic<uint32_t> packetsSent_{0}, octetsSent_{0}, rtpTimestamp_{0};
 };
 
