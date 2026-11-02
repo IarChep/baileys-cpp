@@ -36,8 +36,9 @@ value, never as an exception.
 3. **Actions are socket methods keyed by `callId`** (maintainer approved this proposal), the
    way Baileys' `rejectCall(callId, from)` already works.
 4. **Call handling belongs to the user entirely** (maintainer): the library decides nothing on
-   the user's behalf — no automatic preaccept, no automatic video accept. Calls are off unless
-   the user turns them on.
+   the user's behalf — no automatic accept, no automatic video accept. The one automatic step
+   is the preaccept ("our device rings"), as on a real phone. Calls are off unless the user
+   turns them on.
 5. **Expected errors are `std::expected<T, WaError>`, everywhere** (maintainer): public API and
    internals. Exceptions remain only for the exceptional (see Part B).
 6. **One include, one namespace for the common user** (my proposal, not objected to):
@@ -65,7 +66,7 @@ value, never as an exception.
   change, examples and tests are rewritten (my call: the maintainer named no external code
   to protect).
 - Any change of messaging behaviour on the wire. Call signaling changes only where goal 4
-  says so (no automatic preaccept / video accept); everything else is a shape change and
+  says so (no automatic video accept); everything else is a shape change and
   every existing test scenario must still pass, rewritten to the new API.
 - Silently swallowed errors: an `expected` that is dropped unhandled must be a compiler
   warning (`[[nodiscard]]`), and `-Werror` builds must stay green.
@@ -86,15 +87,14 @@ behaves exactly as today — `CallUpdate` events, Baileys' `rejectCall`, nothing
 engine never touches a call stanza. Enabled, the engine tracks calls and the call methods
 below work.
 
-**No automatic decisions** (maintainer). An incoming offer only produces the `CallUpdate`
-"offer" event; the engine sends nothing until the user acts. Today's automatic `<preaccept>`
-on receipt is removed; **the user sends it** with `preacceptCall(callId)` (maintainer).
-What preaccept does, for the README: it tells the caller our device rings (their UI goes
-from "Calling" to "Ringing"), keeps the offer alive, starts relay election early (so media
-connects at once on accept) and announces our capability (MLow/video). Real phones send it
-on receipt of every offer, declined calls included — it means "ringing", not "answering".
-`acceptCall` never sends a preaccept by itself; accepting without one is allowed (see
-Risks).
+**Decisions belong to the user, ringing does not** (maintainer). With calls enabled, the engine
+preaccepts every valid incoming offer at once, as today and as real phones do (maintainer,
+after weighing it): preaccept tells the caller our device rings (their UI goes from "Calling"
+to "Ringing"), keeps the offer alive, starts relay election early (so media connects at once
+on accept) and announces our capability (MLow/video); declined calls are preaccepted too —
+it means "ringing", not "answering". Everything else waits for the user: the offer produces
+the `CallUpdate` "offer" event, and nothing more happens until `acceptCall` / `rejectCall`
+(or the caller gives up). With calls disabled nothing is preaccepted (Baileys behaviour).
 A peer's request to turn on video only produces `CallVideoState{upgradeRequested}`; nothing
 is accepted until the user calls `acceptCallVideo`. This replaces today's "no video callback
 = auto-accept" (README to be updated).
@@ -130,8 +130,7 @@ Names are a proposal; the builder may adjust them to Baileys' naming habits:
 
 ```cpp
 offerCall(target, {.video = bool}) -> std::expected<std::string /*callId*/, WaError>
-preacceptCall(callId)       // incoming: "our device rings" (user's choice, never automatic)
-acceptCall(callId)          // incoming; does not send a preaccept itself
+acceptCall(callId)          // incoming, while ringing
 rejectCall(callId, from)    // existing Baileys method; routes through the engine for its calls
 terminateCall(callId)       // hang up
 setCallMuted(callId, bool)
@@ -206,9 +205,7 @@ before the next. (My call.)
 
 ## Risks
 
-- **Accept without preaccept** has not been seen live. The phone may connect anyway, or
-  connect slower (relay election starts late), or need the preaccept. The first live check
-  of Part A tries both orders; the result goes into the README next to `preacceptCall`.
+- None specific beyond the size of Part B; the call signaling order stays as verified live.
 
 ## Constraints (unchanged)
 
