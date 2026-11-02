@@ -6,6 +6,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -14,6 +15,7 @@
 #include "crypto/cipher.h"
 #include "logger.h"
 #include "utils/wrapping.h"
+#include "voip/h264.h"
 #include "voip/keys.h"
 #include "voip/relay.h"
 #include "voip/rtcp.h"
@@ -30,6 +32,7 @@ namespace {
 constexpr auto kFrameInterval = milliseconds(60);
 constexpr auto kKeepaliveInterval = milliseconds(1000);
 constexpr auto kSenderReportInterval = milliseconds(1500);
+constexpr auto kPliInterval = milliseconds(500);
 constexpr uint32_t kMaxPlayoutGap = 2 * kAudioSampleRate;  // samples
 
 template <size_t N>
@@ -83,6 +86,10 @@ class MediaLoop {
     const std::string self = participantId(p_.selfLid);
     ssrc_ = deriveSsrc(p_.callId, self, kSlotAudio);
     pipe_.emplace(p_.callKey, p_.selfLid, p_.peerLid, ssrc_, static_cast<uint32_t>(kAudioFrameSamples));
+    // video: a stream of its own (SSRC, sequence, ROC) under the same keys
+    videoSsrc_ = deriveSsrc(p_.callId, self, kSlotVideo);
+    videoPipe_.emplace(p_.callKey, p_.selfLid, p_.peerLid, videoSsrc_, 0);
+    videoStream_.emplace(videoSsrc_);
     srtcpSend_ = deriveE2eSrtcpKeys(p_.callKey, self);
     srtcpRecv_ = deriveE2eSrtcpKeys(p_.callKey, participantId(p_.peerLid));
     cname_ = buildWhatsappCname(randomArray<12>());
@@ -101,6 +108,7 @@ class MediaLoop {
       now = Clock::now();
       if (!heard_ && now >= deadline) return "relay_timeout";
       if (ch_->closed()) return "relay_closed";
+      sendVideo();  // one access unit per turn at most: audio keeps its deadlines
       if (now >= nextFrame) {
         sendFrame();
         // behind by more than a frame (a slow source or sink): skip, don't burst
@@ -150,8 +158,27 @@ class MediaLoop {
     const auto report = reception_.report(wallMs());
     const Bytes plain =
         buildSenderReportWithSdes(ssrc_, pipe_->stats(), wallMs(), cname_, report ? &*report : nullptr, false);
-    ch_->send(protectSrtcp(srtcpSend_, ssrc_, srtcpIndex_, plain));
-    srtcpIndex_ = utils::wrappingAdd(srtcpIndex_, 1u) & 0x7fffffffu;  // 31-bit SRTCP index
+    sendSrtcp(ssrc_, srtcpIndex_, plain);
+    if (videoSent_)  // WhatsApp's feedback profile bit on video RTCP
+      sendSrtcp(videoSsrc_, srtcpVideoIndex_,
+                buildSenderReportWithSdes(videoSsrc_, videoPipe_->stats(), wallMs(), cname_, nullptr, true));
+  }
+
+  void sendSrtcp(uint32_t sender, uint32_t& index, std::span<const uint8_t> plain) {
+    ch_->send(protectSrtcp(srtcpSend_, sender, index, plain));
+    index = utils::wrappingAdd(index, 1u) & 0x7fffffffu;  // 31-bit SRTCP index, per sender
+  }
+
+  void sendVideo() {
+    const auto call = p_.call.lock();
+    auto au = call ? call->takeVideo() : std::nullopt;
+    if (!au) return;
+    const uint8_t frameInfo = static_cast<uint8_t>((au->idr ? kVideoFrameInfoIdr : 0) | (call->videoOrientation() & 3));
+    const auto payloads = packetizeAu(au->annexB);
+    for (size_t i = 0; i < payloads.size(); ++i)
+      ch_->send(videoPipe_->protectRtp(videoStream_->next(i + 1 == payloads.size(), frameInfo, au->strideTicks),
+                                       payloads[i]));
+    videoSent_ = videoSent_ || !payloads.empty();
   }
 
   void onPacket(std::span<const uint8_t> packet) {
@@ -173,14 +200,23 @@ class MediaLoop {
     const uint32_t sender =
         uint32_t{packet[4]} << 24 | uint32_t{packet[5]} << 16 | uint32_t{packet[6]} << 8 | packet[7];
     auto plain = unprotectSrtcp(srtcpRecv_, sender, packet);
-    // the sender's index only grows: anything else is a replay
-    if (!plain || (lastSrtcpIndex_ && plain->second <= *lastSrtcpIndex_)) return;
-    lastSrtcpIndex_ = plain->second;
+    if (!plain) return;
+    // each sender's index only grows: anything else is a replay
+    if (auto last = lastSrtcpIndex_.find(sender); last != lastSrtcpIndex_.end() && plain->second <= last->second)
+      return;
+    if (lastSrtcpIndex_.size() < 16 || lastSrtcpIndex_.contains(sender))  // a 1:1 call has two senders
+      lastSrtcpIndex_[sender] = plain->second;
     if (auto sr = parseSenderReportTiming(plain->first))
       reception_.observeSenderReport(sr->senderSsrc, sr->ntpSeconds, sr->ntpFraction, wallMs());
+    if (requestsKeyframe(plain->first, videoSsrc_))  // the peer lost our video
+      if (const auto call = p_.call.lock()) call->requestKeyframe();
   }
 
   void onRtp(std::span<const uint8_t> packet) {
+    // route before unprotect: both streams share the keys, and each keeps its own ROC and replay window
+    const auto clear = parseRtpHeader(packet);
+    if (!clear) return;
+    if (clear->payloadType == kPayloadTypeH264) return onVideo(packet);
     auto media = pipe_->unprotect(packet);
     if (!media) return;  // forged, replayed or keyed for another device
     const auto& [header, payload] = *media;
@@ -219,6 +255,29 @@ class MediaLoop {
     }
   }
 
+  void onVideo(std::span<const uint8_t> packet) {
+    auto media = videoPipe_->unprotect(packet);
+    if (!media) return;
+    const auto& [header, payload] = *media;
+    const auto r = depacketizer_.push(header.seq, header.timestamp, header.marker, payload);
+    if (const auto call = p_.call.lock(); call && !r.accessUnits.empty()) {
+      call->peerVideoSeen();
+      const auto ext = parseVideoExtension(header);
+      const int rotation = ext ? videoRotation(ext->mediaFrameInfo) : 0;
+      if (auto sink = call->videoSink())
+        for (const auto& au : r.accessUnits) sink->write({au.annexB, au.timestamp, rotation, auHasIdr(au.annexB)});
+    }
+    // a lost packet broke the picture: ask for a keyframe, again every kPliInterval while it does not come
+    if (r.keyframeNeeded || depacketizer_.waitingForKeyframe()) sendPli(header.ssrc);
+  }
+
+  void sendPli(uint32_t mediaSsrc) {
+    const auto now = Clock::now();
+    if (lastPli_ && now - *lastPli_ < kPliInterval) return;
+    lastPli_ = now;
+    sendSrtcp(videoSsrc_, srtcpVideoIndex_, buildPli(videoSsrc_, mediaSsrc, true));
+  }
+
   void applyRekey() {
     std::optional<std::string> peer;
     {
@@ -228,8 +287,9 @@ class MediaLoop {
     if (!peer || !pipe_) return;
     p_.peerLid = *peer;
     pipe_->rekeyRecv(p_.callKey, p_.peerLid);
+    videoPipe_->rekeyRecv(p_.callKey, p_.peerLid);
     srtcpRecv_ = deriveE2eSrtcpKeys(p_.callKey, participantId(p_.peerLid));
-    lastSrtcpIndex_.reset();
+    lastSrtcpIndex_.clear();
   }
 
   MediaParams p_;
@@ -240,7 +300,13 @@ class MediaLoop {
   std::optional<MediaPipeline> pipe_;
   SrtpKeys srtcpSend_{}, srtcpRecv_{};
   uint32_t srtcpIndex_ = 1;
-  std::optional<uint32_t> lastSrtcpIndex_;
+  std::map<uint32_t, uint32_t> lastSrtcpIndex_;  // per sender SSRC
+  uint32_t videoSsrc_ = 0, srtcpVideoIndex_ = 1;
+  std::optional<MediaPipeline> videoPipe_;
+  std::optional<VideoRtpStream> videoStream_;
+  H264Depacketizer depacketizer_;
+  std::optional<Clock::time_point> lastPli_;
+  bool videoSent_ = false;
   std::array<uint8_t, kCnameLen> cname_{};
   ReceptionStats reception_;
   std::unique_ptr<AudioEncoder> encoder_;

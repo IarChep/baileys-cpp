@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <vector>
 
+#include "utils/wrapping.h"
 #include "voip/h264.h"
 
 using namespace wa;
@@ -39,7 +40,8 @@ struct Pushed {
 void feed(H264Depacketizer& d, uint16_t& seq, uint32_t ts, const std::vector<Bytes>& payloads, Pushed& out,
           bool marker = true) {
   for (size_t i = 0; i < payloads.size(); ++i) {
-    auto r = d.push(seq++, ts, marker && i + 1 == payloads.size(), payloads[i]);
+    auto r = d.push(seq, ts, marker && i + 1 == payloads.size(), payloads[i]);
+    seq = utils::wrappingAdd(seq, uint16_t{1});
     out.keyframeRequests += r.keyframeNeeded;
     for (auto& au : r.accessUnits) out.aus.push_back(std::move(au));
   }

@@ -14,6 +14,7 @@
 #include <future>
 #include <mutex>
 #include <numbers>
+#include <numeric>
 #include <thread>
 #include <vector>
 
@@ -42,6 +43,20 @@ constexpr int kStress = 50;
 #endif
 #else
 constexpr int kStress = 50;
+#endif
+
+// Instrumented builds run the in-test relay slowly enough to overflow its UDP buffers on
+// a 20 KB keyframe burst: video loses packets there the way a real network does.
+#if defined(__SANITIZE_THREAD__) || defined(__SANITIZE_ADDRESS__)
+constexpr bool kLossyBuild = true;
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer) || __has_feature(address_sanitizer)
+constexpr bool kLossyBuild = true;
+#else
+constexpr bool kLossyBuild = false;
+#endif
+#else
+constexpr bool kLossyBuild = false;
 #endif
 
 const std::string kCallId = "00112233445566778899AABBCCDDEEFF";
@@ -158,6 +173,9 @@ class FakeRelay {
   std::atomic<int> allocates{0}, pings{0}, forwarded{0}, bindingSuccesses{0};
   std::atomic<bool> silent{false}, ready{false};
   std::atomic<int> sendBindingRequest{-1};  // client index
+  std::atomic<int> forwardedFrom[2]{};
+  std::atomic<int> dropVideoPacket{-1};  // index among client 0's video packets
+  int videoFromFirst = 0;
   std::array<uint8_t, 12> bindingTx{9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 1, 2};
   std::mutex orderMtx;
   std::vector<std::string> firstKinds;  // per client: what its first message was
@@ -206,10 +224,14 @@ class FakeRelay {
       }
       return;
     }
+    if (from == 0 && kind == PacketKind::Rtp && m.size() > 1 && (m[1] & 0x7f) == 97 &&
+        videoFromFirst++ == dropVideoPacket)
+      return;  // lost on the way
     const size_t to = (from + 1) % channels_.size();
     if (to != from && channels_[to]) {
       channels_[to]->send(m);
       ++forwarded;
+      ++forwardedFrom[from];
     }
   }
   std::vector<int> fds_;
@@ -421,8 +443,19 @@ namespace {
 // A CallPort whose stanzas arrive from whichever thread calls deliver(), with the
 // socket's copy-under-lock semantics for the hooks.
 struct ThreadPort final : CallPort {
+  explicit ThreadPort(std::string self = kX) : self_(std::move(self)) {}
+  std::string self_;
   std::mutex mu;
   std::function<bool(const binary::BinaryNode&)> onCall;
+  std::vector<std::function<void()>> scheduled;
+  void runScheduled() {  // the "worker"
+    std::vector<std::function<void()>> now;
+    {
+      std::lock_guard<std::mutex> lk(mu);
+      now.swap(scheduled);
+    }
+    for (auto& t : now) t();
+  }
   void hook(std::function<bool(const binary::BinaryNode&)> c, std::function<void(const binary::BinaryNode&)>) override {
     std::lock_guard<std::mutex> lk(mu);
     onCall = std::move(c);
@@ -436,8 +469,12 @@ struct ThreadPort final : CallPort {
     return f && f(n);
   }
   void send(const binary::BinaryNode&) override {}
-  void schedule(std::chrono::milliseconds, std::function<void()>) override {}
-  std::string selfLid() override { return kX; }
+  void schedule(std::chrono::milliseconds d, std::function<void()> t) override {
+    if (d.count() > 0) return;  // the accept fallback: not needed here
+    std::lock_guard<std::mutex> lk(mu);
+    scheduled.push_back(std::move(t));
+  }
+  std::string selfLid() override { return self_; }
   std::string newStanzaId() override { return "S"; }
   std::optional<std::string> lidForPn(const std::string&) override { return std::nullopt; }
   std::vector<std::string> devices(const std::string&) override { return {}; }
@@ -481,4 +518,191 @@ TEST(VoipTsan, DestroyClientWhileWorkerDeliversTerminate) {
     EXPECT_LE(ends.load(), 1);
     EXPECT_EQ(call->phase(), CallPhase::Ended);
   }
+}
+
+// ---------------------------------------------------------------- video
+
+namespace {
+
+// An incoming video offer from `peer`, its relay our fake relay on `port`.
+binary::BinaryNode videoOffer(const std::string& peer, uint16_t port) {
+  using binary::node;
+  using Kids = std::vector<binary::BinaryNode>;
+  const auto relay =
+      node("relay", {{"call-id", kCallId}},
+           Kids{node("key", {}, kRelayKey), node("token", {{"id", "0"}}, Bytes{'t', 'o', 'k'}),
+                node("te2", {{"relay_id", "1"}, {"relay_name", "loop"}, {"token_id", "0"}, {"is_fna", "1"}},
+                     Bytes{127, 0, 0, 1, static_cast<uint8_t>(port >> 8), static_cast<uint8_t>(port)})});
+  return node("call", {{"from", peer}, {"id", "O"}},
+              Kids{node("offer", {{"call-id", kCallId}, {"call-creator", peer}},
+                        Kids{node("audio", {{"rate", "16000"}}), node("video", {{"enc", "h.264"}}),
+                             node("enc", {{"type", "msg"}}, Bytes{1}), relay})});
+}
+
+// Synthetic access units: an IDR every 10th, 50 B .. 20 KB, the index in every NAL body.
+Bytes testAu(int i, uint8_t side) {
+  const size_t size = 50 + static_cast<size_t>(i) * 677 % 20000;
+  Bytes au{0, 0, 0, 1, static_cast<uint8_t>(i % 10 == 0 ? 0x65 : 0x41), 0x88};
+  for (size_t k = 0; k < size; ++k) au.push_back(static_cast<uint8_t>(0x10 + (i * 31 + k + side) % 200));
+  return au;
+}
+
+struct VideoCollector final : VideoSink {
+  std::mutex m;
+  std::vector<Bytes> aus;
+  std::vector<int> rotations;
+  void write(const VideoFrame& f) override {
+    std::lock_guard<std::mutex> lk(m);
+    aus.emplace_back(f.annexB.begin(), f.annexB.end());
+    rotations.push_back(f.rotation);
+  }
+  size_t count() {
+    std::lock_guard<std::mutex> lk(m);
+    return aus.size();
+  }
+};
+
+// Two clients in one video call through the fake relay: A (self X) and B (self Y).
+struct VideoPair {
+  FakeRelay relay{2};
+  std::shared_ptr<ThreadPort> portA = std::make_shared<ThreadPort>(kX), portB = std::make_shared<ThreadPort>(kY);
+  std::unique_ptr<CallClient> a = std::make_unique<CallClient>(portA), b = std::make_unique<CallClient>(portB);
+  std::shared_ptr<Call> callA, callB;
+  std::shared_ptr<VideoCollector> seenByA = std::make_shared<VideoCollector>(),
+                                  seenByB = std::make_shared<VideoCollector>();
+  std::jthread worker{[this](std::stop_token st) {
+    while (!st.stop_requested()) {
+      portA->runScheduled();
+      portB->runScheduled();
+      std::this_thread::sleep_for(2ms);
+    }
+  }};
+
+  bool start() {
+    relay.start();
+    a->setOnIncomingCall([this](std::shared_ptr<Call> c) { callA = std::move(c); });
+    b->setOnIncomingCall([this](std::shared_ptr<Call> c) { callB = std::move(c); });
+    portA->deliver(videoOffer(kY, relay.ports[0]));
+    portB->deliver(videoOffer(kX, relay.ports[1]));
+    if (!callA || !callB) return false;
+    callA->setVideoSink(seenByA);
+    callB->setVideoSink(seenByB);
+    callA->answer();
+    callB->answer();
+    // media up both ways before the first frame (the send queue holds 8)
+    const auto end = std::chrono::steady_clock::now() + 10s;
+    const auto up = [&] { return relay.forwardedFrom[0] >= 10 && relay.forwardedFrom[1] >= 10; };
+    while (!up() && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(10ms);
+    return up();
+  }
+  void send(int frames) {
+    for (int i = 0; i < frames; ++i) {
+      callA->sendVideo(testAu(i, 0), 33ms);
+      callB->sendVideo(testAu(i, 1), 33ms);
+      std::this_thread::sleep_for(33ms);
+    }
+  }
+  bool waitFor(VideoCollector& c, size_t n) {
+    const auto end = std::chrono::steady_clock::now() + 15s;
+    while (c.count() < n && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(10ms);
+    std::this_thread::sleep_for(200ms);  // and nothing more
+    return c.count() == n;
+  }
+  ~VideoPair() {
+    worker.request_stop();
+    worker.join();
+    a.reset();
+    b.reset();
+    relay.stop();
+  }
+};
+
+}  // namespace
+
+TEST(VoipMedia, LoopbackVideoBothWaysWithAudio) {
+  Collector heard;  // outlives the media writing into it
+  VideoPair v;
+  ASSERT_TRUE(v.start());
+  v.callA->setSource(std::make_shared<Sine>(440));
+  v.callB->setSink(heard.sink());
+  v.callA->setVideoOrientation(1);
+  v.send(30);
+  // Which sent AU each received one is: every one must be an exact copy, in order.
+  const auto indexes = [](VideoCollector& c, uint8_t side) {
+    std::vector<int> out;
+    for (const auto& au : c.aus) {
+      int found = -1;
+      for (int i = 0; i < 30 && found < 0; ++i)
+        if (au == testAu(i, side)) found = i;
+      out.push_back(found);
+    }
+    return out;
+  };
+  (void)v.waitFor(*v.seenByB, 30);
+  (void)v.waitFor(*v.seenByA, 30);
+  for (auto [c, side] : {std::pair{v.seenByB.get(), uint8_t{0}}, std::pair{v.seenByA.get(), uint8_t{1}}}) {
+    std::lock_guard<std::mutex> lk(c->m);
+    const auto got = indexes(*c, side);
+    std::vector<int> all(30);
+    std::iota(all.begin(), all.end(), 0);
+    if (!kLossyBuild) {
+      EXPECT_EQ(got, all);
+    } else {  // losses may cut a later group of pictures, never corrupt or reorder one
+      ASSERT_GE(got.size(), 10u);
+      EXPECT_EQ(std::vector<int>(got.begin(), got.begin() + 10), std::vector<int>(all.begin(), all.begin() + 10));
+      EXPECT_TRUE(std::ranges::is_sorted(got) && std::ranges::find(got, -1) == got.end());
+    }
+  }
+  {
+    std::lock_guard<std::mutex> lk(v.seenByB->m);
+    for (int r : v.seenByB->rotations) EXPECT_EQ(r, 1);
+  }
+  EXPECT_TRUE(v.callA->receivingVideo());
+  std::vector<float> pcm;
+  {
+    std::lock_guard<std::mutex> lk(heard.m);  // the media is still running
+    pcm = heard.pcm;
+  }
+  EXPECT_GE(toneCorrelation(pcm, 440), 0.8) << "audio suffers from the video";
+}
+
+TEST(VoipMedia, LostVideoPacketAsksForKeyframeOnce) {
+  VideoPair v;
+  v.relay.dropVideoPacket = 5;  // AUs 0..3 take packets 0, 1, 2-3, 4-6: the middle of AU 3
+  ASSERT_TRUE(v.start());
+  std::atomic<int> asks{0};
+  v.callA->setOnKeyframeRequest([&] { ++asks; });
+  v.send(30);
+  std::vector<Bytes> want;
+  for (int i : {0, 1, 2}) want.push_back(testAu(i, 0));
+  for (int i = 10; i < 30; ++i) want.push_back(testAu(i, 0));
+  (void)v.waitFor(*v.seenByB, want.size());
+  {
+    std::lock_guard<std::mutex> lk(v.seenByB->m);
+    const auto& got = v.seenByB->aus;
+    if (!kLossyBuild) {
+      EXPECT_EQ(got, want) << "a broken picture and what depends on it never reach the sink";
+    } else {  // AUs 3..9 never arrive; the next group of pictures (from AU 10) does
+      ASSERT_GE(got.size(), 4u);
+      EXPECT_EQ(std::vector<Bytes>(got.begin(), got.begin() + 4), std::vector<Bytes>(want.begin(), want.begin() + 4));
+    }
+  }
+  EXPECT_GE(asks.load(), 1) << "the sender's encoder was asked for a keyframe";
+  if (!kLossyBuild) EXPECT_TRUE(v.waitFor(*v.seenByA, 30)) << "the other direction is untouched";
+}
+
+TEST(VoipTsan, SendVideoAndSwapVideoSinkDuringCall) {
+  VideoPair v;
+  ASSERT_TRUE(v.start());
+  std::jthread sender([&](std::stop_token st) {
+    for (int i = 0; !st.stop_requested(); ++i) {
+      v.callA->sendVideo(testAu(i % 30, 0), 33ms);
+      std::this_thread::sleep_for(1ms);
+    }
+  });
+  for (int i = 0; i < kStress; ++i) {
+    v.callB->setVideoSink(std::make_shared<VideoCollector>());
+    if (i % 100 == 0) std::this_thread::sleep_for(5ms);
+  }
+  sender.request_stop();
 }

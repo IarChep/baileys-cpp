@@ -44,6 +44,7 @@ class H264Depacketizer {
   // An access unit completes on its marker, or when a newer timestamp starts. A packet
   // older than the expected sequence number (late, duplicate) is dropped and changes nothing.
   Result push(uint16_t seq, uint32_t timestamp, bool marker, std::span<const uint8_t> payload);
+  [[nodiscard]] bool waitingForKeyframe() const noexcept { return needIdr_; }
 
  private:
   void dropPartial();
