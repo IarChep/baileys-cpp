@@ -19,4 +19,9 @@ namespace wa::voip {
 // Hands every frame to `fn` (on the media thread).
 [[nodiscard]] std::shared_ptr<AudioSink> pcmSink(std::function<void(std::span<const float>)> fn);
 
+// Appends each received access unit to a raw H.264 Annex B file (plays with ffplay -f h264,
+// remuxes with ffmpeg -f h264 -i FILE -c copy out.mp4). Throws std::runtime_error when the
+// file cannot be created.
+[[nodiscard]] std::shared_ptr<VideoSink> annexBRecorder(const std::filesystem::path& path);
+
 }  // namespace wa::voip

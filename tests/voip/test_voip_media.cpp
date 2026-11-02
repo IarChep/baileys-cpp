@@ -400,6 +400,22 @@ TEST(AudioIo, WavRoundTrip) {
   std::filesystem::remove(path);
 }
 
+TEST(AudioIo, AnnexBRecorderWritesAccessUnits) {
+  const auto path = std::filesystem::temp_directory_path() / "wa_voip_recorder.h264";
+  const Bytes a{0, 0, 0, 1, 0x67, 1, 2, 0, 0, 0, 1, 0x65, 3}, b{0, 0, 0, 1, 0x41, 4};
+  {
+    auto rec = annexBRecorder(path);
+    rec->write({a, 0, 0, true});
+    rec->write({b, 3000, 0, false});
+  }
+  std::ifstream in(path, std::ios::binary);
+  const Bytes got((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  Bytes want = a;
+  want.insert(want.end(), b.begin(), b.end());
+  EXPECT_EQ(got, want);
+  std::filesystem::remove(path);
+}
+
 // ---------------------------------------------------------------- TSan stress
 
 TEST(VoipTsan, HangupDuringMediaStartup) {

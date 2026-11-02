@@ -3,6 +3,8 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <fstream>
+#include <iterator>
 #include <vector>
 
 #include "utils/wrapping.h"
@@ -187,4 +189,37 @@ TEST(VoipH264, AccessUnitSplitterCutsAtNewPicture) {
   EXPECT_EQ(aus[0], au1);
   EXPECT_EQ(aus[1], au2);
   EXPECT_EQ(aus[2], au3);
+}
+
+// Real encoder output (tests/voip/vectors/x264_160x120_30f.h264, see SOURCE.md): 30
+// pictures, IDR every 10, with x264's SEI. Split, packetized and reassembled, every
+// access unit comes back as sent minus the SEI ahead of its first slice.
+TEST(VoipH264, RealX264StreamRoundTrips) {
+  std::ifstream in(WA_VOIP_VECTORS_DIR "/x264_160x120_30f.h264", std::ios::binary);
+  const Bytes stream((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  ASSERT_FALSE(stream.empty());
+  AccessUnitSplitter s;
+  auto aus = s.push(stream);
+  for (auto& a : s.flush()) aus.push_back(std::move(a));
+  ASSERT_EQ(aus.size(), 30u);
+  int idrs = 0;
+  H264Depacketizer d;
+  uint16_t seq = 1;
+  for (size_t i = 0; i < aus.size(); ++i) {
+    idrs += auHasIdr(aus[i]);
+    Bytes want;  // without the leading SEI
+    bool sliceSeen = false;
+    for (auto nal : splitAnnexB(aus[i])) {
+      sliceSeen |= nalType(nal) >= 1 && nalType(nal) <= 5;
+      if (nalType(nal) == kNalAud || (nalType(nal) == kNalSei && !sliceSeen)) continue;
+      want.insert(want.end(), {0, 0, 0, 1});
+      want.insert(want.end(), nal.begin(), nal.end());
+    }
+    Pushed got;
+    feed(d, seq, static_cast<uint32_t>(i * 6000), packetizeAu(aus[i]), got);
+    ASSERT_EQ(got.aus.size(), 1u) << i;
+    EXPECT_EQ(got.aus[0].annexB, want) << i;
+  }
+  EXPECT_EQ(idrs, 3);
+  EXPECT_TRUE(auHasIdr(aus[0]));
 }

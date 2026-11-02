@@ -86,7 +86,24 @@ class PcmSink final : public AudioSink {
   std::function<void(std::span<const float>)> fn_;
 };
 
+class AnnexBRecorder final : public VideoSink {
+ public:
+  explicit AnnexBRecorder(const std::filesystem::path& path) : out_(path, std::ios::binary) {
+    if (!out_) throw std::runtime_error("voip: cannot create " + path.string());
+  }
+  void write(const VideoFrame& f) override {
+    out_.write(reinterpret_cast<const char*>(f.annexB.data()), static_cast<std::streamsize>(f.annexB.size()));
+  }
+
+ private:
+  std::ofstream out_;
+};
+
 }  // namespace
+
+std::shared_ptr<VideoSink> annexBRecorder(const std::filesystem::path& path) {
+  return std::make_shared<AnnexBRecorder>(path);
+}
 
 std::shared_ptr<AudioSource> wavSource(const std::filesystem::path& path) {
   const auto fail = [&](const char* why) { return std::runtime_error("voip: " + path.string() + ": " + why); };

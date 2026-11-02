@@ -172,7 +172,7 @@ reconnect with backoff, Ctrl+C to quit.
 | `chat_tools` | App-state chat changes: archive, pin, mute, read/unread, block, labels |
 | `business_catalog` | Business profile, catalog and collections; add a product to your own catalog |
 | `profile` | Your name, about, picture, privacy settings; another user's picture |
-| `call_bot` | Voice calls: `answer FILE.wav` picks up, plays the file and records the caller; `dial NUMBER FILE.wav` calls out; `--opus` for standard Opus |
+| `call_bot` | Voice and video calls: `answer FILE.wav` picks up, plays the file and records the caller; `dial NUMBER FILE.wav` calls out; `--video FILE.h264\|-` streams H.264 (a file or a camera through ffmpeg) and records the peer's video; `--opus` for standard Opus |
 
 ```bash
 ./build/examples/demo                          # QR code; auth saved in auth_info/
@@ -404,11 +404,25 @@ call->hangup();
   build) when both sides announce it, else standard Opus;
   `CallClientOptions::codecPolicy = AudioCodecPolicy::OpusOnly` forces Opus. Opus
   arriving on an MLow call (WhatsApp Desktop) is detected and decoded as Opus.
-- Callbacks run on the socket's worker (media ones are moved there too); `AudioSource`
-  and `AudioSink` are called on the media thread.
-- Not yet: video, group calls, reactions. Status: the whole stack runs against
+- **Video** (1:1): H.264 in and out — the library never touches a camera or a codec.
+  `call(target, true)` places a video call; an incoming one has `video()`; `startVideo()`
+  turns an audio call into video (the peer accepts), `setOnVideoState` sees the peer ask
+  (`acceptVideo()` / `rejectVideo()`; without a listener it is accepted). Hand encoded
+  access units to `sendVideo(annexB, frameDuration)` from any thread (bounded queue, never
+  blocks audio); `setOnKeyframeRequest` is when your encoder should send an IDR (after a
+  loss at the peer, or when the queue overflowed). Incoming pictures reach
+  `setVideoSink` as complete Annex B access units with their rotation; a picture broken by
+  loss is never handed out, a keyframe is requested instead. `annexBRecorder(path)` saves
+  them as a raw `.h264` file (`ffmpeg -f h264 -i peer.h264 -c copy peer.mp4`).
+  A camera, any OS: `ffmpeg -f v4l2 -i /dev/video0 -pix_fmt yuv420p -c:v libx264 -profile:v
+  baseline -tune zerolatency -g 30 -bsf:v h264_mp4toannexb -f h264 - | call_bot answer
+  hello.wav --video - --fps 30` (`-f avfoundation` / `-f dshow` elsewhere); cut such a
+  stream into access units with `voip::AccessUnitSplitter`.
+- Callbacks run on the socket's worker (media ones are moved there too); `AudioSource`,
+  `AudioSink` and `VideoSink` are called on the media thread.
+- Not yet: group calls, screen sharing, reactions. Status: the whole stack runs against
   in-test relays and a fake server; the live check against WhatsApp
-  (`examples/call_bot`) is still to be recorded.
+  (`examples/call_bot`, voice and video) is still to be recorded.
 
 The port follows [purpshell/meowcaller](https://github.com/purpshell/meowcaller)
 @ `c48c3e2` (Rajeh Taher; MIT), itself a port of the VoIP stack of

@@ -461,6 +461,7 @@ Loop (port of `engine_media.go:runMedia`, 1:1 audio only): choose endpoint → `
 ## Phase C — after 1:1 audio works live (each gets its own detailed plan)
 
 ### Task 12: Video (1:1)
+**Done** — designed in `docs/superpowers/specs/2026-11-02-voip-video-design.md`, executed as `docs/superpowers/plans/2026-11-02-voip-video.md` (live check pending). The original notes:
 Port `rtp/h264.go` (FU-A/STAP-A, access-unit assembler), the PT 97 video stream with
 the WhatsApp extension (orientation), `<video state>` transitions from `engine.go`
 (`transitionVideo`, `onVideoStanza`), PLI-gated keyframe recovery (whatsapp-rust PR
