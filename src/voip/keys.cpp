@@ -91,7 +91,13 @@ std::string participantId(std::string_view jid) {
   std::string_view bare = jid.substr(0, jid.find('/'));
   while (!bare.empty() && (bare.front() == ' ' || bare.front() == '\t')) bare.remove_prefix(1);
   while (!bare.empty() && (bare.back() == ' ' || bare.back() == '\t')) bare.remove_suffix(1);
-  const size_t at = bare.rfind('@');
+  // the last '@' (libstdc++'s rfind counts down past 0, which the integer sanitizer flags)
+  size_t at = std::string_view::npos;
+  for (size_t i = bare.size(); i > 0; --i)
+    if (bare[i - 1] == '@') {
+      at = i - 1;
+      break;
+    }
   if (at == std::string_view::npos || at == 0) return std::string(bare);
   const std::string_view user = bare.substr(0, at), domain = bare.substr(at + 1);
   if (domain == "lid" && user.find(':') == std::string_view::npos) return std::string(user) + ":0@lid";

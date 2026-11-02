@@ -196,7 +196,9 @@ TEST(VoipH264, AccessUnitSplitterCutsAtNewPicture) {
 // access unit comes back as sent minus the SEI ahead of its first slice.
 TEST(VoipH264, RealX264StreamRoundTrips) {
   std::ifstream in(WA_VOIP_VECTORS_DIR "/x264_160x120_30f.h264", std::ios::binary);
-  const Bytes stream((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  const std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  const auto* bytes = reinterpret_cast<const uint8_t*>(raw.data());  // no char -> uint8_t conversion per byte
+  const Bytes stream(bytes, bytes + raw.size());
   ASSERT_FALSE(stream.empty());
   AccessUnitSplitter s;
   auto aus = s.push(stream);
