@@ -146,7 +146,10 @@ std::expected<void, WaError> CallsSocket::acceptCall(const std::string& callId) 
 }
 
 std::expected<void, WaError> CallsSocket::rejectCall(const std::string& callId, const std::string& callFrom) {
-  if (auto c = calls_ ? calls_->find(callId) : nullptr) {
+  // only for the call's own peer: a CallUpdate "offer" from someone else reusing the id
+  // (the engine ignored it) must not end the tracked call
+  auto c = calls_ ? calls_->find(callId) : nullptr;
+  if (c && binary::jidDecode(callFrom).user == binary::jidDecode(c->peer()).user) {
     if (!c->reject()) return wrongPhase("reject", callId);
     return {};
   }

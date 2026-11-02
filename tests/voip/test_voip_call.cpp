@@ -788,6 +788,28 @@ TEST_F(VoipCall, DisabledSendsNothing) {
   EXPECT_TRUE(sent("reject", "CALLN"));
 }
 
+// Baileys' rejectCall names the caller: a tracked call is rejected only for its own peer, so
+// an offer-shaped CallUpdate from someone else reusing the id cannot end it.
+TEST_F(VoipCall, RejectForAnotherCallerLeavesTheCallAlone) {
+  start();
+  auto in = ring("CALLJ");
+  ASSERT_TRUE(in);
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);  // Baileys' path is a query: the server acks it
+    server.stanzaHook = [](const BinaryNode& n) -> std::optional<BinaryNode> {
+      if (n.tag != "call" || binary::getAllChildren(n).empty() || actionOf(n).tag != "reject") return std::nullopt;
+      return node("ack", {{"class", "call"}, {"type", "reject"}, {"id", binary::attrOr(n, "id")}});
+    };
+  }
+  ASSERT_TRUE(sock->rejectCall("CALLJ", "55550005555@lid"));
+  EXPECT_EQ(in->phase(), voip::CallPhase::Ringing);
+  auto rej = sent("reject", "CALLJ");
+  ASSERT_TRUE(rej);
+  EXPECT_EQ(binary::attrOr(*rej, "to"), "55550005555@lid");
+  ASSERT_TRUE(sock->rejectCall("CALLJ", kCallerLid));
+  EXPECT_EQ(in->phase(), voip::CallPhase::Ended);
+}
+
 TEST_F(VoipCall, ActionsFromListenersDoNotDeadlock) {
   voip::CallOptions opts;
   opts.acceptFallback = 100ms;

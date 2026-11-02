@@ -37,7 +37,8 @@ class CallsSocket : public CommunitiesSocket {
   // pre-keys.
   [[nodiscard]] std::expected<std::string, WaError> offerCall(const std::string& target, OfferCallOptions o = {});
   [[nodiscard]] std::expected<void, WaError> acceptCall(const std::string& callId);  // incoming, while ringing
-  // Baileys' rejectCall; a call the engine tracks is rejected through it.
+  // Baileys' rejectCall (callFrom: the CallUpdate's `from`); a call the engine tracks is
+  // rejected through it when callFrom is that call's peer.
   [[nodiscard]] std::expected<void, WaError> rejectCall(const std::string& callId, const std::string& callFrom);
   [[nodiscard]] std::expected<void, WaError> terminateCall(const std::string& callId);  // hang up
   [[nodiscard]] std::expected<void, WaError> setCallMuted(const std::string& callId, bool muted);
