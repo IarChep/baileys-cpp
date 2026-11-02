@@ -17,5 +17,9 @@ baileys_add_fuzz_target(mlow_decode SOURCES fuzz_mlow_decode.cpp LIBS baileys_ml
 baileys_add_fuzz_target(mlow_encode SOURCES fuzz_mlow_encode.cpp LIBS baileys_mlow)
 baileys_add_fuzz_target(voip_codec SOURCES fuzz_voip_codec.cpp LIBS baileys-cpp)
 baileys_add_fuzz_target(call_engine SOURCES fuzz_call_engine.cpp LIBS baileys-cpp)
+baileys_add_fuzz_target(rtp_unprotect SOURCES fuzz_rtp_unprotect.cpp LIBS baileys-cpp)
+baileys_add_fuzz_target(rtcp SOURCES fuzz_rtcp.cpp LIBS baileys-cpp)
+baileys_add_fuzz_target(stun SOURCES fuzz_stun.cpp LIBS baileys-cpp)
+baileys_add_fuzz_target(call_stanza SOURCES fuzz_call_stanza.cpp LIBS baileys-cpp)
 
 baileys_sanitizer_test_env()

@@ -13,3 +13,7 @@ mlow_decode src/voip/mlow/decoder src/voip/mlow/params_codec src/voip/mlow/excit
 mlow_encode src/voip/mlow/encoder src/voip/mlow/analysis_ src/voip/mlow/celp_search src/voip/mlow/lsf_quant
 voip_codec src/voip/codec
 call_engine src/voip/call
+rtp_unprotect src/voip/rtp src/voip/keys
+rtcp src/voip/rtcp
+stun src/voip/stun
+call_stanza src/voip/stanza src/binary/decode
