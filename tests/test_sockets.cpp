@@ -117,3 +117,48 @@ TEST(Sockets, LoopbackRoundTrip) {
   EXPECT_EQ(readSome(*client, in, deadlineIn(2000)), 0u);  // end of stream
   nettest::closeSock(l);
 }
+
+TEST(Sockets, UdpLoopbackRoundTrip) {
+  // The peer: a plain blocking UDP socket on 127.0.0.1, any port.
+  sock::startup();
+  const int peer = static_cast<int>(::socket(AF_INET, SOCK_DGRAM, 0));
+  ASSERT_GE(peer, 0);
+  sockaddr_in a{};
+  a.sin_family = AF_INET;
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  socklen_t len = sizeof a;
+  ASSERT_EQ(::bind(peer, reinterpret_cast<sockaddr*>(&a), sizeof a), 0);
+  ASSERT_EQ(::getsockname(peer, reinterpret_cast<sockaddr*>(&a), &len), 0);
+  auto to = *sock::parseIp("127.0.0.1");
+  to.port = ntohs(a.sin_port);
+
+  const sock::Fd fd = sock::openUdp(sock::Family::V4);
+  ASSERT_GE(fd, 0);
+  uint8_t buf[64] = {};
+  // Non-blocking: nothing has arrived, so recvFrom would block (and binds nothing yet).
+  EXPECT_LT(sock::recvFrom(fd, buf, sizeof buf, nullptr), 0);
+  EXPECT_TRUE(sock::wouldBlock(sock::lastError()));
+  // Datagrams keep their boundaries both ways.
+  EXPECT_EQ(sock::sendTo(fd, "ping", 4, to), 4);
+  EXPECT_EQ(sock::sendTo(fd, "!", 1, to), 1);
+  sockaddr_in from{};
+  len = sizeof from;
+  char in[16] = {};
+  ASSERT_EQ(::recvfrom(peer, in, sizeof in, 0, reinterpret_cast<sockaddr*>(&from), &len), 4);
+  EXPECT_EQ(std::string(in, 4), "ping");
+  ASSERT_EQ(::recvfrom(peer, in, sizeof in, 0, reinterpret_cast<sockaddr*>(&from), &len), 1);
+  ASSERT_EQ(::sendto(peer, "pong", 4, 0, reinterpret_cast<sockaddr*>(&from), len), 4);
+  sock::PollFd p{fd, sock::kReadable, 0};
+  ASSERT_EQ(sock::poll(&p, 1, 2000), 1);
+  sock::Address src;
+  EXPECT_EQ(sock::recvFrom(fd, buf, sizeof buf, &src), 4);
+  EXPECT_EQ(std::string(reinterpret_cast<char*>(buf), 4), "pong");
+  EXPECT_EQ(src.family, sock::Family::V4);
+  EXPECT_EQ(src.ip[0], 127);
+  EXPECT_EQ(src.port, to.port);
+  // A zero-length datagram is a datagram.
+  EXPECT_EQ(sock::sendTo(fd, buf, 0, to), 0);
+  EXPECT_EQ(::recvfrom(peer, in, sizeof in, 0, nullptr, nullptr), 0);
+  sock::close(fd);
+  nettest::closeSock(peer);
+}

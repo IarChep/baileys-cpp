@@ -326,7 +326,7 @@ per H.264/MPEG-4 decode inside `avdec_*`, with plain `gst-launch-1.0` too.
 
 ### Socket backends
 
-Every OS call the library makes for networking (name resolution, TCP sockets,
+Every OS call the library makes for networking (name resolution, TCP and UDP sockets,
 readiness waits, the wake pair that interrupts the WebSocket's wait) goes
 through `src/net/sockets.h`. Nothing else in the library includes a platform
 socket header. A backend is one `.cpp` file that defines those functions, and

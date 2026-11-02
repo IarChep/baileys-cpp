@@ -1,6 +1,6 @@
 #pragma once
 // The socket backend: every OS call the library makes for networking - name
-// resolution, TCP sockets, readiness waits, the wake pair - goes through these
+// resolution, TCP and UDP sockets, readiness waits, the wake pair - goes through these
 // functions, and nothing else in the library includes a platform socket header.
 //
 // A backend is one .cpp file that defines all of them. CMake's
@@ -14,7 +14,7 @@
 // The contract, for every backend:
 //   - a socket is an Fd, a small int; -1 is "none" (the rest of the library and
 //     its users hold sockets as int, see net::Stream::fd());
-//   - every socket the library gets from open() or wakePair() is non-blocking
+//   - every socket the library gets from open(), openUdp() or wakePair() is non-blocking
 //     and not inherited by child processes, and send() on it never raises a
 //     signal (SIGPIPE) when the peer is gone;
 //   - error codes are the backend's own (errno, WSAGetLastError(), ...): the
@@ -76,6 +76,16 @@ void close(Fd fd) noexcept;  // -1: nothing
 [[nodiscard]] long send(Fd fd, const void* buf, size_t len) noexcept;
 [[nodiscard]] int socketError(Fd fd) noexcept;  // SO_ERROR: 0, or why a pending connect failed
 void setNoDelay(Fd fd) noexcept;                // TCP_NODELAY; best effort
+
+// ------------------------------------------------------------------- UDP
+
+// A UDP socket of that family (V4 or V6), non-blocking and unbound: the first
+// sendTo() binds it to an ephemeral port. -1 on failure (lastError()).
+[[nodiscard]] Fd openUdp(Family family) noexcept;
+// One datagram each. >= 0: its size (0 is a valid datagram); < 0: failed
+// (lastError(); wouldBlock(err): none waiting / no room). `from` may be null.
+[[nodiscard]] long sendTo(Fd fd, const void* buf, size_t len, const Address& to) noexcept;
+[[nodiscard]] long recvFrom(Fd fd, void* buf, size_t len, Address* from) noexcept;
 
 // --------------------------------------------------------------- waiting
 

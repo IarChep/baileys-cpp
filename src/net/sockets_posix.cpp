@@ -41,6 +41,22 @@ Address fromSockaddr(const sockaddr* sa) {
   return a;
 }
 
+socklen_t toSockaddr(const Address& to, sockaddr_storage& ss) {
+  ss = {};
+  if (to.family == Family::V6) {
+    auto* s6 = reinterpret_cast<sockaddr_in6*>(&ss);
+    s6->sin6_family = AF_INET6;
+    std::memcpy(&s6->sin6_addr, to.ip, 16);
+    s6->sin6_port = htons(to.port);
+    return sizeof *s6;
+  }
+  auto* s4 = reinterpret_cast<sockaddr_in*>(&ss);
+  s4->sin_family = AF_INET;
+  std::memcpy(&s4->sin_addr, to.ip, 4);
+  s4->sin_port = htons(to.port);
+  return sizeof *s4;
+}
+
 }  // namespace
 
 void startup() {}
@@ -84,21 +100,8 @@ Fd open(Family family) noexcept {
 }
 
 int connect(Fd fd, const Address& to) noexcept {
-  sockaddr_storage ss{};
-  socklen_t len;
-  if (to.family == Family::V6) {
-    auto* s6 = reinterpret_cast<sockaddr_in6*>(&ss);
-    s6->sin6_family = AF_INET6;
-    std::memcpy(&s6->sin6_addr, to.ip, 16);
-    s6->sin6_port = htons(to.port);
-    len = sizeof *s6;
-  } else {
-    auto* s4 = reinterpret_cast<sockaddr_in*>(&ss);
-    s4->sin_family = AF_INET;
-    std::memcpy(&s4->sin_addr, to.ip, 4);
-    s4->sin_port = htons(to.port);
-    len = sizeof *s4;
-  }
+  sockaddr_storage ss;
+  const socklen_t len = toSockaddr(to, ss);
   return ::connect(fd, reinterpret_cast<const sockaddr*>(&ss), len) == 0 ? 0 : errno;
 }
 
@@ -114,6 +117,26 @@ long send(Fd fd, const void* buf, size_t len) noexcept {
 #else
   return ::send(fd, buf, len, 0);  // SO_NOSIGPIPE is set on the socket instead
 #endif
+}
+
+Fd openUdp(Family family) noexcept {
+  const int fd = ::socket(familyOf(family), SOCK_DGRAM, 0);
+  if (fd >= 0) nonBlocking(fd);
+  return fd;
+}
+
+long sendTo(Fd fd, const void* buf, size_t len, const Address& to) noexcept {
+  sockaddr_storage ss;
+  const socklen_t sl = toSockaddr(to, ss);
+  return ::sendto(fd, buf, len, 0, reinterpret_cast<const sockaddr*>(&ss), sl);
+}
+
+long recvFrom(Fd fd, void* buf, size_t len, Address* from) noexcept {
+  sockaddr_storage ss{};
+  socklen_t sl = sizeof ss;
+  const long n = ::recvfrom(fd, buf, len, 0, reinterpret_cast<sockaddr*>(&ss), &sl);
+  if (n >= 0 && from) *from = fromSockaddr(reinterpret_cast<const sockaddr*>(&ss));
+  return n;
 }
 
 int socketError(Fd fd) noexcept {

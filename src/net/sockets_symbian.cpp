@@ -315,16 +315,18 @@ std::optional<Address> parseIp(const std::string& text) noexcept {
 
 // --------------------------------------------------------------- sockets
 
-Fd open(Family family) noexcept {
-  (void)family;  // KAfInet is the protocol family of IPv4 and IPv6 alike
+namespace {
+
+// A non-blocking ESOCK socket: KSockStream + TCP or KSockDatagram + UDP.
+Fd openSocket(TUint type, TUint protocol) noexcept {
   Net& n = net();
   if (n.error != KErrNone) return static_cast<Fd>(fail(n.error));
   auto* s = new Socket;
   TInt err;
   {
     Locked l;
-    err = n.connection ? s->sock.Open(n.server, KAfInet, KSockStream, KProtocolInetTcp, *n.connection)
-                       : s->sock.Open(n.server, KAfInet, KSockStream, KProtocolInetTcp);
+    err = n.connection ? s->sock.Open(n.server, KAfInet, type, protocol, *n.connection)
+                       : s->sock.Open(n.server, KAfInet, type, protocol);
   }
   if (err == KErrNone) {
     err = s->sock.SetOpt(KSONonBlockingIO, KSOLSocket);
@@ -336,6 +338,11 @@ Fd open(Family family) noexcept {
   }
   return add({Kind::Socket, s, nullptr});
 }
+
+}  // namespace
+
+// KAfInet is the protocol family of IPv4 and IPv6 alike.
+Fd open(Family) noexcept { return openSocket(KSockStream, KProtocolInetTcp); }
 
 int connect(Fd fd, const Address& to) noexcept {
   Socket* s = socketOf(fd);
@@ -411,6 +418,34 @@ int socketError(Fd fd) noexcept {
     }
   }
   return err;
+}
+
+// ------------------------------------------------------------------- UDP
+
+Fd openUdp(Family) noexcept { return openSocket(KSockDatagram, KProtocolInetUdp); }
+
+long sendTo(Fd fd, const void* buf, size_t len, const Address& to) noexcept {
+  Socket* s = socketOf(fd);
+  if (!s) return fail(KErrBadHandle);
+  const TPtrC8 data(static_cast<const TUint8*>(buf), static_cast<TInt>(std::min<size_t>(len, KMaxTInt)));
+  TInetAddr addr = toInet(to);
+  TSockXfrLength sent;
+  TRequestStatus st;
+  s->sock.SendTo(data, addr, 0, st, sent);
+  const TInt err = finish(st);
+  return err == KErrNone ? data.Length() : fail(err);
+}
+
+long recvFrom(Fd fd, void* buf, size_t len, Address* from) noexcept {
+  Socket* s = socketOf(fd);
+  if (!s) return fail(KErrBadHandle);
+  TPtr8 into(static_cast<TUint8*>(buf), 0, static_cast<TInt>(std::min<size_t>(len, KMaxTInt)));
+  TInetAddr addr;
+  TRequestStatus st;
+  s->sock.RecvFrom(into, addr, 0, st);
+  if (const TInt err = finish(st); err != KErrNone) return fail(err);
+  if (from) *from = fromInet(addr, true);
+  return into.Length();
 }
 
 void setNoDelay(Fd fd) noexcept {
