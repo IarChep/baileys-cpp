@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stop_token>
 
 #include "common.h"
 #include "net/sockets.h"
@@ -22,9 +23,10 @@ namespace wa::voip {
 
 class RelayChannel final : sctp::PacketLink {
  public:
-  // Dials the relay: nullptr when any layer fails or the timeout runs out.
+  // Dials the relay: nullptr when any layer fails, the timeout runs out or `stop` is requested.
   [[nodiscard]] static std::unique_ptr<RelayChannel> connect(const net::sock::Address& relay,
-                                                             std::chrono::milliseconds timeout);
+                                                             std::chrono::milliseconds timeout,
+                                                             const std::stop_token& stop = {});
   // The relay's half, for loopback tests: DTLS server for `peer` on `udp`
   // (non-blocking, bound; taken over either way).
   [[nodiscard]] static std::unique_ptr<RelayChannel> accept(net::sock::Fd udp, const net::sock::Address& peer,
@@ -44,7 +46,7 @@ class RelayChannel final : sctp::PacketLink {
 
  private:
   RelayChannel(net::sock::Fd udp, const net::sock::Address& peer, DtlsRole role);
-  bool open(std::chrono::milliseconds timeout);
+  bool open(std::chrono::milliseconds timeout, const std::stop_token& stop);
 
   bool write(std::span<const uint8_t> packet) override;
   long read(std::span<uint8_t> out, std::chrono::milliseconds wait) override;

@@ -172,6 +172,7 @@ reconnect with backoff, Ctrl+C to quit.
 | `chat_tools` | App-state chat changes: archive, pin, mute, read/unread, block, labels |
 | `business_catalog` | Business profile, catalog and collections; add a product to your own catalog |
 | `profile` | Your name, about, picture, privacy settings; another user's picture |
+| `call_bot` | Voice calls: `answer FILE.wav` picks up, plays the file and records the caller; `dial NUMBER FILE.wav` calls out; `--opus` for standard Opus |
 
 ```bash
 ./build/examples/demo                          # QR code; auth saved in auth_info/
@@ -370,6 +371,61 @@ SDK's headers and import libraries for ARMv5T and ARMv6, but has not run on a
 device. `tests/test_sockets.cpp` uses BSD sockets for its peers, so it does
 not build there.
 
+## Calls (VoIP)
+
+1:1 voice calls, placed and answered: `voip::CallClient` attaches to a socket
+the way meowcaller attaches to whatsmeow. Construct it before `connect()` and
+destroy it before the socket.
+
+```cpp
+#include "voip/audio_io.h"
+#include "voip/call.h"
+
+wa::voip::CallClient calls(*sock);  // before sock->connect()
+calls.setOnIncomingCall([](std::shared_ptr<wa::voip::Call> call) {  // already preaccepted
+  call->setSource(wa::voip::wavSource("hello.wav"));                // 16 kHz mono 16-bit
+  call->setSink(wa::voip::wavRecorder("caller.wav"));
+  call->setOnEnd([](const std::string& reason) { /* hangup, rejected, relay_timeout, server:439, ... */ });
+  call->answer();
+});
+auto call = calls.call("+15551234567");  // or a PN JID / LID; then setSource / setSink the same way
+call->hangup();
+```
+
+- **Signaling** over the existing connection: offer (call key Signal-encrypted per
+  peer device), preaccept, accept on the caller's first `mute_v2` (3 s fallback),
+  relay latency answers, re-keying when another device answers, terminate/reject,
+  typed acks for `<video>`. Only the call's peer, our own devices or the server
+  can steer a call.
+- **Media**: one thread per call. UDP → DTLS 1.2 (mbedTLS) → SCTP (`src/sctp`) →
+  pre-negotiated data channel 0 to a WhatsApp relay; STUN allocate + ping every
+  second; 60 ms frames as E2E-SRTP with WhatsApp's WARP tag; SRTCP sender reports.
+- **Codec**: MLow (Meta's CELP codec, bit-exact with whatsapp-rust's port of WA Web's
+  build) when both sides announce it, else standard Opus;
+  `CallClientOptions::codecPolicy = AudioCodecPolicy::OpusOnly` forces Opus. Opus
+  arriving on an MLow call (WhatsApp Desktop) is detected and decoded as Opus.
+- Callbacks run on the socket's worker (media ones are moved there too); `AudioSource`
+  and `AudioSink` are called on the media thread.
+- Not yet: video, group calls, reactions. Status: the whole stack runs against
+  in-test relays and a fake server; the live check against WhatsApp
+  (`examples/call_bot`) is still to be recorded.
+
+The port follows [purpshell/meowcaller](https://github.com/purpshell/meowcaller)
+@ `c48c3e2` (Rajeh Taher; MIT), itself a port of the VoIP stack of
+[oxidezap/whatsapp-rust](https://github.com/oxidezap/whatsapp-rust) (João Lucas de
+Oliveira Lopes, Carmine Paolino and contributors; MIT), which MLow, codec
+negotiation and the answer's shape follow directly; video-slot details from
+[JotaDev66/WaCalls](https://github.com/JotaDev66/WaCalls) (MIT), the protocol work
+of the [WhatsApp Calls Research Group](https://wacrg.org). Their notices are in
+[`src/voip/LICENSE-THIRD-PARTY`](src/voip/LICENSE-THIRD-PARTY); MLow's math notices
+in [`src/voip/mlow/`](src/voip/mlow) (`LICENSE-optimized-routines`, `LICENSE-core-math`).
+The SCTP tests use [usrsctp](https://github.com/sctplab/usrsctp) and the
+[ETSI SCTP conformance suite](https://github.com/nplab/ETSI-SCTP-Conformance-Testsuite)
+as references (not linked into the library). MLow's tables come from WhatsApp Web's
+WASM build: as meowcaller's
+[DISCLAIMER](https://github.com/purpshell/meowcaller/blob/main/DISCLAIMER.md) says, this
+is for research and interoperability with your own accounts.
+
 ## Tests
 
 | Suite | What it covers |
@@ -467,6 +523,9 @@ src/utils/    message pipeline (Baileys Utils/*): decode/decrypt, processMessage
               patches), history sync, event buffer, business, link previews,
               image/video thumbnails, audio duration/waveform, CacheStore
 src/wam/      WAM analytics encoding (event table generated from Baileys)
+src/voip/     1:1 calls: signaling engine (call.h), media loop, E2E-SRTP/WARP, RTP/RTCP,
+              STUN, DTLS, relay link, MLow (mlow/) and Opus codecs, WAV I/O
+src/sctp/     SCTP + WebRTC data channels (RFC 9260, 8831/8832), the relay link's transport
 src/baileys.h umbrella header of the public API
 examples/     programs built on the library (see Examples); common/ holds the
               shared login/reconnect loop

@@ -1,5 +1,7 @@
 #include "voip/relay.h"
 
+#include <algorithm>
+
 namespace wa::voip {
 
 namespace sock = net::sock;
@@ -27,22 +29,23 @@ RelayChannel::~RelayChannel() {
   }
 }  // then dtls_ sends close_notify, and fd_ closes the socket last
 
-std::unique_ptr<RelayChannel> RelayChannel::connect(const sock::Address& relay, std::chrono::milliseconds timeout) {
+std::unique_ptr<RelayChannel> RelayChannel::connect(const sock::Address& relay, std::chrono::milliseconds timeout,
+                                                    const std::stop_token& stop) {
   const sock::Fd fd = sock::openUdp(relay.family);
   if (fd < 0) return nullptr;
   std::unique_ptr<RelayChannel> c(new RelayChannel(fd, relay, DtlsRole::Client));
-  return c->open(timeout) ? std::move(c) : nullptr;
+  return c->open(timeout, stop) ? std::move(c) : nullptr;
 }
 
 std::unique_ptr<RelayChannel> RelayChannel::accept(sock::Fd udp, const sock::Address& peer,
                                                    std::chrono::milliseconds timeout) {
   std::unique_ptr<RelayChannel> c(new RelayChannel(udp, peer, DtlsRole::Server));
-  return c->open(timeout) ? std::move(c) : nullptr;
+  return c->open(timeout, {}) ? std::move(c) : nullptr;
 }
 
-bool RelayChannel::open(std::chrono::milliseconds timeout) {
+bool RelayChannel::open(std::chrono::milliseconds timeout, const std::stop_token& stop) {
   const auto deadline = sctp::Clock::now() + timeout;
-  if (!dtls_.handshake(timeout)) return false;
+  if (!dtls_.handshake(timeout, stop)) return false;
   // WA Web's media channel: negotiated id 0, ordered=false, maxRetransmits=0.
   channel_ = transport_.mux().open({.label = "pre-negotiated",
                                     .type = sctp::ChannelType::PartialReliableRexmitUnordered,
@@ -52,8 +55,14 @@ bool RelayChannel::open(std::chrono::milliseconds timeout) {
   channel_->onMessage = [this](std::span<const uint8_t> m, bool) { inbox_.emplace_back(m.begin(), m.end()); };
   channel_->onClose = [this] { closed_ = true; };
   if (role_ == DtlsRole::Client) transport_.connect();
-  const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - sctp::Clock::now());
-  return transport_.runUntil([this] { return channel_->isOpen(); }, std::max(left, std::chrono::milliseconds(0)));
+  // in slices, to see a stop request
+  for (;;) {
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - sctp::Clock::now());
+    if (transport_.runUntil([this] { return channel_->isOpen(); },
+                            std::clamp(left, std::chrono::milliseconds(0), std::chrono::milliseconds(50))))
+      return true;
+    if (left.count() <= 0 || closed_ || stop.stop_requested()) return false;
+  }
 }
 
 void RelayChannel::send(std::span<const uint8_t> message) {

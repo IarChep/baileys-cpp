@@ -109,7 +109,7 @@ inline int udpLoopback(uint16_t& port) {
 inline std::optional<wa::net::sock::Address> peekSource(int fd, int timeoutMs) {
   PollFd p = pollIn(fd);
   if (pollSocks(&p, 1, timeoutMs) != 1) return std::nullopt;
-  static char buf[65536];
+  thread_local static char buf[65536];  // peeked twice at once by the two-client relay test
   sockaddr_in from{};
   socklen_t len = sizeof from;
 #ifdef _WIN32

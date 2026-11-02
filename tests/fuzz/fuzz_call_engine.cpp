@@ -2,7 +2,7 @@
 // by a script of server stanzas built from templates (offer, preaccept, accept,
 // relaylatency, transport, mute_v2, video, terminate, reject, call acks with and
 // without error, odd tags) mixed with user actions (dial, answer, reject, hangup,
-// mute, the accept timer firing, destroying the client).
+// mute, the accept timer and media reports firing, destroying the client).
 // Invariants beyond no crash/UB: onEnd fires at most once per call and never once
 // ~CallClient began; after it every call is Ended and every started media stopped.
 #include <FuzzedDataProvider.h>
@@ -163,8 +163,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   auto port = std::make_shared<FakePort>(in);
   CallClientOptions opts;
   opts.codecPolicy = in.ConsumeBool() ? AudioCodecPolicy::Auto : AudioCodecPolicy::OpusOnly;
-  opts.startMedia = [](MediaParams p) -> std::unique_ptr<CallMedia> {
+  std::vector<MediaParams> started;  // their onActive / onEnded fire from the script
+  opts.startMedia = [&started](MediaParams p) -> std::unique_ptr<CallMedia> {
     if (p.callKey.size() < 32 || p.callId.empty()) std::abort();
+    started.push_back(std::move(p));
     return std::make_unique<FakeMedia>();
   };
   auto client = std::make_unique<CallClient>(port, opts);
@@ -228,6 +230,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
           if (auto* c = someCall()) c->setMuted(in.ConsumeBool());
           break;
         case 8: {
+          if (!started.empty() && in.ConsumeBool()) {
+            auto& m = started[in.ConsumeIntegralInRange<size_t>(0, started.size() - 1)];
+            in.ConsumeBool() ? m.onActive() : m.onEnded("relay_timeout");
+          }
           auto timers = std::move(port->timers);
           port->timers.clear();
           for (auto& t : timers) t();

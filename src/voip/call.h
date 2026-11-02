@@ -6,7 +6,8 @@
 // THREADING: signaling runs on the socket worker; Call's methods may be called
 // from any thread. Callbacks run on the worker for events from the server and on
 // the calling thread for answer()/hangup()/reject(); they never run once
-// ~CallClient has started (it ends live calls silently). Destroy the CallClient
+// ~CallClient has started (it ends live calls silently), and one at a time: do
+// not call in while holding a lock your callbacks take. Destroy the CallClient
 // before its socket.
 //
 // Port of meowcaller engine.go @ c48c3e2 (Rajeh Taher, MIT), minus group calls and
@@ -50,7 +51,13 @@ struct MediaParams {
   Bytes callKey;                 // 32 bytes; the media wipes its copy when it ends
   RelayData relay;
   bool inbound = false;
-  std::weak_ptr<Call> call;  // codec(), source(), sink()
+  std::weak_ptr<Call> call;  // codec(), muted(), source(), sink()
+  // Dialling the relay and its first answer; the media gives up after that.
+  std::chrono::milliseconds relayTimeout{12000};
+  // Called on the media thread: the first authenticated audio, and the media
+  // giving up on its own ("relay_unusable", "relay_timeout", "relay_closed").
+  std::function<void()> onActive;
+  std::function<void(const std::string& reason)> onEnded;
 };
 
 // A call's running media. Destruction stops and joins it.
@@ -67,7 +74,8 @@ struct CallClientOptions {
   // The callee's <accept> waits for the caller's first <mute_v2> (an earlier one
   // keeps the call ringing); without one it goes out this long after answer().
   std::chrono::milliseconds acceptFallback{3000};
-  MediaStarter startMedia;  // empty: signaling only
+  std::chrono::milliseconds relayTimeout{12000};  // MediaParams::relayTimeout
+  MediaStarter startMedia;                        // empty: startRelayMedia (voip/media.h)
 };
 
 // The socket as the call engine sees it. CallClient(WASocketFull&) adapts the real

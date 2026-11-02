@@ -26,7 +26,8 @@ int randomCallback(void*, unsigned char* out, size_t len) {
 }
 
 bool samePeer(const sock::Address& a, const sock::Address& b) {
-  return a.family == b.family && a.port == b.port && std::memcmp(a.ip, b.ip, a.family == sock::Family::V6 ? 16 : 4) == 0;
+  return a.family == b.family && a.port == b.port &&
+         std::memcmp(a.ip, b.ip, a.family == sock::Family::V6 ? 16 : 4) == 0;
 }
 
 }  // namespace
@@ -111,7 +112,7 @@ struct DtlsSession::State {
     const long n = sock::sendTo(s->fd, buf, len, s->peer);
     if (n >= 0) return static_cast<int>(n);
     return sock::wouldBlock(sock::lastError()) || sock::interrupted(sock::lastError()) ? MBEDTLS_ERR_SSL_WANT_WRITE
-                                                                                      : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
+                                                                                       : MBEDTLS_ERR_SSL_INTERNAL_ERROR;
   }
 
   static int recv(void* ctx, unsigned char* buf, size_t len) {
@@ -154,7 +155,7 @@ DtlsSession::~DtlsSession() {
   if (s_->ok && mbedtls_ssl_is_handshake_over(&s_->ssl)) (void)mbedtls_ssl_close_notify(&s_->ssl);
 }
 
-bool DtlsSession::handshake(std::chrono::milliseconds timeout) {
+bool DtlsSession::handshake(std::chrono::milliseconds timeout, const std::stop_token& stop) {
   if (!s_->ok) return false;
   const auto deadline = Clock::now() + timeout;
   for (;;) {
@@ -162,9 +163,10 @@ bool DtlsSession::handshake(std::chrono::milliseconds timeout) {
     if (rc == 0) return true;
     if (rc != MBEDTLS_ERR_SSL_WANT_READ && rc != MBEDTLS_ERR_SSL_WANT_WRITE) return false;
     const auto now = Clock::now();
-    if (now >= deadline) return false;
-    // Wake for a datagram, the retransmission timer or the deadline.
+    if (now >= deadline || stop.stop_requested()) return false;
+    // Wake for a datagram, the retransmission timer, the deadline or a stop check.
     auto until = s_->timerArmed ? std::min(deadline, s_->final) : deadline;
+    if (stop.stop_possible()) until = std::min(until, now + std::chrono::milliseconds(50));
     const auto waitMs = std::chrono::ceil<std::chrono::milliseconds>(std::max(until - now, Clock::duration::zero()));
     sock::PollFd p{s_->fd, sock::kReadable, 0};
     (void)sock::poll(&p, 1, static_cast<int>(waitMs.count()));

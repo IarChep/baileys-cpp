@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <stop_token>
 
 #include "net/sockets.h"
 
@@ -25,8 +26,8 @@ class DtlsSession {
   DtlsSession& operator=(const DtlsSession&) = delete;
 
   // Runs the handshake, retransmitting flights on mbedTLS's timer. False on
-  // failure or timeout.
-  [[nodiscard]] bool handshake(std::chrono::milliseconds timeout);
+  // failure, timeout or a stop request.
+  [[nodiscard]] bool handshake(std::chrono::milliseconds timeout, const std::stop_token& stop = {});
   // One record each, never blocking. > 0: bytes; 0: nothing to read / the
   // datagram could not be sent now (dropped, as UDP would); < 0: the session is
   // over (close_notify, a fatal alert, a socket error).

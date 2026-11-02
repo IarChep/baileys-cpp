@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "binary/jid.h"
@@ -383,6 +384,8 @@ TEST_F(VoipCall, RekeysReceiveOnAcceptFromOtherDevice) {
   EXPECT_EQ(call->phase(), voip::CallPhase::Ringing);
   server.deliver(fromPeer(kPeerLid7, "ACC-1", node("accept", {{"call-id", call->id()}, {"call-creator", kSelfLid}})));
   ASSERT_TRUE(media.waitFor([&] { return !media.rekeys.empty(); }));
+  // the generic ack goes out once the stanza was fully handled
+  ASSERT_TRUE(server.waitForNode([](const BinaryNode& n) { return isAckFor(n, "call", "ACC-1"); }));
   {
     std::lock_guard<std::mutex> lk(media.m);
     EXPECT_EQ(media.rekeys, std::vector<std::string>{kPeerLid7});
@@ -424,9 +427,11 @@ TEST_F(VoipCall, ServerErrorAckEndsCall) {
                               {"id", binary::attrOr(offer, "id")},
                               {"from", kPeerLid},
                               {"error", "439"}}));
-  std::unique_lock<std::mutex> lk(m);
-  ASSERT_TRUE(cv.wait_for(lk, kWait, [&] { return !ends.empty(); }));
-  EXPECT_EQ(ends, std::vector<std::string>{"server:439"});
+  {
+    std::unique_lock<std::mutex> lk(m);  // released before calling in again: our callback takes it
+    ASSERT_TRUE(cv.wait_for(lk, kWait, [&] { return !ends.empty(); }));
+    EXPECT_EQ(ends, std::vector<std::string>{"server:439"});
+  }
   EXPECT_EQ(call->phase(), voip::CallPhase::Ended);
   // a late listener still learns how the call ended
   std::string late;
@@ -664,6 +669,48 @@ TEST_F(VoipCall, RelayLatencyRepliesAreCapped) {
                                    binary::attrOr(actionOf(n), "call-id") == "CALLM";
                           }),
             4);
+}
+
+TEST_F(VoipCall, MediaReportsActiveAndRelayFailure) {
+  start();
+  auto [call, offer] = dial();
+  ASSERT_TRUE(call);
+  std::mutex m;
+  std::condition_variable cv;
+  std::vector<voip::CallPhase> phases;
+  std::string reason;
+  call->setOnPhase([&](voip::CallPhase p) {
+    std::lock_guard<std::mutex> lk(m);
+    phases.push_back(p);
+    cv.notify_all();
+  });
+  call->setOnEnd([&](const std::string& r) {
+    std::lock_guard<std::mutex> lk(m);
+    reason = r;
+    cv.notify_all();
+  });
+  ackOffer(offer, call->id());
+  ASSERT_TRUE(media.waitFor([&] { return !media.started.empty(); }));
+  voip::MediaParams p;
+  {
+    std::lock_guard<std::mutex> lk(media.m);
+    p = media.started.front();
+  }
+  EXPECT_EQ(p.relayTimeout, 12s);
+  std::thread([&] { p.onActive(); }).join();  // as the media thread would
+  {
+    std::unique_lock<std::mutex> lk(m);
+    ASSERT_TRUE(cv.wait_for(lk, kWait, [&] { return !phases.empty(); }));
+    EXPECT_EQ(phases.back(), voip::CallPhase::Active);
+  }
+  std::thread([&] { p.onEnded("relay_timeout"); }).join();
+  {
+    std::unique_lock<std::mutex> lk(m);
+    ASSERT_TRUE(cv.wait_for(lk, kWait, [&] { return !reason.empty(); }));
+    EXPECT_EQ(reason, "relay_timeout");
+  }
+  EXPECT_TRUE(sent("terminate", call->id())) << "the peer is told";
+  EXPECT_TRUE(media.waitFor([&] { return media.stopped == 1; }));
 }
 
 }  // namespace

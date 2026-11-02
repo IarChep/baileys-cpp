@@ -170,6 +170,11 @@ target_link_libraries(test_voip_call PRIVATE baileys-cpp ixwebsocket GTest::gtes
 target_include_directories(test_voip_call PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME voip_call COMMAND test_voip_call)
 set_tests_properties(voip_call PROPERTIES TIMEOUT 120)
+add_executable(test_voip_media voip/test_voip_media.cpp)
+target_link_libraries(test_voip_media PRIVATE baileys-cpp GTest::gtest_main)
+target_include_directories(test_voip_media PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})  # socket_compat.h
+add_test(NAME voip_media COMMAND test_voip_media)
+set_tests_properties(voip_media PROPERTIES TIMEOUT 300)
 
 # ------------------------------------------------------- runtime safety
 add_executable(test_wrapping test_wrapping.cpp)

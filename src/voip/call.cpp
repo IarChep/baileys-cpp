@@ -15,6 +15,7 @@
 #include "utils/generics.h"
 #include "utils/messages.h"
 #include "utils/tc_token.h"
+#include "voip/media.h"
 #include "wa_error.h"
 
 namespace wa::voip {
@@ -172,14 +173,14 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
     send(buildReject(c.id_, to, creator));
   }
 
-  void hangup(Call& c) {
+  void hangup(Call& c, const std::string& reason = "hangup") {
     TerminateParams p;
     {
       std::lock_guard<std::mutex> lk(c.mu_);
       if (c.phase_ == CallPhase::Ended) return;
       p = {c.id_, c.to_, c.creator_, std::nullopt, {}};
     }
-    finish(c.id_, "hangup");
+    finish(c.id_, reason);
     send(buildTerminate(p));
   }
 
@@ -478,7 +479,6 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
 
   // Media needs the call key and a relay; an incoming call also needs answer().
   void maybeStartMedia(const std::shared_ptr<Call>& c) {
-    if (!opts_.startMedia) return;
     MediaParams p;
     {
       std::lock_guard<std::mutex> lk(c->mu_);
@@ -486,12 +486,18 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
           (c->incoming_ && !c->answered_))
         return;
       c->mediaStarted_ = true;
-      p = {c->id_, c->selfLid_, c->peerLid_, c->callKey_, *c->relay_, c->incoming_, c};
+      p = {c->id_, c->selfLid_, c->peerLid_, c->callKey_, *c->relay_, c->incoming_, c, opts_.relayTimeout, {}, {}};
     }
+    p.onActive = [w = weak_from_this(), id = c->id_] {
+      if (auto e = w.lock()) e->fromMedia(id, std::nullopt);
+    };
+    p.onEnded = [w = weak_from_this(), id = c->id_](const std::string& reason) {
+      if (auto e = w.lock()) e->fromMedia(id, reason);
+    };
     const std::string startedFor = p.peerLid;
     std::shared_ptr<CallMedia> media;
     try {
-      media = opts_.startMedia(std::move(p));
+      media = opts_.startMedia ? opts_.startMedia(std::move(p)) : startRelayMedia(std::move(p));
     } catch (const std::exception& e) {
       log::warn("voip: call " + c->id_ + ": media did not start: " + e.what());
       finish(c->id_, "media_failed");
@@ -507,6 +513,19 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
     }
     // a re-key that raced the start
     if (media && !peerNow.empty() && peerNow != startedFor) media->rekeyPeer(peerNow);
+  }
+
+  // From the media thread: hop to the stanza thread, where callbacks run and
+  // where ending the call may join the media thread.
+  void fromMedia(const std::string& callId, std::optional<std::string> failure) {
+    if (closed_) return;
+    port_->schedule(std::chrono::milliseconds(0), [w = weak_from_this(), callId, failure = std::move(failure)] {
+      auto e = w.lock();
+      auto c = e ? e->find(callId) : nullptr;
+      if (!c) return;
+      if (failure) e->hangup(*c, *failure);
+      else e->advance(*c, CallPhase::Active);
+    });
   }
 
   // Forward-only phase change (Ended goes through end()).
