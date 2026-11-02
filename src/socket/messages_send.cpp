@@ -30,7 +30,7 @@ std::map<std::string, bool> decodeSenderKeyMemory(const std::optional<std::strin
   std::map<std::string, bool> out;
   if (!v) return out;
   try {
-    json::Doc d(*v);
+    json::Doc d = orThrow(json::Doc::parse(*v));
     json::forEachMember(d.root(), [&](std::string_view k, yyjson_val* val) {
       out[std::string(k)] = yyjson_is_bool(val) && yyjson_get_bool(val);
     });
@@ -806,15 +806,11 @@ utils::MediaUploadResult MessagesSendSocket::waUploadToServer(const Bytes& data,
                             "?auth=" + encodeURIComponent(uploadInfo.auth) + "&token=" + token;
     try {
       const utils::HttpResult r = utils::httpRequest("POST", url, body, http);
-      std::optional<json::Doc> doc;
-      try {
-        doc.emplace(r.body);
-      } catch (const std::exception&) {  // not JSON: handled as a failed upload below
-      }
+      auto doc = json::Doc::parse(r.body);  // not JSON: handled as a failed upload below
       auto field = [&](const char* k) {
         yyjson_val* v = doc ? json::get(doc->root(), k) : nullptr;
-        if (yyjson_is_str(v)) return json::getString(v);
-        if (yyjson_is_num(v)) return std::to_string(json::getInt(v));
+        if (yyjson_is_str(v)) return orThrow(json::getString(v));
+        if (yyjson_is_num(v)) return std::to_string(orThrow(json::getInt(v)));
         return std::string();
       };
       utils::MediaUploadResult res;

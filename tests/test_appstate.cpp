@@ -15,24 +15,24 @@ using namespace wa;
 namespace {
 
 const json::Doc& vectors() {
-  static json::Doc doc([] {
+  static json::Doc doc = json::Doc::parse([] {
     std::ifstream f(std::string(WA_INTEROP_DIR) + "/appstate_vectors.json");
     std::stringstream ss;
     ss << f.rdbuf();
     return ss.str();
-  }());
+  }()).value();
   return doc;
 }
 yyjson_val* V(const char* key) { return json::get(vectors().root(), key); }
 std::string str(yyjson_val* o, const char* k) {
   yyjson_val* v = json::get(o, k);
-  return yyjson_is_str(v) ? json::getString(v) : std::string();
+  return yyjson_is_str(v) ? json::getString(v).value() : std::string();
 }
 Bytes b64(const std::string& s) { return base64Decode(s); }
 
 std::vector<std::string> jsonStrings(yyjson_val* arr) {
   std::vector<std::string> out;
-  json::forEachElement(arr, [&](yyjson_val* v) { out.push_back(json::getString(v)); });
+  json::forEachElement(arr, [&](yyjson_val* v) { out.push_back(json::getString(v).value()); });
   return out;
 }
 
@@ -146,8 +146,8 @@ TEST(AppState, ChatModificationsMatchBaileys) {
     const auto p = utils::chatModificationToAppPatch(mods[name].first, mods[name].second);
     EXPECT_EQ(p.index, jsonStrings(json::get(c, "index")));
     EXPECT_EQ(p.type, str(c, "type"));
-    EXPECT_EQ(p.apiVersion, json::getInt(json::get(c, "apiVersion")));
-    EXPECT_EQ(static_cast<int>(p.operation), json::getInt(json::get(c, "operation")));
+    EXPECT_EQ(p.apiVersion, json::getInt(json::get(c, "apiVersion")).value());
+    EXPECT_EQ(static_cast<int>(p.operation), json::getInt(json::get(c, "operation")).value());
     EXPECT_GT(p.syncAction.timestamp(), 0);
     proto::SyncActionValue mine = p.syncAction;
     mine.clear_timestamp();
@@ -167,11 +167,11 @@ TEST(AppState, DecodesBaileysPatchesToTheSameState) {
                          [&](yyjson_val* p) { patches.push_back(parse<proto::SyncdPatch>(str(p, "bytes"))); });
     const auto decoded = utils::decodePatches(std::string(name), patches, {}, getKey, {}, std::nullopt, true);
     yyjson_val* fin = json::get(coll, "final");
-    EXPECT_EQ(decoded.state.version, json::getInt(json::get(fin, "version")));
+    EXPECT_EQ(decoded.state.version, json::getInt(json::get(fin, "version")).value());
     EXPECT_EQ(base64Encode(decoded.state.hash), str(fin, "hash"));
     std::map<std::string, std::string> expected;
     json::forEachMember(json::get(fin, "indexValueMap"),
-                        [&](std::string_view k, yyjson_val* v) { expected[std::string(k)] = json::getString(v); });
+                        [&](std::string_view k, yyjson_val* v) { expected[std::string(k)] = json::getString(v).value(); });
     std::map<std::string, std::string> got;
     for (const auto& [k, v] : decoded.state.indexValueMap) got[k] = base64Encode(v);
     EXPECT_EQ(got, expected);
@@ -231,7 +231,7 @@ TEST(AppState, SnapshotMatchesBaileys) {
   yyjson_val* s = V("snapshot");
   const auto snap = parse<proto::SyncdSnapshot>(str(s, "bytes"));
   const auto decoded = utils::decodeSyncdSnapshot(str(s, "name"), snap, keyFetcher(), std::nullopt, true);
-  EXPECT_EQ(decoded.state.version, json::getInt(json::get(s, "version")));
+  EXPECT_EQ(decoded.state.version, json::getInt(json::get(s, "version")).value());
   EXPECT_EQ(base64Encode(decoded.state.hash), str(s, "hash"));
   std::vector<std::string> indexes;
   decoded.mutationMap.forEach([&](const utils::ChatMutation& m) { indexes.push_back(m.syncAction.index()); });
@@ -261,7 +261,7 @@ TEST(AppState, SyncActionsEmitTheSameEvents) {
     const std::string key = w.write(arr);
     SCOPED_TRACE(key);
     ASSERT_TRUE(mutations.count(key));
-    const bool initial = json::getBool(json::get(c, "initial"));
+    const bool initial = json::getBool(json::get(c, "initial")).value();
 
     EventEmitter ev;
     std::vector<std::string> names;
@@ -335,23 +335,23 @@ TEST(AppState, SyncActionsEmitTheSameEvents) {
         yyjson_val* e = yyjson_arr_get(d, 0);
         EXPECT_EQ(chat.id(), str(e, "id"));
         if (yyjson_val* v = json::get(e, "muteEndTime")) {
-          EXPECT_EQ(chat.muteendtime(), yyjson_is_null(v) ? 0u : static_cast<uint64_t>(json::getInt(v)));
+          EXPECT_EQ(chat.muteendtime(), yyjson_is_null(v) ? 0u : static_cast<uint64_t>(json::getInt(v).value()));
         }
         if (yyjson_val* v = json::get(e, "archived")) {
-          EXPECT_EQ(chat.archived(), json::getBool(v));
+          EXPECT_EQ(chat.archived(), json::getBool(v).value());
         }
         if (yyjson_val* v = json::get(e, "pinned")) {
-          EXPECT_EQ(chat.pinned(), yyjson_is_null(v) ? 0u : static_cast<uint32_t>(json::getInt(v)));
+          EXPECT_EQ(chat.pinned(), yyjson_is_null(v) ? 0u : static_cast<uint32_t>(json::getInt(v).value()));
         }
         if (yyjson_val* v = json::get(e, "unreadCount")) {
           if (yyjson_is_null(v)) {
             EXPECT_FALSE(chat.has_unreadcount());
-          } else EXPECT_EQ(static_cast<int32_t>(chat.unreadcount()), json::getInt(v));  // -1 = marked unread
+          } else EXPECT_EQ(static_cast<int32_t>(chat.unreadcount()), json::getInt(v).value());  // -1 = marked unread
         }
       } else if (names[i] == "messages.delete") {
         yyjson_val* k = yyjson_arr_get(json::get(d, "keys"), 0);
         EXPECT_EQ(deleted.at(0).id, str(k, "id"));
-        EXPECT_EQ(deleted.at(0).fromMe, json::getBool(json::get(k, "fromMe")));
+        EXPECT_EQ(deleted.at(0).fromMe, json::getBool(json::get(k, "fromMe")).value());
       } else if (names[i] == "contacts.upsert") {
         yyjson_val* e = yyjson_arr_get(d, 0);
         EXPECT_EQ(contacts.at(0).id, str(e, "id"));
@@ -364,11 +364,11 @@ TEST(AppState, SyncActionsEmitTheSameEvents) {
       } else if (names[i] == "messages.update") {
         yyjson_val* e = yyjson_arr_get(d, 0);
         EXPECT_EQ(updates.at(0).key.id, str(json::get(e, "key"), "id"));
-        EXPECT_EQ(updates.at(0).update.starred(), json::getBool(json::get(json::get(e, "update"), "starred")));
+        EXPECT_EQ(updates.at(0).update.starred(), json::getBool(json::get(json::get(e, "update"), "starred")).value());
       } else if (names[i] == "labels.edit") {
         EXPECT_EQ(labels.at(0).id, str(d, "id"));
         EXPECT_EQ(labels.at(0).name, str(d, "name"));
-        EXPECT_EQ(labels.at(0).color, json::getInt(json::get(d, "color")));
+        EXPECT_EQ(labels.at(0).color, json::getInt(json::get(d, "color")).value());
       } else if (names[i] == "labels.association") {
         EXPECT_EQ(assoc.at(0).type, str(d, "type"));
         yyjson_val* a = json::get(d, "association");
@@ -432,7 +432,7 @@ TEST(History, ProcessHistoryMessageMatchesBaileys) {
   json::forEachElement(json::get(r, "lidPnMappings"),
                        [&](yyjson_val* m) { expectedMaps.push_back(str(m, "lid") + "=" + str(m, "pn")); });
   EXPECT_EQ(maps, expectedMaps);
-  EXPECT_EQ(got.progress, std::optional<uint32_t>(json::getInt(json::get(r, "progress"))));
+  EXPECT_EQ(got.progress, std::optional<uint32_t>(json::getInt(json::get(r, "progress")).value()));
   EXPECT_EQ(got.pastParticipants.size(), yyjson_arr_size(json::get(r, "pastParticipants")));
   EXPECT_EQ(got.lastMessageRecvTimestamps.at("15551234567@s.whatsapp.net"), 1700000200);
 }

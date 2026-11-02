@@ -219,7 +219,7 @@ CompanionFinish companionFinish(const AuthCreds& creds, const Bytes& primaryIden
                                 const Bytes& wrappedPrimaryEphemeralPub) {
   if (!creds.pairingCode) throw std::runtime_error("no pairing code requested");
   const Bytes codePairingPublicKey = unwrapPrimaryEphemeralPub(*creds.pairingCode, wrappedPrimaryEphemeralPub);
-  const Bytes companionSharedKey = crypto::sharedKey(creds.pairingEphemeralKeyPair.priv, codePairingPublicKey);
+  const Bytes companionSharedKey = orThrow(crypto::sharedKey(creds.pairingEphemeralKeyPair.priv, codePairingPublicKey));
   const Bytes random = crypto::randomBytes(32);
   const Bytes linkCodeSalt = crypto::randomBytes(32);
   const std::string info = "link_code_pairing_key_bundle_encryption_key";
@@ -234,7 +234,7 @@ CompanionFinish companionFinish(const AuthCreds& creds, const Bytes& primaryIden
   f.wrappedKeyBundle = linkCodeSalt;
   f.wrappedKeyBundle.insert(f.wrappedKeyBundle.end(), iv.begin(), iv.end());
   f.wrappedKeyBundle.insert(f.wrappedKeyBundle.end(), encrypted.begin(), encrypted.end());
-  const Bytes identitySharedKey = crypto::sharedKey(creds.signedIdentityKey.priv, primaryIdentityPub);
+  const Bytes identitySharedKey = orThrow(crypto::sharedKey(creds.signedIdentityKey.priv, primaryIdentityPub));
   Bytes identityPayload = companionSharedKey;
   identityPayload.insert(identityPayload.end(), identitySharedKey.begin(), identitySharedKey.end());
   identityPayload.insert(identityPayload.end(), random.begin(), random.end());

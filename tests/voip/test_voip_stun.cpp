@@ -16,14 +16,14 @@ using namespace wa::voip;
 namespace {
 
 std::string kat(std::string_view key) {
-  static const json::Doc doc([] {
+  static const json::Doc doc = json::Doc::parse([] {
     std::ifstream in(WA_VOIP_VECTORS_DIR "/stun_kats.json", std::ios::binary);
     std::stringstream ss;
     ss << in.rdbuf();
     return ss.str();
-  }());
-  yyjson_val* v = json::require(json::require(doc.root(), "stun"), key);
-  return yyjson_is_str(v) ? json::getString(v) : std::to_string(json::getInt(v));
+  }()).value();
+  yyjson_val* v = json::require(json::require(doc.root(), "stun").value(), key).value();
+  return yyjson_is_str(v) ? json::getString(v).value() : std::to_string(json::getInt(v).value());
 }
 
 std::array<uint8_t, 12> tx() {

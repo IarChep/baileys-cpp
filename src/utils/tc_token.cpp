@@ -39,15 +39,15 @@ std::string encodeTcToken(const TcTokenEntry& e) {
 }
 
 TcTokenEntry decodeTcToken(std::string_view text) {
-  json::Doc d(text);
+  json::Doc d = orThrow(json::Doc::parse(text));
   TcTokenEntry e;
-  e.token = json::getBuffer(json::get(d.root(), "token"));
+  e.token = orThrow(json::getBuffer(json::get(d.root(), "token")));
   if (auto* t = json::get(d.root(), "timestamp"); !json::isNullish(t)) {
-    if (yyjson_is_str(t)) e.timestamp = json::getString(t);
-    else if (yyjson_is_num(t)) e.timestamp = std::to_string(json::getInt(t));
+    if (yyjson_is_str(t)) e.timestamp = orThrow(json::getString(t));
+    else if (yyjson_is_num(t)) e.timestamp = std::to_string(orThrow(json::getInt(t)));
   }
   if (auto* s = json::get(d.root(), "senderTimestamp"); !json::isNullish(s) && yyjson_is_num(s))
-    e.senderTimestamp = json::getInt(s);
+    e.senderTimestamp = orThrow(json::getInt(s));
   return e;
 }
 
@@ -57,11 +57,11 @@ std::vector<std::string> readTcTokenIndex(auth::SignalKeyStore& keys) {
   try {
     const Bytes token = decodeTcToken(*v).token;
     if (token.empty()) return {};
-    json::Doc d(std::string_view(reinterpret_cast<const char*>(token.data()), token.size()));
+    json::Doc d = orThrow(json::Doc::parse(std::string_view(reinterpret_cast<const char*>(token.data()), token.size())));
     std::vector<std::string> out;
     json::forEachElement(d.root(), [&](yyjson_val* e) {
       if (yyjson_is_str(e)) {
-        std::string s = json::getString(e);
+        std::string s = orThrow(json::getString(e));
         if (!s.empty() && s != kTcTokenIndexKey) out.push_back(std::move(s));
       }
     });

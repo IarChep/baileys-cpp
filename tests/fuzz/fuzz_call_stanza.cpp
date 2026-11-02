@@ -34,12 +34,9 @@ void walk(const binary::BinaryNode& n, int depth) {
 }  // namespace
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
-  binary::BinaryNode node;
-  try {
-    node = binary::decodeBinaryNode(Bytes(data, data + size));
-  } catch (const std::exception&) {
-    return 0;
-  }
+  auto decoded = binary::decodeBinaryNode(Bytes(data, data + size));
+  if (!decoded) return 0;
+  const binary::BinaryNode& node = *decoded;
   walk(node, 0);
   if (auto relay = findRelay(node))
     for (bool inbound : {false, true})

@@ -12,8 +12,8 @@ namespace {
 using json::Writer;
 
 yyjson_mut_val* b64(Writer& w, const Bytes& b) { return w.str(base64Encode(b)); }
-Bytes unb64(yyjson_val* v) { return base64Decode(json::getString(v)); }
-int64_t num(yyjson_val* v) { return json::getInt(v); }
+Bytes unb64(yyjson_val* v) { return base64Decode(orThrow(json::getString(v))); }
+int64_t num(yyjson_val* v) { return orThrow(json::getInt(v)); }
 
 bool isNumber(yyjson_val* v) { return v && yyjson_is_num(v); }
 
@@ -93,29 +93,29 @@ SessionEntry SessionEntry::deserialize(yyjson_val* data) {
   SessionEntry obj;
   if (yyjson_val* v = get(data, "registrationId"); isNumber(v)) obj.registrationId = static_cast<uint32_t>(num(v));
 
-  yyjson_val* r = require(data, "currentRatchet");
-  yyjson_val* eph = require(r, "ephemeralKeyPair");
-  obj.currentRatchet.ephemeralKeyPair.pubKey = unb64(require(eph, "pubKey"));
-  obj.currentRatchet.ephemeralKeyPair.privKey = unb64(require(eph, "privKey"));
-  obj.currentRatchet.lastRemoteEphemeralKey = unb64(require(r, "lastRemoteEphemeralKey"));
-  obj.currentRatchet.previousCounter = num(require(r, "previousCounter"));
-  obj.currentRatchet.rootKey = unb64(require(r, "rootKey"));
+  yyjson_val* r = orThrow(require(data, "currentRatchet"));
+  yyjson_val* eph = orThrow(require(r, "ephemeralKeyPair"));
+  obj.currentRatchet.ephemeralKeyPair.pubKey = unb64(orThrow(require(eph, "pubKey")));
+  obj.currentRatchet.ephemeralKeyPair.privKey = unb64(orThrow(require(eph, "privKey")));
+  obj.currentRatchet.lastRemoteEphemeralKey = unb64(orThrow(require(r, "lastRemoteEphemeralKey")));
+  obj.currentRatchet.previousCounter = num(orThrow(require(r, "previousCounter")));
+  obj.currentRatchet.rootKey = unb64(orThrow(require(r, "rootKey")));
 
-  yyjson_val* ii = require(data, "indexInfo");
-  obj.indexInfo.baseKey = unb64(require(ii, "baseKey"));
-  obj.indexInfo.baseKeyType = static_cast<BaseKeyType>(num(require(ii, "baseKeyType")));
-  obj.indexInfo.closed = num(require(ii, "closed"));
+  yyjson_val* ii = orThrow(require(data, "indexInfo"));
+  obj.indexInfo.baseKey = unb64(orThrow(require(ii, "baseKey")));
+  obj.indexInfo.baseKeyType = static_cast<BaseKeyType>(num(orThrow(require(ii, "baseKeyType"))));
+  obj.indexInfo.closed = num(orThrow(require(ii, "closed")));
   if (yyjson_val* v = get(ii, "used"); isNumber(v)) obj.indexInfo.used = num(v);
   if (yyjson_val* v = get(ii, "created"); isNumber(v)) obj.indexInfo.created = num(v);
-  obj.indexInfo.remoteIdentityKey = unb64(require(ii, "remoteIdentityKey"));
+  obj.indexInfo.remoteIdentityKey = unb64(orThrow(require(ii, "remoteIdentityKey")));
 
-  json::forEachMember(require(data, "_chains"), [&](std::string_view id, yyjson_val* c) {
+  json::forEachMember(orThrow(require(data, "_chains")), [&](std::string_view id, yyjson_val* c) {
     Chain chain;
-    yyjson_val* ck = require(c, "chainKey");
-    chain.chainKey.counter = num(require(ck, "counter"));
+    yyjson_val* ck = orThrow(require(c, "chainKey"));
+    chain.chainKey.counter = num(orThrow(require(ck, "counter")));
     if (yyjson_val* k = get(ck, "key"); k && yyjson_is_str(k)) chain.chainKey.key = unb64(k);
-    chain.chainType = static_cast<ChainType>(num(require(c, "chainType")));
-    json::forEachMember(require(c, "messageKeys"), [&](std::string_view idx, yyjson_val* key) {
+    chain.chainType = static_cast<ChainType>(num(orThrow(require(c, "chainType"))));
+    json::forEachMember(orThrow(require(c, "messageKeys")), [&](std::string_view idx, yyjson_val* key) {
       const auto counter = parseInt(idx);
       if (!counter) throw std::runtime_error("bad message key index: " + std::string(idx));
       chain.messageKeys[*counter] = unb64(key);
@@ -125,8 +125,8 @@ SessionEntry SessionEntry::deserialize(yyjson_val* data) {
 
   if (yyjson_val* p = get(data, "pendingPreKey"); p && yyjson_is_obj(p)) {
     PendingPreKey pk;
-    pk.signedKeyId = static_cast<uint32_t>(num(require(p, "signedKeyId")));
-    pk.baseKey = unb64(require(p, "baseKey"));
+    pk.signedKeyId = static_cast<uint32_t>(num(orThrow(require(p, "signedKeyId"))));
+    pk.baseKey = unb64(orThrow(require(p, "baseKey")));
     if (yyjson_val* v = get(p, "preKeyId"); isNumber(v)) pk.preKeyId = static_cast<uint32_t>(num(v));
     obj.pendingPreKey = std::move(pk);
   }
@@ -136,13 +136,13 @@ SessionEntry SessionEntry::deserialize(yyjson_val* data) {
 // --------------------------------------------------------------- SessionRecord
 
 SessionRecord SessionRecord::deserialize(std::string_view text) {
-  json::Doc doc(text);
+  json::Doc doc = orThrow(json::Doc::parse(text));
   return deserialize(doc.root());
 }
 
 SessionRecord SessionRecord::deserialize(yyjson_val* data) {
   yyjson_val* version = json::get(data, "version");
-  const bool isV1 = version && yyjson_is_str(version) && json::getString(version) == kSessionRecordVersion;
+  const bool isV1 = version && yyjson_is_str(version) && orThrow(json::getString(version)) == kSessionRecordVersion;
   // The only migration (-> v1) runs for version-less records: sessions without
   // a registrationId inherit the record-level one.
   std::optional<uint32_t> legacyRegistrationId;

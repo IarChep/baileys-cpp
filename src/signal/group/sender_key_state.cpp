@@ -98,7 +98,7 @@ void SenderKeyRecord::setSenderKeyState(uint32_t id, uint32_t iteration, const B
 
 namespace {
 
-uint32_t u32(yyjson_val* v) { return json::isNullish(v) ? 0 : static_cast<uint32_t>(json::getInt(v)); }
+uint32_t u32(yyjson_val* v) { return json::isNullish(v) ? 0 : static_cast<uint32_t>(orThrow(json::getInt(v))); }
 
 }  // namespace
 
@@ -131,19 +131,19 @@ std::string SenderKeyRecord::serialize() const {
 }
 
 SenderKeyRecord SenderKeyRecord::deserialize(std::string_view text) {
-  json::Doc doc(text);
+  json::Doc doc = orThrow(json::Doc::parse(text));
   SenderKeyRecord record;
   json::forEachElement(doc.root(), [&](yyjson_val* o) {
     SenderKeyStateStructure s;
     s.senderKeyId = u32(json::get(o, "senderKeyId"));
     yyjson_val* chain = json::get(o, "senderChainKey");
     s.chainIteration = u32(json::get(chain, "iteration"));
-    s.chainSeed = json::getBuffer(json::get(chain, "seed"));
+    s.chainSeed = orThrow(json::getBuffer(json::get(chain, "seed")));
     yyjson_val* signing = json::get(o, "senderSigningKey");
-    s.signingPublic = json::getBuffer(json::get(signing, "public"));
-    s.signingPrivate = json::getBuffer(json::get(signing, "private"));
+    s.signingPublic = orThrow(json::getBuffer(json::get(signing, "public")));
+    s.signingPrivate = orThrow(json::getBuffer(json::get(signing, "private")));
     json::forEachElement(json::get(o, "senderMessageKeys"), [&](yyjson_val* k) {
-      s.senderMessageKeys.emplace_back(u32(json::get(k, "iteration")), json::getBuffer(json::get(k, "seed")));
+      s.senderMessageKeys.emplace_back(u32(json::get(k, "iteration")), orThrow(json::getBuffer(json::get(k, "seed"))));
     });
     record.states_.emplace_back(std::move(s));
   });

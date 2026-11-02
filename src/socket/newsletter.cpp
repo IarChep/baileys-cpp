@@ -25,11 +25,11 @@ std::string idVars(const std::string& jid) { return "{\"newsletter_id\":" + json
 
 std::optional<std::string> str(yyjson_val* v) {
   if (!yyjson_is_str(v)) return std::nullopt;
-  return json::getString(v);
+  return orThrow(json::getString(v));
 }
 std::optional<int64_t> integer(yyjson_val* v) {  // a number or a numeric string (parseInt)
-  if (yyjson_is_num(v)) return json::getInt(v);
-  if (yyjson_is_str(v)) return parseInt(json::getString(v));
+  if (yyjson_is_num(v)) return orThrow(json::getInt(v));
+  if (yyjson_is_str(v)) return parseInt(orThrow(json::getString(v)));
   return std::nullopt;
 }
 std::optional<std::string> text(yyjson_val* v) {  // {text: ...} or a plain string
@@ -80,7 +80,7 @@ NewsletterMetadata NewsletterSocket::newsletterCreate(const std::string& name,
   const std::string vars = "{\"input\":{\"name\":" + jsonStr(name) +
                            ",\"description\":" + (description ? jsonStr(*description) : "null") + "}}";
   const std::string raw = executeWMexQuery(vars, mex::QueryIds::Create, mex::XWAPaths::NewsletterCreate);
-  const json::Doc doc(raw);
+  const json::Doc doc = orThrow(json::Doc::parse(raw));
   if (!yyjson_is_obj(doc.root())) throw WaError("Failed to newsletter create, unexpected response structure.", 400);
   return parseNewsletter(doc.root());
 }
@@ -110,7 +110,7 @@ std::optional<NewsletterMetadata> NewsletterSocket::newsletterMetadata(const std
       "{\"fetch_creation_time\":true,\"fetch_full_image\":true,\"fetch_viewer_metadata\":true,\"input\":{\"key\":" +
       jsonStr(key) + ",\"type\":" + jsonStr(upper) + "}}";
   const std::string raw = executeWMexQuery(vars, mex::QueryIds::Metadata, mex::XWAPaths::NewsletterMetadata);
-  const json::Doc doc(raw);
+  const json::Doc doc = orThrow(json::Doc::parse(raw));
   yyjson_val* r = doc.root();
   if (!yyjson_is_obj(r)) return std::nullopt;
   if (yyjson_is_str(json::get(r, "id"))) return parseNewsletter(r);
@@ -191,7 +191,7 @@ std::optional<std::string> NewsletterSocket::subscribeNewsletterUpdates(const st
 
 int64_t NewsletterSocket::newsletterAdminCount(const std::string& jid) {
   const std::string raw = executeWMexQuery(idVars(jid), mex::QueryIds::AdminCount, mex::XWAPaths::NewsletterAdminCount);
-  const json::Doc doc(raw);
+  const json::Doc doc = orThrow(json::Doc::parse(raw));
   return integer(json::get(doc.root(), "admin_count")).value_or(0);
 }
 

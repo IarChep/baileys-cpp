@@ -4,15 +4,17 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <optional>
 #include <stdexcept>
 #include <vector>
 
 namespace wa::json {
 
-Doc::Doc(std::string_view text) {
+Result<Doc> Doc::parse(std::string_view text) {
   yyjson_read_err err;
-  doc_ = yyjson_read_opts(const_cast<char*>(text.data()), text.size(), YYJSON_READ_NOFLAG, nullptr, &err);
-  if (!doc_) throw std::runtime_error(std::string("invalid JSON at byte ") + std::to_string(err.pos) + ": " + err.msg);
+  yyjson_doc* doc = yyjson_read_opts(const_cast<char*>(text.data()), text.size(), YYJSON_READ_NOFLAG, nullptr, &err);
+  if (!doc) return fail(std::string("invalid JSON at byte ") + std::to_string(err.pos) + ": " + err.msg, 400);
+  return Doc(doc);
 }
 
 Doc::~Doc() {
@@ -24,46 +26,57 @@ yyjson_val* get(yyjson_val* obj, std::string_view key) {
   return yyjson_obj_getn(obj, key.data(), key.size());
 }
 
-yyjson_val* require(yyjson_val* obj, std::string_view key) {
+Result<yyjson_val*> require(yyjson_val* obj, std::string_view key) {
   yyjson_val* v = get(obj, key);
-  if (!v) throw std::runtime_error("missing JSON field '" + std::string(key) + "'");
+  if (!v) return fail("missing JSON field '" + std::string(key) + "'", 400);
   return v;
 }
 
-std::string getString(yyjson_val* v) {
-  if (!yyjson_is_str(v)) throw std::runtime_error("expected a JSON string");
+Result<std::string> getString(yyjson_val* v) {
+  if (!yyjson_is_str(v)) return fail("expected a JSON string", 400);
   return std::string(yyjson_get_str(v), yyjson_get_len(v));
 }
 
-int64_t getInt(yyjson_val* v) {
+Result<int64_t> getInt(yyjson_val* v) {
   if (yyjson_is_sint(v)) return yyjson_get_sint(v);
   if (yyjson_is_uint(v)) return static_cast<int64_t>(yyjson_get_uint(v));
   if (yyjson_is_real(v)) return static_cast<int64_t>(yyjson_get_real(v));
-  throw std::runtime_error("expected a JSON number");
+  return fail("expected a JSON number", 400);
 }
 
-Bytes getBuffer(yyjson_val* v) {
-  if (isNullish(v)) return {};
-  if (yyjson_is_str(v)) return base64Decode(getString(v));
+Result<Bytes> getBuffer(yyjson_val* v) {
+  if (isNullish(v)) return Bytes{};
+  if (yyjson_is_str(v)) {
+    WA_TRY(text, getString(v));
+    return base64Decode(text);
+  }
   if (yyjson_is_arr(v)) {
     Bytes out;
-    forEachElement(v, [&](yyjson_val* e) { out.push_back(static_cast<uint8_t>(getInt(e))); });
+    std::optional<WaError> bad;
+    forEachElement(v, [&](yyjson_val* e) {
+      if (auto b = getInt(e)) out.push_back(static_cast<uint8_t>(*b));
+      else if (!bad) bad = b.error();
+    });
+    if (bad) return std::unexpected(*bad);
     return out;
   }
   if (yyjson_is_obj(v)) {
     if (yyjson_val* data = get(v, "data")) return getBuffer(data);
     std::vector<std::pair<long, uint8_t>> items;  // Uint8Array JSON: {"0":1,"1":2}
+    std::optional<WaError> bad;
     forEachMember(v, [&](std::string_view k, yyjson_val* e) {
       const auto index = parseInt(k);
-      if (!index) throw std::runtime_error("bad byte index: " + std::string(k));
-      items.emplace_back(static_cast<long>(*index), static_cast<uint8_t>(getInt(e)));
+      auto b = getInt(e);
+      if (index && b) items.emplace_back(static_cast<long>(*index), static_cast<uint8_t>(*b));
+      else if (!bad) bad = index ? b.error() : WaError("bad byte index: " + std::string(k), 400);
     });
+    if (bad) return std::unexpected(*bad);
     std::sort(items.begin(), items.end());
     Bytes out;
     for (auto& item : items) out.push_back(item.second);
     return out;
   }
-  throw std::runtime_error("expected a buffer in JSON");
+  return fail("expected a buffer in JSON", 400);
 }
 
 std::string toText(yyjson_val* v) {
@@ -75,8 +88,8 @@ std::string toText(yyjson_val* v) {
   return s;
 }
 
-bool getBool(yyjson_val* v) {
-  if (!yyjson_is_bool(v)) throw std::runtime_error("expected a JSON boolean");
+Result<bool> getBool(yyjson_val* v) {
+  if (!yyjson_is_bool(v)) return fail("expected a JSON boolean", 400);
   return yyjson_get_bool(v);
 }
 
@@ -106,8 +119,8 @@ yyjson_mut_val* Writer::copy(yyjson_val* v) {
   return out;
 }
 
-yyjson_mut_val* Writer::raw(std::string_view jsonText) {
-  Doc d(jsonText);
+Result<yyjson_mut_val*> Writer::raw(std::string_view jsonText) {
+  WA_TRY(d, Doc::parse(jsonText));
   return copy(d.root());
 }
 

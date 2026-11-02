@@ -33,7 +33,7 @@ uint8_t* outPtr(std::span<uint8_t> b) noexcept {
   return b.empty() ? &none : b.data();
 }
 
-[[noreturn]] void fail(const std::string& what, int rc = 0) {
+[[noreturn]] void mbedFail(const std::string& what, int rc = 0) {
   if (rc == 0) throw std::runtime_error(what);
   char code[16];
   std::snprintf(code, sizeof(code), "%04x", static_cast<unsigned>(-rc));
@@ -51,7 +51,7 @@ class Rng {
     static const char pers[] = "baileys-cpp";
     int rc = mbedtls_ctr_drbg_seed(&drbg_, mbedtls_entropy_func, &entropy_,
                                    reinterpret_cast<const unsigned char*>(pers), sizeof(pers) - 1);
-    if (rc != 0) fail("CTR-DRBG seed failed", rc);
+    if (rc != 0) mbedFail("CTR-DRBG seed failed", rc);
   }
   ~Rng() {
     mbedtls_ctr_drbg_free(&drbg_);
@@ -64,7 +64,7 @@ class Rng {
     while (n > 0) {
       size_t chunk = n < MBEDTLS_CTR_DRBG_MAX_REQUEST ? n : MBEDTLS_CTR_DRBG_MAX_REQUEST;
       int rc = mbedtls_ctr_drbg_random(&drbg_, out, chunk);
-      if (rc != 0) fail("CTR-DRBG random failed", rc);
+      if (rc != 0) mbedFail("CTR-DRBG random failed", rc);
       out += chunk;
       n -= chunk;
     }
@@ -83,7 +83,7 @@ Rng& rng() {
 
 const mbedtls_md_info_t* md(mbedtls_md_type_t t) {
   const mbedtls_md_info_t* info = mbedtls_md_info_from_type(t);
-  if (!info) fail("digest not available in this mbedTLS build");
+  if (!info) mbedFail("digest not available in this mbedTLS build");
   return info;
 }
 
@@ -91,30 +91,30 @@ Bytes digest(mbedtls_md_type_t t, const Bytes& data) {
   const mbedtls_md_info_t* info = md(t);
   Bytes out(mbedtls_md_get_size(info));
   int rc = mbedtls_md(info, inPtr(data), data.size(), out.data());
-  if (rc != 0) fail("digest failed", rc);
+  if (rc != 0) mbedFail("digest failed", rc);
   return out;
 }
 
 void checkKey(const Bytes& key) {
-  if (key.size() != 32) fail("AES-256 key must be 32 bytes");
+  if (key.size() != 32) mbedFail("AES-256 key must be 32 bytes");
 }
 
-// AES-256-CBC through the generic cipher layer (it implements PKCS#7).
-Bytes aesCbc(const Bytes& in, const Bytes& key, const Bytes& iv, mbedtls_operation_t op) {
+// AES-256-CBC through the generic cipher layer (it implements PKCS#7); the mbedTLS
+// result, `out` on success.
+int aesCbc(const Bytes& in, const Bytes& key, const Bytes& iv, mbedtls_operation_t op, Bytes& out) {
   checkKey(key);
-  if (iv.size() != 16) fail("AES-CBC IV must be 16 bytes");
+  if (iv.size() != 16) mbedFail("AES-CBC IV must be 16 bytes");
   mbedtls_cipher_context_t ctx;
   mbedtls_cipher_init(&ctx);
-  Bytes out(in.size() + 16);
+  out.assign(in.size() + 16, 0);
   size_t olen = 0;
   int rc = mbedtls_cipher_setup(&ctx, mbedtls_cipher_info_from_type(MBEDTLS_CIPHER_AES_256_CBC));
   if (rc == 0) rc = mbedtls_cipher_setkey(&ctx, key.data(), 256, op);
   if (rc == 0) rc = mbedtls_cipher_set_padding_mode(&ctx, MBEDTLS_PADDING_PKCS7);
   if (rc == 0) rc = mbedtls_cipher_crypt(&ctx, iv.data(), iv.size(), inPtr(in), in.size(), out.data(), &olen);
   mbedtls_cipher_free(&ctx);
-  if (rc != 0) fail(op == MBEDTLS_ENCRYPT ? "AES-CBC encrypt failed" : "AES-CBC decrypt failed", rc);
-  out.resize(olen);
-  return out;
+  out.resize(rc == 0 ? olen : 0);
+  return rc;
 }
 
 }  // namespace
@@ -127,12 +127,12 @@ Bytes randomBytes(size_t n) {
 
 Bytes sha256(const Bytes& data) {
   Bytes out(32);
-  if (int rc = mbedtls_sha256(inPtr(data), data.size(), out.data(), 0); rc != 0) fail("SHA-256 failed", rc);
+  if (int rc = mbedtls_sha256(inPtr(data), data.size(), out.data(), 0); rc != 0) mbedFail("SHA-256 failed", rc);
   return out;
 }
 Bytes sha512(const Bytes& data) {
   Bytes out(64);
-  if (int rc = mbedtls_sha512(inPtr(data), data.size(), out.data(), 0); rc != 0) fail("SHA-512 failed", rc);
+  if (int rc = mbedtls_sha512(inPtr(data), data.size(), out.data(), 0); rc != 0) mbedFail("SHA-512 failed", rc);
   return out;
 }
 Bytes md5(const Bytes& data) { return digest(MBEDTLS_MD_MD5, data); }
@@ -155,14 +155,14 @@ void startWithPad(mbedtls_sha256_context* c, const uint8_t k[64], uint8_t x) {
   int rc = mbedtls_sha256_starts(c, 0);
   if (rc == 0) rc = mbedtls_sha256_update(c, pad, sizeof pad);
   mbedtls_platform_zeroize(pad, sizeof pad);
-  if (rc != 0) fail("HMAC-SHA256 setup failed", rc);
+  if (rc != 0) mbedFail("HMAC-SHA256 setup failed", rc);
 }
 }  // namespace
 
 HmacSha256::HmacSha256(std::span<const uint8_t> key) {
   uint8_t k[64] = {};  // RFC 2104: longer keys are hashed, shorter ones zero-padded
   if (key.size() > sizeof k) {
-    if (int rc = mbedtls_sha256(key.data(), key.size(), k, 0); rc != 0) fail("HMAC-SHA256 key hash failed", rc);
+    if (int rc = mbedtls_sha256(key.data(), key.size(), k, 0); rc != 0) mbedFail("HMAC-SHA256 key hash failed", rc);
   } else {
     std::copy(key.begin(), key.end(), k);
   }
@@ -193,7 +193,7 @@ Bytes HmacSha256::mac(std::initializer_list<std::span<const uint8_t>> parts) con
   if (rc == 0) rc = mbedtls_sha256_finish(&c, out.data());
   mbedtls_sha256_free(&c);
   mbedtls_platform_zeroize(innerHash, sizeof innerHash);
-  if (rc != 0) fail("HMAC-SHA256 failed", rc);
+  if (rc != 0) mbedFail("HMAC-SHA256 failed", rc);
   return out;
 }
 
@@ -209,21 +209,21 @@ Bytes hmacSha1(std::span<const uint8_t> key, std::initializer_list<std::span<con
     if (rc == 0 && !p.empty()) rc = mbedtls_md_hmac_update(&ctx, p.data(), p.size());
   if (rc == 0) rc = mbedtls_md_hmac_finish(&ctx, out.data());
   mbedtls_md_free(&ctx);
-  if (rc != 0) fail("HMAC-SHA1 failed", rc);
+  if (rc != 0) mbedFail("HMAC-SHA1 failed", rc);
   return out;
 }
 
 Bytes hmacSha512(const Bytes& key, const Bytes& data) {
   Bytes out(64);
   int rc = mbedtls_md_hmac(md(MBEDTLS_MD_SHA512), inPtr(key), key.size(), inPtr(data), data.size(), out.data());
-  if (rc != 0) fail("HMAC-SHA512 failed", rc);
+  if (rc != 0) mbedFail("HMAC-SHA512 failed", rc);
   return out;
 }
 
 // RFC 5869 (an empty IKM is allowed: Baileys' finishInit uses one). An empty
 // salt is HashLen zeros, which HMAC pads to the same key block anyway.
 Bytes hkdf(const Bytes& ikm, size_t length, const Bytes& salt, const Bytes& info) {
-  if (length > 255 * 32) fail("HKDF output too long");
+  if (length > 255 * 32) mbedFail("HKDF output too long");
   const HmacSha256 prk(HmacSha256(salt).mac(ikm));
   Bytes out;
   out.reserve(length);
@@ -246,13 +246,13 @@ Bytes aesGcmEncrypt(const Bytes& plaintext, const Bytes& key, const Bytes& iv, c
     rc = mbedtls_gcm_crypt_and_tag(&ctx, MBEDTLS_GCM_ENCRYPT, plaintext.size(), iv.data(), iv.size(), inPtr(aad),
                                    aad.size(), inPtr(plaintext), out.data(), kGcmTagLen, out.data() + plaintext.size());
   mbedtls_gcm_free(&ctx);
-  if (rc != 0) fail("AES-GCM encrypt failed", rc);
+  if (rc != 0) mbedFail("AES-GCM encrypt failed", rc);
   return out;
 }
 
-Bytes aesGcmDecrypt(const Bytes& ciphertext, const Bytes& key, const Bytes& iv, const Bytes& aad) {
+Result<Bytes> aesGcmDecrypt(const Bytes& ciphertext, const Bytes& key, const Bytes& iv, const Bytes& aad) {
   checkKey(key);
-  if (ciphertext.size() < kGcmTagLen) fail("ciphertext too short for GCM tag");
+  if (ciphertext.size() < kGcmTagLen) return wa::fail("ciphertext too short for GCM tag", 400, "crypto");
   const size_t ctLen = ciphertext.size() - kGcmTagLen;
   mbedtls_gcm_context ctx;
   mbedtls_gcm_init(&ctx);
@@ -262,14 +262,14 @@ Bytes aesGcmDecrypt(const Bytes& ciphertext, const Bytes& key, const Bytes& iv, 
     rc = mbedtls_gcm_auth_decrypt(&ctx, ctLen, iv.data(), iv.size(), inPtr(aad), aad.size(), ciphertext.data() + ctLen,
                                   kGcmTagLen, ciphertext.data(), outPtr(out));
   mbedtls_gcm_free(&ctx);
-  if (rc == MBEDTLS_ERR_GCM_AUTH_FAILED) fail("AES-GCM decrypt: authentication tag mismatch");
-  if (rc != 0) fail("AES-GCM decrypt failed", rc);
+  if (rc == MBEDTLS_ERR_GCM_AUTH_FAILED) return wa::fail("AES-GCM decrypt: authentication tag mismatch", 400, "crypto");
+  if (rc != 0) mbedFail("AES-GCM decrypt failed", rc);
   return out;
 }
 
 Bytes aesCtr(const Bytes& data, const Bytes& key, const Bytes& iv) {
-  if (key.size() != 16 && key.size() != 32) fail("AES-CTR key must be 16 or 32 bytes");
-  if (iv.size() != 16) fail("AES-CTR IV must be 16 bytes");
+  if (key.size() != 16 && key.size() != 32) mbedFail("AES-CTR key must be 16 or 32 bytes");
+  if (iv.size() != 16) mbedFail("AES-CTR IV must be 16 bytes");
   mbedtls_cipher_context_t ctx;
   mbedtls_cipher_init(&ctx);
   Bytes out(data.size() + 16);
@@ -280,7 +280,7 @@ Bytes aesCtr(const Bytes& data, const Bytes& key, const Bytes& iv) {
   if (rc == 0) rc = mbedtls_cipher_setkey(&ctx, key.data(), aes128 ? 128 : 256, MBEDTLS_ENCRYPT);
   if (rc == 0) rc = mbedtls_cipher_crypt(&ctx, iv.data(), iv.size(), inPtr(data), data.size(), out.data(), &olen);
   mbedtls_cipher_free(&ctx);
-  if (rc != 0) fail("AES-CTR failed", rc);
+  if (rc != 0) mbedFail("AES-CTR failed", rc);
   out.resize(olen);
   return out;
 }
@@ -289,21 +289,25 @@ Bytes pbkdf2Sha256(const Bytes& password, const Bytes& salt, uint32_t iterations
   Bytes out(length);
   int rc = mbedtls_pkcs5_pbkdf2_hmac_ext(MBEDTLS_MD_SHA256, inPtr(password), password.size(), inPtr(salt), salt.size(),
                                          iterations, static_cast<uint32_t>(length), outPtr(out));
-  if (rc != 0) fail("PBKDF2 failed", rc);
+  if (rc != 0) mbedFail("PBKDF2 failed", rc);
   return out;
 }
 
 Bytes aesCbcEncrypt(const Bytes& plaintext, const Bytes& key, const Bytes& iv) {
-  return aesCbc(plaintext, key, iv, MBEDTLS_ENCRYPT);
+  Bytes out;
+  if (int rc = aesCbc(plaintext, key, iv, MBEDTLS_ENCRYPT, out)) mbedFail("AES-CBC encrypt failed", rc);
+  return out;
 }
 
-Bytes aesCbcDecrypt(const Bytes& ciphertext, const Bytes& key, const Bytes& iv) {
-  return aesCbc(ciphertext, key, iv, MBEDTLS_DECRYPT);
+Result<Bytes> aesCbcDecrypt(const Bytes& ciphertext, const Bytes& key, const Bytes& iv) {
+  Bytes out;
+  if (aesCbc(ciphertext, key, iv, MBEDTLS_DECRYPT, out) != 0) return wa::fail("AES-CBC decrypt failed (bad padding?)", 400, "crypto");
+  return out;
 }
 
 AesCbcStream::AesCbcStream(const Bytes& key, const Bytes& iv, bool encrypt, bool padding) {
   checkKey(key);
-  if (iv.size() != 16) fail("AES-CBC IV must be 16 bytes");
+  if (iv.size() != 16) mbedFail("AES-CBC IV must be 16 bytes");
   auto* ctx = new mbedtls_cipher_context_t;
   mbedtls_cipher_init(ctx);
   ctx_ = ctx;
@@ -315,7 +319,7 @@ AesCbcStream::AesCbcStream(const Bytes& key, const Bytes& iv, bool encrypt, bool
   if (rc != 0) {
     mbedtls_cipher_free(ctx);
     delete ctx;
-    fail("AES-CBC setup failed", rc);
+    mbedFail("AES-CBC setup failed", rc);
   }
 }
 
@@ -331,17 +335,16 @@ Bytes AesCbcStream::update(std::span<const uint8_t> input) {
   auto* ctx = static_cast<mbedtls_cipher_context_t*>(ctx_);
   Bytes out(len + 16);
   size_t olen = 0;
-  if (len && mbedtls_cipher_update(ctx, data, len, out.data(), &olen) != 0) fail("AES-CBC update failed");
+  if (len && mbedtls_cipher_update(ctx, data, len, out.data(), &olen) != 0) mbedFail("AES-CBC update failed");
   out.resize(olen);
   return out;
 }
 
-Bytes AesCbcStream::finish() {
+Result<Bytes> AesCbcStream::finish() {
   auto* ctx = static_cast<mbedtls_cipher_context_t*>(ctx_);
   Bytes out(16);
   size_t olen = 0;
-  const int rc = mbedtls_cipher_finish(ctx, out.data(), &olen);
-  if (rc != 0) fail("AES-CBC finish failed (bad padding?)", rc);
+  if (mbedtls_cipher_finish(ctx, out.data(), &olen) != 0) return wa::fail("AES-CBC finish failed (bad padding?)", 400, "crypto");
   out.resize(olen);
   return out;
 }
@@ -355,7 +358,7 @@ Sha256Stream::Sha256Stream(const Bytes* hmacKey) : hmac_(hmacKey != nullptr) {
   if (rc != 0) {
     mbedtls_md_free(ctx);
     delete ctx;
-    fail("SHA-256 setup failed", rc);
+    mbedFail("SHA-256 setup failed", rc);
   }
 }
 
@@ -370,14 +373,14 @@ void Sha256Stream::update(std::span<const uint8_t> data) {
   if (data.empty()) return;
   const int rc =
       hmac_ ? mbedtls_md_hmac_update(ctx, data.data(), data.size()) : mbedtls_md_update(ctx, data.data(), data.size());
-  if (rc != 0) fail("SHA-256 update failed", rc);
+  if (rc != 0) mbedFail("SHA-256 update failed", rc);
 }
 
 Bytes Sha256Stream::digest() {
   auto* ctx = static_cast<mbedtls_md_context_t*>(ctx_);
   Bytes out(32);
   const int rc = hmac_ ? mbedtls_md_hmac_finish(ctx, out.data()) : mbedtls_md_finish(ctx, out.data());
-  if (rc != 0) fail("SHA-256 finish failed", rc);
+  if (rc != 0) mbedFail("SHA-256 finish failed", rc);
   return out;
 }
 

@@ -1917,18 +1917,18 @@ TEST(E2E, PairsWithPairingCode) {
     // the phone opens the key bundle and derives the same ADV secret
     const Bytes bundle = *binary::getChildBuffer(reg, "link_code_pairing_wrapped_key_bundle");
     const Bytes salt(bundle.begin(), bundle.begin() + 32), iv(bundle.begin() + 32, bundle.begin() + 44);
-    const Bytes companionShared = crypto::sharedKey(phoneEph.priv, companionEphPub);
+    const Bytes companionShared = crypto::sharedKey(phoneEph.priv, companionEphPub).value();
     const std::string info = "link_code_pairing_key_bundle_encryption_key";
     const Bytes plain =
         crypto::aesGcmDecrypt(Bytes(bundle.begin() + 44, bundle.end()),
-                              crypto::hkdf(companionShared, 32, salt, Bytes(info.begin(), info.end())), iv, {});
+                              crypto::hkdf(companionShared, 32, salt, Bytes(info.begin(), info.end())), iv, {}).value();
     ASSERT_EQ(plain.size(), 96u);
     EXPECT_EQ(Bytes(plain.begin(), plain.begin() + 32), companionIdentityPub);
     EXPECT_EQ(Bytes(plain.begin() + 32, plain.begin() + 64), phoneIdentity.pub);
     const Bytes random(plain.begin() + 64, plain.end());
     const std::string advInfo = "adv_secret";
     advSecret =
-        crypto::hkdf(cat({companionShared, crypto::sharedKey(phoneIdentity.priv, companionIdentityPub), random}), 32,
+        crypto::hkdf(cat({companionShared, crypto::sharedKey(phoneIdentity.priv, companionIdentityPub).value(), random}), 32,
                      {}, Bytes(advInfo.begin(), advInfo.end()));
   }
   auto c = sock->creds();
@@ -2204,7 +2204,7 @@ TEST(E2E, SocketUtilities) {
 
   wam::BinaryInfo info;
   info.events.push_back({"WamDroppedEvent", {{"droppedEventCode", int64_t(1)}}, {}});
-  const Bytes wamBuf = wam::encodeWAM(info);
+  const Bytes wamBuf = wam::encodeWAM(info).value();
   sock->sendWAMBuffer(wamBuf);
   auto stats = server.waitForNode([](const BinaryNode& n) { return binary::attrOr(n, "xmlns") == "w:stats"; });
   ASSERT_TRUE(stats);

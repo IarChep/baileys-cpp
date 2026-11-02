@@ -6,6 +6,7 @@
 
 #include "wa_proto.h"
 #include "binary/node.h"
+#include "wa_error.h"
 
 // Port of Baileys/src/WABinary/generic-utils.ts (+ small attr helpers).
 namespace wa::binary {
@@ -30,7 +31,7 @@ namespace wa::binary {
 [[nodiscard]] std::optional<uint64_t> getChildUInt(const BinaryNode& node, std::string_view tag, size_t length);
 
 // Throws WaError(text, code) when the node has an <error code=.. text=../> child.
-void assertNodeErrorFree(const BinaryNode& node);
+[[nodiscard]] Result<void> assertNodeErrorFree(const BinaryNode& node);
 
 // <tag name|config_code=.. value|config_value=../> children -> map
 [[nodiscard]] std::map<std::string, std::string> reduceToDictionary(const BinaryNode& node, std::string_view tag);

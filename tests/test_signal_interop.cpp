@@ -54,9 +54,9 @@ class JsPeer {
   // Sends {"cmd": cmd, ...fields}; returns the response text (throws on ok=false).
   struct Response {
     json::Doc doc;
-    std::string str(const char* k) const { return json::getString(json::require(doc.root(), k)); }
+    std::string str(const char* k) const { return json::getString(json::require(doc.root(), k).value()).value(); }
     Bytes bytes(const char* k) const { return base64Decode(str(k)); }
-    int64_t num(const char* k) const { return json::getInt(json::require(doc.root(), k)); }
+    int64_t num(const char* k) const { return json::getInt(json::require(doc.root(), k).value()).value(); }
   };
   Response call(const std::string& cmd, std::initializer_list<std::pair<const char*, std::string>> strings = {},
                 std::initializer_list<std::pair<const char*, int64_t>> ints = {}, const char* rawKey = nullptr,
@@ -76,8 +76,8 @@ class JsPeer {
       if (!reply.empty() && reply.back() == '\n') break;
     }
     if (reply.empty()) throw std::runtime_error("peer exited");
-    Response r{json::Doc(reply)};
-    if (!json::getBool(json::require(r.doc.root(), "ok"))) throw std::runtime_error("peer error: " + r.str("error"));
+    Response r{json::Doc::parse(reply).value()};
+    if (!json::getBool(json::require(r.doc.root(), "ok").value()).value()) throw std::runtime_error("peer error: " + r.str("error"));
     return r;
   }
 
@@ -150,15 +150,15 @@ TEST_F(SignalInterop, CppInitiatesSessionWithJs) {
   auto bundleRes = js.call("bundle");
   yyjson_val* r = bundleRes.doc.root();
   PreKeyBundle bundle;
-  bundle.registrationId = static_cast<uint32_t>(json::getInt(json::require(r, "registrationId")));
-  bundle.identityKey = base64Decode(json::getString(json::require(r, "identityKey")));
-  yyjson_val* spk = json::require(r, "signedPreKey");
-  bundle.signedPreKey = {static_cast<uint32_t>(json::getInt(json::require(spk, "keyId"))),
-                         base64Decode(json::getString(json::require(spk, "publicKey"))),
-                         base64Decode(json::getString(json::require(spk, "signature")))};
-  yyjson_val* pk = json::require(r, "preKey");
-  bundle.preKey = PreKeyBundle::OneTimePreKey{static_cast<uint32_t>(json::getInt(json::require(pk, "keyId"))),
-                                              base64Decode(json::getString(json::require(pk, "publicKey")))};
+  bundle.registrationId = static_cast<uint32_t>(json::getInt(json::require(r, "registrationId").value()).value());
+  bundle.identityKey = base64Decode(json::getString(json::require(r, "identityKey").value()).value());
+  yyjson_val* spk = json::require(r, "signedPreKey").value();
+  bundle.signedPreKey = {static_cast<uint32_t>(json::getInt(json::require(spk, "keyId").value()).value()),
+                         base64Decode(json::getString(json::require(spk, "publicKey").value()).value()),
+                         base64Decode(json::getString(json::require(spk, "signature").value()).value())};
+  yyjson_val* pk = json::require(r, "preKey").value();
+  bundle.preKey = PreKeyBundle::OneTimePreKey{static_cast<uint32_t>(json::getInt(json::require(pk, "keyId").value()).value()),
+                                              base64Decode(json::getString(json::require(pk, "publicKey").value()).value())};
 
   SessionBuilder(cpp, ProtocolAddress::from(jsAddr)).initOutgoing(bundle);
   SessionCipher c(cpp, ProtocolAddress::from(jsAddr));

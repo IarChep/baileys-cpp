@@ -3,9 +3,11 @@
 #include <span>
 
 #include "common.h"
+#include "wa_error.h"
 
-// Symmetric primitives over mbedTLS. Every function throws std::runtime_error
-// on failure (including authentication/padding failures on decrypt).
+// Symmetric primitives over mbedTLS. Decrypting data that came from elsewhere can fail
+// (authentication, padding, length): those are errors 400 ("crypto"). Anything else
+// failing (mbedTLS itself, a key or IV of the wrong size from our own code) throws.
 namespace wa::crypto {
 [[nodiscard]] Bytes randomBytes(size_t n);  // CSPRNG (mbedTLS CTR-DRBG, thread-safe)
 [[nodiscard]] Bytes sha256(const Bytes& data);
@@ -18,10 +20,10 @@ namespace wa::crypto {
 [[nodiscard]] Bytes hkdf(const Bytes& ikm, size_t length, const Bytes& salt, const Bytes& info);
 // AES-256-GCM; 16-byte tag appended to ciphertext (matches Baileys aesEncryptGCM)
 [[nodiscard]] Bytes aesGcmEncrypt(const Bytes& plaintext, const Bytes& key, const Bytes& iv, const Bytes& aad);
-[[nodiscard]] Bytes aesGcmDecrypt(const Bytes& ciphertext, const Bytes& key, const Bytes& iv, const Bytes& aad);
+[[nodiscard]] Result<Bytes> aesGcmDecrypt(const Bytes& ciphertext, const Bytes& key, const Bytes& iv, const Bytes& aad);
 // AES-256-CBC with PKCS#7 padding (Node's 'aes-256-cbc' default; Signal messages)
 [[nodiscard]] Bytes aesCbcEncrypt(const Bytes& plaintext, const Bytes& key, const Bytes& iv);
-[[nodiscard]] Bytes aesCbcDecrypt(const Bytes& ciphertext, const Bytes& key, const Bytes& iv);
+[[nodiscard]] Result<Bytes> aesCbcDecrypt(const Bytes& ciphertext, const Bytes& key, const Bytes& iv);
 // AES-CTR with a 128-bit big-endian counter (encrypt == decrypt): AES-256 for a
 // 32-byte key (Baileys aesEncryptCTR / aesDecryptCTR), AES-128 for a 16-byte one (SRTP)
 [[nodiscard]] Bytes aesCtr(const Bytes& data, const Bytes& key, const Bytes& iv);
@@ -59,7 +61,7 @@ class AesCbcStream {
   AesCbcStream(const AesCbcStream&) = delete;
   AesCbcStream& operator=(const AesCbcStream&) = delete;
   [[nodiscard]] Bytes update(std::span<const uint8_t> input);
-  Bytes finish();
+  [[nodiscard]] Result<Bytes> finish();  // bad padding: error 400
 
  private:
   void* ctx_;  // mbedtls_cipher_context_t

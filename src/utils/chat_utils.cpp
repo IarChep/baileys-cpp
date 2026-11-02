@@ -66,9 +66,9 @@ class LtHashGenerator {
 
 std::vector<std::string> parseIndex(const std::string& text) {
   std::vector<std::string> out;
-  json::Doc d(text);
+  json::Doc d = orThrow(json::Doc::parse(text));
   json::forEachElement(d.root(), [&](yyjson_val* v) {
-    if (yyjson_is_str(v)) out.push_back(json::getString(v));
+    if (yyjson_is_str(v)) out.push_back(orThrow(json::getString(v)));
     else if (yyjson_is_null(v)) out.emplace_back("");
     else out.push_back(json::toText(v));
   });
@@ -132,14 +132,14 @@ std::string LTHashState::toJson() const {
 }
 
 LTHashState LTHashState::fromJson(std::string_view text) {
-  json::Doc d(text);
+  json::Doc d = orThrow(json::Doc::parse(text));
   LTHashState s;
   yyjson_val* v = json::get(d.root(), "version");
-  s.version = yyjson_is_num(v) ? json::getInt(v) : 0;  // ensureLTHashStateVersion
-  s.hash = json::getBuffer(json::get(d.root(), "hash"));
+  s.version = yyjson_is_num(v) ? orThrow(json::getInt(v)) : 0;  // ensureLTHashStateVersion
+  s.hash = orThrow(json::getBuffer(json::get(d.root(), "hash")));
   if (s.hash.empty()) s.hash = Bytes(128, 0);
   json::forEachMember(json::get(d.root(), "indexValueMap"), [&](std::string_view k, yyjson_val* e) {
-    s.indexValueMap[std::string(k)] = json::getBuffer(json::get(e, "valueMac"));
+    s.indexValueMap[std::string(k)] = orThrow(json::getBuffer(json::get(e, "valueMac")));
   });
   return s;
 }
@@ -186,7 +186,7 @@ Bytes aesEncryptPrefixedIv(const Bytes& plain, const Bytes& key) {
 
 Bytes aesDecryptPrefixedIv(const Bytes& data, const Bytes& key) {
   if (data.size() < 16) throw WaError("ciphertext too short");
-  return crypto::aesCbcDecrypt(Bytes(data.begin() + 16, data.end()), key, Bytes(data.begin(), data.begin() + 16));
+  return orThrow(crypto::aesCbcDecrypt(Bytes(data.begin() + 16, data.end()), key, Bytes(data.begin(), data.begin() + 16)));
 }
 
 // ---------------------------------------------------------------- mutation map

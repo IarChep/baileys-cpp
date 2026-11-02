@@ -112,10 +112,10 @@ Bytes signalPubKey(const Bytes& pub32) {
   return out;
 }
 
-Bytes rawPubKey(const Bytes& pub) {
+Result<Bytes> rawPubKey(const Bytes& pub) {
   if (pub.size() == 33 && pub[0] == 0x05) return Bytes(pub.begin() + 1, pub.end());
   if (pub.size() == 32) return pub;
-  throw std::runtime_error("Invalid public key");
+  return fail("Invalid public key", 400, "crypto");
 }
 
 // [k]9 on the Montgomery curve. Monocypher: [k]B on Edwards (fixed-base
@@ -143,8 +143,8 @@ KeyPair generateKeyPair() {
   return kp;
 }
 
-Bytes sharedKey(const Bytes& priv, const Bytes& pub) {
-  Bytes theirs = rawPubKey(pub);
+Result<Bytes> sharedKey(const Bytes& priv, const Bytes& pub) {
+  WA_TRY(theirs, rawPubKey(pub));
   Secret k;
   loadPriv(k, priv);
   Bytes out(32);
@@ -159,7 +159,7 @@ Bytes sharedKey(const Bytes& priv, const Bytes& pub) {
   const bool zero = acc == 0;
 #endif
   // All-zero output = low-order peer key; Node's diffieHellman rejects it too.
-  if (zero) throw std::runtime_error("Invalid public key (low order point)");
+  if (zero) return fail("Invalid public key (low order point)", 400, "crypto");
   return out;
 }
 
@@ -212,7 +212,9 @@ Bytes sign(const Bytes& priv, const Bytes& msg) {
 // with the sign bit taken from the signature, then plain Ed25519 verification.
 bool verify(const Bytes& pub, const Bytes& msg, const Bytes& sig) {
   if (sig.size() != 64) return false;
-  Bytes u = rawPubKey(pub);
+  auto raw = rawPubKey(pub);
+  if (!raw) return false;
+  Bytes& u = *raw;
   uint8_t A[32];
   toEdwards(A, u.data());
   A[31] |= sig[63] & 0x80;

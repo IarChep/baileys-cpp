@@ -23,7 +23,7 @@ namespace {
 std::string readAll(const std::filesystem::path& p) { return *auth::readFile(p); }
 
 bool jsonEqual(const std::string& a, const std::string& b) {
-  json::Doc da(a), db(b);
+  json::Doc da = json::Doc::parse(a).value(), db = json::Doc::parse(b).value();
   return yyjson_equals(da.root(), db.root());
 }
 
@@ -36,10 +36,10 @@ std::filesystem::path freshDir(const char* name) {
 
 // Writes the auth folder Baileys produced (tests/interop/vectors.json).
 std::filesystem::path baileysFolder() {
-  static json::Doc vectors(readAll(WA_INTEROP_DIR "/vectors.json"));
+  static json::Doc vectors = json::Doc::parse(readAll(WA_INTEROP_DIR "/vectors.json")).value();
   auto dir = freshDir("wa_baileys_auth");
-  json::forEachMember(json::require(vectors.root(), "authFolder"), [&](std::string_view name, yyjson_val* v) {
-    writeFileAtomic(dir / std::string(name), json::getString(v));
+  json::forEachMember(json::require(vectors.root(), "authFolder").value(), [&](std::string_view name, yyjson_val* v) {
+    writeFileAtomic(dir / std::string(name), json::getString(v).value());
   });
   return dir;
 }
@@ -233,24 +233,24 @@ TEST(AuthState, BaileysReadsFolderWrittenByCpp) {
   char buf[4096];
   while (size_t n = fread(buf, 1, sizeof(buf), p)) out.append(buf, n);
   pclose(p);
-  json::Doc seen(out);
+  json::Doc seen = json::Doc::parse(out).value();
   MultiFileAuthState ours(dir);
   const AuthCreds& c = ours.state().creds;
   yyjson_val* r = seen.root();
-  EXPECT_EQ(json::getString(json::require(json::require(r, "me"), "id")), c.me->id);
-  EXPECT_TRUE(json::getBool(json::require(r, "registered")));
-  EXPECT_EQ(json::getString(json::require(r, "noisePub")), base64Encode(c.noiseKey.pub));
-  EXPECT_EQ(json::getString(json::require(r, "identityPub")), base64Encode(c.signedIdentityKey.pub));
-  EXPECT_EQ(json::getString(json::require(r, "signedPreKeySig")), base64Encode(c.signedPreKey.signature));
-  EXPECT_EQ(json::getString(json::require(r, "routingInfo")), base64Encode(*c.routingInfo));
+  EXPECT_EQ(json::getString(json::require(json::require(r, "me").value(), "id").value()).value(), c.me->id);
+  EXPECT_TRUE(json::getBool(json::require(r, "registered").value()).value());
+  EXPECT_EQ(json::getString(json::require(r, "noisePub").value()).value(), base64Encode(c.noiseKey.pub));
+  EXPECT_EQ(json::getString(json::require(r, "identityPub").value()).value(), base64Encode(c.signedIdentityKey.pub));
+  EXPECT_EQ(json::getString(json::require(r, "signedPreKeySig").value()).value(), base64Encode(c.signedPreKey.signature));
+  EXPECT_EQ(json::getString(json::require(r, "routingInfo").value()).value(), base64Encode(*c.routingInfo));
   proto::ADVSignedDeviceIdentity account;
   ASSERT_TRUE(account.ParseFromArray(c.account->data(), static_cast<int>(c.account->size())));
-  EXPECT_EQ(json::getString(json::require(r, "accountDetails")),
+  EXPECT_EQ(json::getString(json::require(r, "accountDetails").value()).value(),
             base64Encode(Bytes(account.details().begin(), account.details().end())));
-  EXPECT_EQ(json::getString(json::require(json::require(r, "signalIdentity"), "name")), "123456789:12@lid");
-  EXPECT_EQ(json::getString(json::require(r, "lid")), "123456789");
-  EXPECT_TRUE(json::getBool(json::require(r, "sessionOpen")));
-  EXPECT_FALSE(json::isNullish(json::require(r, "preKey1Pub")));
+  EXPECT_EQ(json::getString(json::require(json::require(r, "signalIdentity").value(), "name").value()).value(), "123456789:12@lid");
+  EXPECT_EQ(json::getString(json::require(r, "lid").value()).value(), "123456789");
+  EXPECT_TRUE(json::getBool(json::require(r, "sessionOpen").value()).value());
+  EXPECT_FALSE(json::isNullish(json::require(r, "preKey1Pub").value()));
   std::filesystem::remove_all(dir);
 }
 

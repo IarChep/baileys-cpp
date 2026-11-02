@@ -1047,10 +1047,8 @@ void MessagesRecvSocket::handleMexNotification(const BinaryNode& n) {
     handleLegacyMexNewsletterNotification(n);
     return;
   }
-  std::optional<json::Doc> doc;
-  try {
-    doc.emplace(contentText(*updateNode));
-  } catch (const std::exception& e) {
+  auto doc = json::Doc::parse(contentText(*updateNode));
+  if (!doc) {
     log::error("failed to parse mex notification JSON for " + opName);
     return;
   }
@@ -1075,9 +1073,9 @@ void MessagesRecvSocket::handleMexNotification(const BinaryNode& n) {
     if (t.isActive) {
       yyjson_val* ends = json::get(payload, "time_enforcement_ends");
       t.timeEnforcementEndsMs =
-          yyjson_is_str(ends) ? toInt(json::getString(ends)) * 1000 : utils::unixTimestampMs() + 60'000;
+          yyjson_is_str(ends) ? toInt(orThrow(json::getString(ends))) * 1000 : utils::unixTimestampMs() + 60'000;
       yyjson_val* et = json::get(payload, "enforcement_type");
-      if (yyjson_is_str(et)) t.enforcementType = json::getString(et);
+      if (yyjson_is_str(et)) t.enforcementType = orThrow(json::getString(et));
     }
     ConnectionUpdate u;
     u.reachoutTimeLock = t;
@@ -1105,16 +1103,14 @@ void MessagesRecvSocket::handleLegacyMexNewsletterNotification(const BinaryNode&
     log::warn("invalid mex newsletter notification");
     return;
   }
-  std::optional<json::Doc> doc;
-  try {
-    doc.emplace(contentText(*payloadNode));
-  } catch (...) {
+  auto doc = json::Doc::parse(contentText(*payloadNode));
+  if (!doc) {
     log::error("failed to parse mex newsletter notification");
     return;
   }
   yyjson_val* root = doc->root();
   std::string operation;
-  if (auto* op = json::get(root, "operation"); yyjson_is_str(op)) operation = json::getString(op);
+  if (auto* op = json::get(root, "operation"); yyjson_is_str(op)) operation = orThrow(json::getString(op));
   else operation = attrOr(*payloadNode, "op_name");
   yyjson_val* updates = json::get(root, "updates");
   std::vector<yyjson_val*> list;
@@ -1129,7 +1125,7 @@ void MessagesRecvSocket::handleLegacyMexNewsletterNotification(const BinaryNode&
   }
   auto str = [](yyjson_val* v, const char* k) {
     yyjson_val* x = json::get(v, k);
-    return yyjson_is_str(x) ? json::getString(x) : std::string();
+    return yyjson_is_str(x) ? orThrow(json::getString(x)) : std::string();
   };
 
   if (operation == "NotificationNewsletterUpdate") {
@@ -1147,7 +1143,7 @@ void MessagesRecvSocket::handleLegacyMexNewsletterNotification(const BinaryNode&
       const std::string lid = str(u, "jid");
       std::vector<signal::LIDMapping> mappings;
       json::forEachElement(json::get(u, "added_profiles"), [&](yyjson_val* p) {
-        std::string pn = yyjson_is_str(p) ? json::getString(p) : str(p, "pn");
+        std::string pn = yyjson_is_str(p) ? orThrow(json::getString(p)) : str(p, "pn");
         if (pn.empty() && !yyjson_is_str(p)) pn = str(p, "jid");
         if (!lid.empty() && !pn.empty()) {
           ev.emit(LidMappingUpdate{lid, pn});

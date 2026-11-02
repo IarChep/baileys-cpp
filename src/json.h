@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "common.h"
+#include "wa_error.h"
 
 // Thin C++ layer over yyjson (C99, used for its size and speed on mobile).
 // yyjson keeps object members in document order, which the Signal records rely
@@ -15,9 +16,11 @@ namespace wa::json {
 // ----------------------------------------------------------------- reading
 
 // Parsed, immutable document. Values handed out stay valid while it lives.
+// Reading documents (they come from the wire or from files) reports malformed data as
+// error 400; the writer's failures are allocation failures (exceptions).
 class Doc {
  public:
-  explicit Doc(std::string_view text);  // throws std::runtime_error on bad JSON
+  [[nodiscard]] static Result<Doc> parse(std::string_view text);
   ~Doc();
   Doc(Doc&& other) noexcept : doc_(other.doc_) { other.doc_ = nullptr; }
   Doc(const Doc&) = delete;
@@ -27,26 +30,27 @@ class Doc {
   yyjson_val* root() const { return yyjson_doc_get_root(doc_); }
 
  private:
+  explicit Doc(yyjson_doc* doc) : doc_(doc) {}
   yyjson_doc* doc_;
 };
 
 // Member lookup: nullptr when `obj` is not an object or the key is absent.
 [[nodiscard]] yyjson_val* get(yyjson_val* obj, std::string_view key);
-// Like get(), but throws when missing.
-[[nodiscard]] yyjson_val* require(yyjson_val* obj, std::string_view key);
+// Like get(), but an error when missing.
+[[nodiscard]] Result<yyjson_val*> require(yyjson_val* obj, std::string_view key);
 // True for a missing value or JSON null (JavaScript `undefined`/`null`).
 [[nodiscard]] inline bool isNullish(yyjson_val* v) { return !v || yyjson_is_null(v); }
 
-[[nodiscard]] std::string getString(yyjson_val* v);
+[[nodiscard]] Result<std::string> getString(yyjson_val* v);
 // Serializes a parsed value back to compact JSON text.
-[[nodiscard]] std::string toText(yyjson_val* v);  // throws unless a string
+[[nodiscard]] std::string toText(yyjson_val* v);
 // A Node Buffer in any shape Baileys stores it: BufferJSON {"type":"Buffer",
 // "data":"<base64>"}, Buffer.toJSON {"type":"Buffer","data":[..]}, a
 // Uint8Array's {"0":..,"1":..}, a bare byte array, or a base64 string.
 // Missing/null -> empty.
-[[nodiscard]] Bytes getBuffer(yyjson_val* v);
-[[nodiscard]] int64_t getInt(yyjson_val* v);  // any JSON number; throws otherwise
-[[nodiscard]] bool getBool(yyjson_val* v);    // throws unless a bool
+[[nodiscard]] Result<Bytes> getBuffer(yyjson_val* v);
+[[nodiscard]] Result<int64_t> getInt(yyjson_val* v);  // any JSON number
+[[nodiscard]] Result<bool> getBool(yyjson_val* v);
 
 template <class F>  // f(std::string_view key, yyjson_val* value), in document order
 void forEachMember(yyjson_val* obj, F&& f) {
@@ -85,7 +89,7 @@ class Writer {
   // Deep-copies a value from a parsed document (e.g. to keep unknown fields).
   yyjson_mut_val* copy(yyjson_val* v);
   // Parses JSON text and deep-copies its root into this document.
-  yyjson_mut_val* raw(std::string_view jsonText);
+  [[nodiscard]] Result<yyjson_mut_val*> raw(std::string_view jsonText);  // stored JSON text: may be malformed
 
   // Appends `key: value` (callers never repeat a key).
   void set(yyjson_mut_val* obj, std::string_view key, yyjson_mut_val* value);

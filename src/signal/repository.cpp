@@ -360,7 +360,7 @@ void parseAndInjectE2ESessions(const BinaryNode& node, SignalRepository& reposit
   const BinaryNode* list = binary::getChild(node, "list");
   if (!list) return;
   std::vector<const BinaryNode*> users = binary::getChildren(*list, "user");
-  for (const BinaryNode* u : users) binary::assertNodeErrorFree(*u);
+  for (const BinaryNode* u : users) orThrow(binary::assertNodeErrorFree(*u));
   auto extractKey = [](const BinaryNode* key) -> std::optional<std::pair<uint32_t, std::pair<Bytes, Bytes>>> {
     if (!key) return std::nullopt;
     return std::make_pair(static_cast<uint32_t>(binary::getChildUInt(*key, "id", 3).value_or(0)),

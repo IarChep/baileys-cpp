@@ -1,7 +1,7 @@
 // Port of Baileys/src/WAM/encode.ts.
+#include <optional>
 #include <cmath>
 #include <cstring>
-#include <stdexcept>
 
 #include "wam/wam.h"
 
@@ -49,10 +49,10 @@ void serializeInteger(Bytes& b, int key, int64_t value, int flag) {
   }
 }
 
-// serializeData
-void serialize(Bytes& b, int key, const Value& value, int flag) {
+// serializeData; false: a missing value outside the globals (Baileys throws "missing")
+bool serialize(Bytes& b, int key, const Value& value, int flag) {
   if (std::holds_alternative<std::monostate>(value)) {
-    if (flag != FLAG_GLOBAL) throw std::invalid_argument("missing");
+    if (flag != FLAG_GLOBAL) return false;
     header(b, key, flag);
   } else if (auto* bl = std::get_if<bool>(&value)) {
     serializeInteger(b, key, *bl ? 1 : 0, flag);
@@ -77,23 +77,24 @@ void serialize(Bytes& b, int key, const Value& value, int flag) {
     }
     b.insert(b.end(), s.begin(), s.end());
   }
+  return true;
 }
 
-const EventDef& findEvent(const std::string& name) {
+const EventDef* findEvent(const std::string& name) {
   for (const auto& e : webEvents())
-    if (name == e.name) return e;
-  throw std::invalid_argument("unknown WAM event: " + name);
+    if (name == e.name) return &e;
+  return nullptr;
 }
 
-int findGlobal(const std::string& name) {
+std::optional<int> findGlobal(const std::string& name) {
   for (const auto& g : webGlobals())
     if (name == g.name) return g.id;
-  throw std::invalid_argument("unknown WAM global: " + name);
+  return std::nullopt;
 }
 
 }  // namespace
 
-Bytes encodeWAM(const BinaryInfo& info) {
+Result<Bytes> encodeWAM(const BinaryInfo& info) {
   Bytes b{'W',
           'A',
           'M',
@@ -103,19 +104,26 @@ Bytes encodeWAM(const BinaryInfo& info) {
           static_cast<uint8_t>(info.sequence & 0xff),
           0 /* regular channel */};
   for (const EventInput& ev : info.events) {
-    for (const auto& [name, value] : ev.globals) serialize(b, findGlobal(name), value, FLAG_GLOBAL);
-    const EventDef& def = findEvent(ev.name);
+    for (const auto& [name, value] : ev.globals) {
+      const auto global = findGlobal(name);
+      if (!global) return fail("unknown WAM global: " + name, 400);
+      (void)serialize(b, *global, value, FLAG_GLOBAL);  // globals may be missing
+    }
+    const EventDef* found = findEvent(ev.name);
+    if (!found) return fail("unknown WAM event: " + ev.name, 400);
+    const EventDef& def = *found;
     bool extended = false;
     for (const auto& p : ev.props) extended = extended || !std::holds_alternative<std::monostate>(p.second);
-    serialize(b, def.id, static_cast<int64_t>(-def.weight), extended ? FLAG_EVENT : FLAG_EVENT | FLAG_EXTENDED);
+    (void)serialize(b, def.id, static_cast<int64_t>(-def.weight), extended ? FLAG_EVENT : FLAG_EVENT | FLAG_EXTENDED);
     for (size_t i = 0; i < ev.props.size(); ++i) {
       const auto& [key, value] = ev.props[i];
       int id = -1;
       for (const auto& [n, pid] : def.props)
         if (key == n) id = pid;
-      if (id < 0) throw std::invalid_argument("unknown field " + key + " of WAM event " + ev.name);
+      if (id < 0) return fail("unknown field " + key + " of WAM event " + ev.name, 400);
       extended = i < ev.props.size() - 1;
-      serialize(b, id, value, extended ? FLAG_EVENT : FLAG_FIELD | FLAG_EXTENDED);
+      if (!serialize(b, id, value, extended ? FLAG_EVENT : FLAG_FIELD | FLAG_EXTENDED))
+        return fail("missing value for " + key + " of WAM event " + ev.name, 400);
     }
   }
   return b;

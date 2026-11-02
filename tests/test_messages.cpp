@@ -36,7 +36,7 @@ std::string readVectors() {
 }
 
 const json::Doc& vectors() {
-  static json::Doc doc(readVectors());
+  static json::Doc doc = json::Doc::parse(readVectors()).value();
   return doc;
 }
 
@@ -44,14 +44,14 @@ yyjson_val* V(const char* key) { return json::get(vectors().root(), key); }
 
 std::string str(yyjson_val* obj, const char* key) {
   yyjson_val* v = json::get(obj, key);
-  return yyjson_is_str(v) ? json::getString(v) : std::string();
+  return yyjson_is_str(v) ? json::getString(v).value() : std::string();
 }
 
 BinaryNode nodeFromJson(yyjson_val* v) {
   BinaryNode n;
   n.tag = str(v, "tag");
   json::forEachMember(json::get(v, "attrs"), [&](std::string_view k, yyjson_val* a) {
-    if (yyjson_is_str(a)) n.attrs[std::string(k)] = json::getString(a);
+    if (yyjson_is_str(a)) n.attrs[std::string(k)] = json::getString(a).value();
   });
   yyjson_val* content = json::get(v, "content");
   if (yyjson_is_arr(content)) {
@@ -59,7 +59,7 @@ BinaryNode nodeFromJson(yyjson_val* v) {
     json::forEachElement(content, [&](yyjson_val* c) { kids.push_back(nodeFromJson(c)); });
     n.content = std::move(kids);
   } else if (yyjson_is_obj(content)) {
-    n.content = json::getBuffer(content);
+    n.content = json::getBuffer(content).value();
   }
   return n;
 }
@@ -77,9 +77,9 @@ TEST(Messages, DecodeMessageNodeMatchesBaileys) {
     if (yyjson_val* err = json::get(c, "error")) {
       try {
         (void)utils::decodeMessageNode(stanza, meId, meLid);
-        ADD_FAILURE() << "expected error: " << json::getString(err);
+        ADD_FAILURE() << "expected error: " << json::getString(err).value();
       } catch (const WaError& e) {
-        EXPECT_EQ(e.what(), json::getString(err));
+        EXPECT_EQ(e.what(), json::getString(err).value());
       }
       return;
     }
@@ -90,7 +90,7 @@ TEST(Messages, DecodeMessageNodeMatchesBaileys) {
     EXPECT_EQ(d.author, str(r, "author"));
     EXPECT_EQ(d.sender, str(r, "sender"));
     EXPECT_EQ(d.fullMessage.key.remoteJid, str(key, "remoteJid"));
-    EXPECT_EQ(d.fullMessage.key.fromMe, json::getBool(json::get(key, "fromMe")));
+    EXPECT_EQ(d.fullMessage.key.fromMe, json::getBool(json::get(key, "fromMe")).value());
     EXPECT_EQ(d.fullMessage.key.id, str(key, "id"));
     EXPECT_EQ(d.fullMessage.key.participant, str(key, "participant"));
     EXPECT_EQ(d.fullMessage.key.remoteJidAlt, str(key, "remoteJidAlt"));
@@ -99,12 +99,12 @@ TEST(Messages, DecodeMessageNodeMatchesBaileys) {
     EXPECT_EQ(d.fullMessage.key.addressingMode, str(key, "addressingMode"));
     EXPECT_EQ(d.fullMessage.key.serverId, str(key, "server_id"));
     EXPECT_EQ(static_cast<int64_t>(d.fullMessage.info.messagetimestamp()),
-              json::getInt(json::get(fm, "messageTimestamp")));
+              json::getInt(json::get(fm, "messageTimestamp")).value());
     EXPECT_EQ(d.fullMessage.info.pushname(), str(fm, "pushName"));
     EXPECT_EQ(d.fullMessage.category, str(fm, "category"));
-    EXPECT_EQ(d.fullMessage.info.broadcast(), json::getBool(json::get(fm, "broadcast")));
+    EXPECT_EQ(d.fullMessage.info.broadcast(), json::getBool(json::get(fm, "broadcast")).value());
     if (yyjson_val* st = json::get(fm, "status")) {
-      EXPECT_EQ(d.fullMessage.info.status(), json::getInt(st));
+      EXPECT_EQ(d.fullMessage.info.status(), json::getInt(st).value());
     } else EXPECT_FALSE(d.fullMessage.info.has_status());
     n++;
   });
@@ -116,7 +116,7 @@ TEST(Messages, AckStanzaMatchesBaileys) {
     const BinaryNode in = nodeFromJson(json::get(c, "node"));
     const BinaryNode expected = nodeFromJson(json::get(c, "result"));
     const BinaryNode got =
-        utils::buildAckStanza(in, static_cast<int>(json::getInt(json::get(c, "code"))), "15550001111:7@s.whatsapp.net");
+        utils::buildAckStanza(in, static_cast<int>(json::getInt(json::get(c, "code")).value()), "15550001111:7@s.whatsapp.net");
     EXPECT_EQ(got.tag, expected.tag);
     EXPECT_EQ(got.attrs, expected.attrs) << binary::toString(got) << " vs " << binary::toString(expected);
   });
@@ -132,7 +132,7 @@ TEST(Messages, PollVoteAndEventResponseDecryption) {
         enc, {str(c, "pollCreatorJid"), str(c, "pollMsgId"), b64(str(c, "pollEncKey")), str(c, "voterJid")});
     std::vector<std::string> expected;
     json::forEachElement(json::get(c, "selectedOptions"),
-                         [&](yyjson_val* o) { expected.push_back(json::getString(o)); });
+                         [&](yyjson_val* o) { expected.push_back(json::getString(o).value()); });
     ASSERT_EQ(vote.selectedoptions_size(), static_cast<int>(expected.size()));
     for (int i = 0; i < vote.selectedoptions_size(); i++) {
       const std::string& s = vote.selectedoptions(i);
@@ -149,8 +149,8 @@ TEST(Messages, PollVoteAndEventResponseDecryption) {
     enc.set_enciv(iv.data(), iv.size());
     const auto resp = utils::decryptEventResponse(
         enc, {str(c, "eventCreatorJid"), str(c, "eventMsgId"), b64(str(c, "eventEncKey")), str(c, "responderJid")});
-    EXPECT_EQ(resp.response(), json::getInt(json::get(c, "response")));
-    EXPECT_EQ(resp.timestampms(), json::getInt(json::get(c, "timestampMs")));
+    EXPECT_EQ(resp.response(), json::getInt(json::get(c, "response")).value());
+    EXPECT_EQ(resp.timestampms(), json::getInt(json::get(c, "timestampMs")).value());
   });
 }
 
@@ -166,19 +166,19 @@ TEST(Messages, ExtractGroupMetadataMatchesBaileys) {
   EXPECT_EQ(m.desc.value_or(""), str(e, "desc"));
   EXPECT_EQ(m.descOwner.value_or(""), str(e, "descOwner"));
   EXPECT_EQ(m.descId.value_or(""), str(e, "descId"));
-  EXPECT_EQ(*m.descTime, json::getInt(json::get(e, "descTime")));
-  EXPECT_EQ(*m.creation, json::getInt(json::get(e, "creation")));
-  EXPECT_EQ(*m.subjectTime, json::getInt(json::get(e, "subjectTime")));
-  EXPECT_EQ(*m.size, json::getInt(json::get(e, "size")));
-  EXPECT_EQ(*m.announce, json::getBool(json::get(e, "announce")));
-  EXPECT_EQ(*m.restrict, json::getBool(json::get(e, "restrict")));
-  EXPECT_EQ(*m.joinApprovalMode, json::getBool(json::get(e, "joinApprovalMode")));
-  EXPECT_EQ(*m.memberAddMode, json::getBool(json::get(e, "memberAddMode")));
-  EXPECT_EQ(*m.isCommunity, json::getBool(json::get(e, "isCommunity")));
-  EXPECT_EQ(*m.ephemeralDuration, json::getInt(json::get(e, "ephemeralDuration")));
+  EXPECT_EQ(*m.descTime, json::getInt(json::get(e, "descTime")).value());
+  EXPECT_EQ(*m.creation, json::getInt(json::get(e, "creation")).value());
+  EXPECT_EQ(*m.subjectTime, json::getInt(json::get(e, "subjectTime")).value());
+  EXPECT_EQ(*m.size, json::getInt(json::get(e, "size")).value());
+  EXPECT_EQ(*m.announce, json::getBool(json::get(e, "announce")).value());
+  EXPECT_EQ(*m.restrict, json::getBool(json::get(e, "restrict")).value());
+  EXPECT_EQ(*m.joinApprovalMode, json::getBool(json::get(e, "joinApprovalMode")).value());
+  EXPECT_EQ(*m.memberAddMode, json::getBool(json::get(e, "memberAddMode")).value());
+  EXPECT_EQ(*m.isCommunity, json::getBool(json::get(e, "isCommunity")).value());
+  EXPECT_EQ(*m.ephemeralDuration, json::getInt(json::get(e, "ephemeralDuration")).value());
   std::vector<std::string> expected;
   json::forEachElement(json::get(g, "participantsJson"),
-                       [&](yyjson_val* p) { expected.push_back(json::getString(p)); });
+                       [&](yyjson_val* p) { expected.push_back(json::getString(p).value()); });
   ASSERT_EQ(m.participants.size(), expected.size());
   for (size_t i = 0; i < expected.size(); i++) {
     EXPECT_EQ(m.participants[i].toJson(), expected[i]);  // JSON.stringify byte-exact
@@ -191,18 +191,18 @@ WAMessage messageFromJson(yyjson_val* in) {
   WAMessage m;
   yyjson_val* key = json::get(in, "key");
   m.key.remoteJid = str(key, "remoteJid");
-  m.key.fromMe = json::getBool(json::get(key, "fromMe"));
+  m.key.fromMe = json::getBool(json::get(key, "fromMe")).value();
   m.key.id = str(key, "id");
   m.key.participant = str(key, "participant");
   m.key.participantAlt = str(key, "participantAlt");
-  if (yyjson_val* t = json::get(in, "messageTimestamp")) m.info.set_messagetimestamp(json::getInt(t));
+  if (yyjson_val* t = json::get(in, "messageTimestamp")) m.info.set_messagetimestamp(json::getInt(t).value());
   if (yyjson_val* msg = json::get(in, "message")) {
     EXPECT_TRUE(utils::protoFromJson(json::toText(msg), m.mutableMessage()));
   }
   if (yyjson_val* st = json::get(in, "messageStubType"))
-    m.info.set_messagestubtype(static_cast<proto::WebMessageInfo_StubType>(json::getInt(st)));
+    m.info.set_messagestubtype(static_cast<proto::WebMessageInfo_StubType>(json::getInt(st).value()));
   json::forEachElement(json::get(in, "messageStubParameters"),
-                       [&](yyjson_val* p) { m.info.add_messagestubparameters(json::getString(p)); });
+                       [&](yyjson_val* p) { m.info.add_messagestubparameters(json::getString(p).value()); });
   return m;
 }
 }  // namespace
@@ -269,22 +269,22 @@ TEST(Messages, ProcessMessageEventsMatchBaileys) {
         yyjson_val* e = yyjson_arr_get(d, 0);
         EXPECT_EQ(chat.id(), str(e, "id"));
         if (auto* v = json::get(e, "unreadCount")) {
-          EXPECT_EQ(chat.unreadcount(), json::getInt(v));
+          EXPECT_EQ(chat.unreadcount(), json::getInt(v).value());
         }
         if (auto* v = json::get(e, "conversationTimestamp")) {
-          EXPECT_EQ(chat.conversationtimestamp(), json::getInt(v));
+          EXPECT_EQ(chat.conversationtimestamp(), json::getInt(v).value());
         }
         if (auto* v = json::get(e, "ephemeralExpiration")) {
-          EXPECT_EQ(chat.ephemeralexpiration(), json::getInt(v));
+          EXPECT_EQ(chat.ephemeralexpiration(), json::getInt(v).value());
         }
         if (auto* v = json::get(e, "ephemeralSettingTimestamp")) {
-          EXPECT_EQ(chat.ephemeralsettingtimestamp(), json::getInt(v));
+          EXPECT_EQ(chat.ephemeralsettingtimestamp(), json::getInt(v).value());
         }
         if (auto* v = json::get(e, "readOnly")) {
-          EXPECT_EQ(chat.readonly(), json::getBool(v));
+          EXPECT_EQ(chat.readonly(), json::getBool(v).value());
         }
         if (auto* v = json::get(e, "name")) {
-          EXPECT_EQ(chat.name(), json::getString(v));
+          EXPECT_EQ(chat.name(), json::getString(v).value());
         }
         EXPECT_EQ(chat.messages_size(), json::get(e, "messages") ? 1 : 0);
       } else if (names[i] == "messages.update") {
@@ -294,20 +294,20 @@ TEST(Messages, ProcessMessageEventsMatchBaileys) {
         yyjson_val* up = json::get(e, "update");
         EXPECT_EQ(u.messageDeleted, yyjson_is_null(json::get(up, "message")));
         if (auto* v = json::get(up, "messageStubType")) {
-          EXPECT_EQ(u.update.messagestubtype(), json::getInt(v));
+          EXPECT_EQ(u.update.messagestubtype(), json::getInt(v).value());
         }
         if (auto* v = json::get(up, "messageTimestamp")) {
-          EXPECT_EQ(u.update.messagetimestamp(), json::getInt(v));
+          EXPECT_EQ(u.update.messagetimestamp(), json::getInt(v).value());
         }
         if (auto* v =
                 json::get(json::get(json::get(json::get(up, "message"), "editedMessage"), "message"), "conversation")) {
-          EXPECT_EQ(u.update.message().editedmessage().message().conversation(), json::getString(v));
+          EXPECT_EQ(u.update.message().editedmessage().message().conversation(), json::getString(v).value());
         }
       } else if (names[i] == "messages.reaction") {
         const MessageReaction& r = reactions.at(0).reactions.at(0);
         yyjson_val* e = yyjson_arr_get(d, 0);
         EXPECT_EQ(r.key.id, str(json::get(e, "key"), "id"));
-        EXPECT_EQ(r.key.fromMe, json::getBool(json::get(json::get(e, "key"), "fromMe")));
+        EXPECT_EQ(r.key.fromMe, json::getBool(json::get(json::get(e, "key"), "fromMe")).value());
         EXPECT_EQ(r.reaction.text(), str(json::get(e, "reaction"), "text"));
         EXPECT_EQ(r.reaction.key().id(), str(json::get(json::get(e, "reaction"), "key"), "id"));
       } else if (names[i] == "group-participants.update") {
@@ -324,10 +324,10 @@ TEST(Messages, ProcessMessageEventsMatchBaileys) {
         EXPECT_EQ(g.id, str(e, "id"));
         EXPECT_EQ(g.author.value_or(""), str(e, "author"));
         if (auto* v = json::get(e, "subject")) {
-          EXPECT_EQ(g.subject.value_or(""), json::getString(v));
+          EXPECT_EQ(g.subject.value_or(""), json::getString(v).value());
         }
         if (auto* v = json::get(e, "restrict")) {
-          EXPECT_EQ(g.restrict.value_or(false), json::getBool(v));
+          EXPECT_EQ(g.restrict.value_or(false), json::getBool(v).value());
         }
       }
     }
@@ -344,7 +344,7 @@ TEST(Messages, CleanMessageMatchesBaileys) {
     if (yyjson_val* inner = json::get(c, "innerKey"); yyjson_is_obj(inner)) {
       const proto::MessageKey& k = m.message().reactionmessage().key();
       EXPECT_EQ(k.remotejid(), str(inner, "remoteJid"));
-      EXPECT_EQ(k.fromme(), json::getBool(json::get(inner, "fromMe")));
+      EXPECT_EQ(k.fromme(), json::getBool(json::get(inner, "fromMe")).value());
       EXPECT_EQ(k.participant(), str(inner, "participant"));
     }
   });
@@ -590,7 +590,7 @@ TEST(Send, GenerateContentMatchesBaileys) {
     ASSERT_TRUE(e);
     const proto::Message m = utils::generateWAMessageContent(content);
     EXPECT_EQ(scrub(m), canonical(str(e, "bytes"))) << utils::protoToJson(m);
-    if (yyjson_val* hs = json::get(e, "hasSecret"); hs && json::getBool(hs)) {
+    if (yyjson_val* hs = json::get(e, "hasSecret"); hs && json::getBool(hs).value()) {
       EXPECT_EQ(m.messagecontextinfo().messagesecret().size(), 32u);
     }
   }
@@ -645,7 +645,7 @@ TEST(Send, MessageTypeParticipantHashAndIds) {
   });
   json::forEachElement(V("participantHash"), [&](yyjson_val* c) {
     std::vector<std::string> list;
-    json::forEachElement(json::get(c, "list"), [&](yyjson_val* j) { list.push_back(json::getString(j)); });
+    json::forEachElement(json::get(c, "list"), [&](yyjson_val* j) { list.push_back(json::getString(j).value()); });
     EXPECT_EQ(utils::generateParticipantHashV2(list), str(c, "hash"));
   });
   const std::string id = utils::generateMessageIDV2("15550001111:7@s.whatsapp.net");
@@ -676,7 +676,7 @@ TEST(Send, ReportingTokenMatchesBaileys) {
       const BinaryNode& t = binary::getAllChildren(*node).at(0);
       EXPECT_EQ(t.tag, "reporting_token");
       EXPECT_EQ(t.attrs.at("v"), "2");
-      EXPECT_EQ(base64Encode(std::get<Bytes>(t.content)), json::getString(token));
+      EXPECT_EQ(base64Encode(std::get<Bytes>(t.content)), json::getString(token).value());
     }
   });
 }
@@ -796,10 +796,10 @@ TEST(Wam, EncodesLikeBaileys) {
       "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYW"
       "FhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFh"
       "YWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYWFhYTkGEf9xAQAAAAAAAPg/VgLAY///OQYR/3YBAAAAIF+g8kE=";
-  EXPECT_EQ(base64Encode(wam::encodeWAM(info)), expected);
+  EXPECT_EQ(base64Encode(wam::encodeWAM(info).value()), expected);
   wam::BinaryInfo bad;
   bad.events.push_back({"WamDroppedEvent", {{"droppedEventCode", std::monostate{}}}, {}});
-  EXPECT_THROW((void)wam::encodeWAM(bad), std::invalid_argument);
+  EXPECT_EQ(wam::encodeWAM(bad).error().statusCode, 400);
 }
 
 // ---------------------------------------------------------------- event buffer

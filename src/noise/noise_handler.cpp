@@ -78,9 +78,9 @@ Bytes NoiseHandler::encrypt(const Bytes& plaintext) {
 
 Bytes NoiseHandler::decrypt(const Bytes& ciphertext) {
   if (transport_) {
-    return crypto::aesGcmDecrypt(ciphertext, txDecKey_, generateIV(readCounter_++), {});
+    return orThrow(crypto::aesGcmDecrypt(ciphertext, txDecKey_, generateIV(readCounter_++), {}));
   }
-  Bytes result = crypto::aesGcmDecrypt(ciphertext, decKey_, generateIV(counter_++), hash_);
+  Bytes result = orThrow(crypto::aesGcmDecrypt(ciphertext, decKey_, generateIV(counter_++), hash_));
   authenticate(ciphertext);
   return result;
 }
@@ -106,10 +106,10 @@ Bytes NoiseHandler::processHandshake(const proto::HandshakeMessage& serverHello,
   const Bytes serverEph = toBytes(sh.ephemeral());
 
   authenticate(serverEph);
-  mixIntoKey(crypto::sharedKey(ephemeral_.priv, serverEph));
+  mixIntoKey(orThrow(crypto::sharedKey(ephemeral_.priv, serverEph)));
 
   Bytes decStatic = decrypt(toBytes(sh.static_()));
-  mixIntoKey(crypto::sharedKey(ephemeral_.priv, decStatic));
+  mixIntoKey(orThrow(crypto::sharedKey(ephemeral_.priv, decStatic)));
 
   Bytes certDecoded = decrypt(toBytes(sh.payload()));
 
@@ -134,7 +134,7 @@ Bytes NoiseHandler::processHandshake(const proto::HandshakeMessage& serverHello,
   if (details.issuerserial() != kWaCertSerial) throw std::runtime_error("certification match failed");
 
   Bytes keyEnc = encrypt(noiseKey.pub);
-  mixIntoKey(crypto::sharedKey(noiseKey.priv, serverEph));
+  mixIntoKey(orThrow(crypto::sharedKey(noiseKey.priv, serverEph)));
   return keyEnc;
 }
 

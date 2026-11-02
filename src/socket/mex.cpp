@@ -22,18 +22,18 @@ std::string WASocket::executeWMexQuery(const std::string& variablesJson, const s
   const BinaryNode* child = binary::getChild(result, "result");
   const Bytes* content = child ? std::get_if<Bytes>(&child->content) : nullptr;
   if (content && !content->empty()) {
-    const json::Doc doc(std::string_view(reinterpret_cast<const char*>(content->data()), content->size()));
+    const json::Doc doc = orThrow(json::Doc::parse(std::string_view(reinterpret_cast<const char*>(content->data()), content->size())));
     yyjson_val* errors = json::get(doc.root(), "errors");
     if (yyjson_is_arr(errors) && yyjson_arr_size(errors) > 0) {
       std::string messages;
       json::forEachElement(errors, [&](yyjson_val* e) {
         yyjson_val* m = json::get(e, "message");
         messages += (messages.empty() ? "" : ", ") +
-                    (yyjson_is_str(m) && yyjson_get_len(m) ? json::getString(m) : std::string("Unknown error"));
+                    (yyjson_is_str(m) && yyjson_get_len(m) ? orThrow(json::getString(m)) : std::string("Unknown error"));
       });
       int code = 400;
       yyjson_val* ec = json::get(json::get(yyjson_arr_get_first(errors), "extensions"), "error_code");
-      if (yyjson_is_num(ec) && json::getInt(ec)) code = static_cast<int>(json::getInt(ec));
+      if (yyjson_is_num(ec) && orThrow(json::getInt(ec))) code = static_cast<int>(orThrow(json::getInt(ec)));
       throw WaError("GraphQL server error: " + messages, code);
     }
     yyjson_val* data = json::get(doc.root(), "data");
@@ -51,16 +51,16 @@ std::string WASocket::executeWMexQuery(const std::string& variablesJson, const s
 ConnectionUpdate::ReachoutTimelock WASocket::fetchAccountReachoutTimelock() {
   const std::string raw =
       executeWMexQuery("{}", mex::QueryIds::ReachoutTimelock, mex::XWAPaths::FetchAccountReachoutTimelock);
-  const json::Doc doc(raw);
+  const json::Doc doc = orThrow(json::Doc::parse(raw));
   ConnectionUpdate::ReachoutTimelock t;
   t.enforcementType = "DEFAULT";
   yyjson_val* r = doc.root();
   if (yyjson_val* a = json::get(r, "is_active"); yyjson_is_bool(a)) t.isActive = yyjson_get_bool(a);
   if (yyjson_val* e = json::get(r, "time_enforcement_ends"); yyjson_is_str(e)) {
-    const std::string s = json::getString(e);
+    const std::string s = orThrow(json::getString(e));
     if (const auto ends = parseInt(s); ends && *ends != 0) t.timeEnforcementEndsMs = *ends * 1000;
   }
-  if (yyjson_val* et = json::get(r, "enforcement_type"); yyjson_is_str(et)) t.enforcementType = json::getString(et);
+  if (yyjson_val* et = json::get(r, "enforcement_type"); yyjson_is_str(et)) t.enforcementType = orThrow(json::getString(et));
   ConnectionUpdate u;
   u.reachoutTimeLock = t;
   ev.emit(u);

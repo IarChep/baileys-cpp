@@ -38,7 +38,7 @@ std::string decryptAddOn(const std::string& msgId, const std::string& creatorJid
   std::string aadStr = msgId;
   aadStr.push_back('\0');
   aadStr += actorJid;
-  const Bytes plain = crypto::aesGcmDecrypt(toBytes(encPayload), decKey, toBytes(encIv), toBytes(aadStr));
+  const Bytes plain = orThrow(crypto::aesGcmDecrypt(toBytes(encPayload), decKey, toBytes(encIv), toBytes(aadStr)));
   return std::string(plain.begin(), plain.end());
 }
 }  // namespace
@@ -451,9 +451,9 @@ void processMessage(const WAMessage& message, ProcessMessageContext& ctx) {
                            params.size() > 1 ? params[1] : "",
                            params.size() > 2 ? params[2] : ""};
         try {
-          json::Doc d(p0);
-          if (auto* v = json::get(d.root(), "lid"); v && yyjson_is_str(v)) r.participant = json::getString(v);
-          if (auto* v = json::get(d.root(), "pn"); v && yyjson_is_str(v)) r.participantPn = json::getString(v);
+          json::Doc d = orThrow(json::Doc::parse(p0));
+          if (auto* v = json::get(d.root(), "lid"); v && yyjson_is_str(v)) r.participant = orThrow(json::getString(v));
+          if (auto* v = json::get(d.root(), "pn"); v && yyjson_is_str(v)) r.participantPn = orThrow(json::getString(v));
         } catch (const std::exception&) {  // a plain JID, not JSON: keep the parameter as is
         }
         ev.emit(r);

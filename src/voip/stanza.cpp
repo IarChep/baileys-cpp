@@ -239,7 +239,7 @@ const RelayEndpoint* chooseEndpoint(const RelayData& relay, bool inbound) noexce
 std::optional<VoipSettings> parseVoipSettings(std::string_view text) {
   if (text.find_first_not_of(" \t\r\n") == std::string_view::npos) return VoipSettings{};
   try {
-    const json::Doc doc(text);
+    const json::Doc doc = orThrow(json::Doc::parse(text));
     auto str = [&](const char* section, const char* key) {
       yyjson_val* v = json::get(json::get(doc.root(), section), key);
       return yyjson_is_str(v) ? std::string(yyjson_get_str(v)) : std::string();

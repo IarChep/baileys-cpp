@@ -19,13 +19,13 @@ namespace {
 
 class Kats {
  public:
-  Kats() : doc_(read(WA_VOIP_VECTORS_DIR "/srtp_kats.json")) {}
+  Kats() : doc_(json::Doc::parse(read(WA_VOIP_VECTORS_DIR "/srtp_kats.json")).value()) {}
   [[nodiscard]] std::string str(std::string_view section, std::string_view key) const {
-    return json::getString(json::require(json::require(doc_.root(), section), key));
+    return json::getString(json::require(json::require(doc_.root(), section).value(), key).value()).value();
   }
   [[nodiscard]] Bytes hex(std::string_view section, std::string_view key) const { return fromHex(str(section, key)); }
   [[nodiscard]] int64_t num(std::string_view section, std::string_view key) const {
-    return json::getInt(json::require(json::require(doc_.root(), section), key));
+    return json::getInt(json::require(json::require(doc_.root(), section).value(), key).value()).value();
   }
 
  private:

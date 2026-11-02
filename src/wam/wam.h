@@ -5,6 +5,7 @@
 #include <variant>
 #include <vector>
 
+#include "wa_error.h"
 #include "common.h"
 
 // Port of Baileys/src/WAM: WhatsApp's analytics ("WAM") binary encoding, sent
@@ -30,7 +31,7 @@ struct BinaryInfo {
 
 // Throws std::invalid_argument for an unknown event/global name or a null
 // event field (Baileys throws 'missing').
-[[nodiscard]] Bytes encodeWAM(const BinaryInfo& info);
+[[nodiscard]] Result<Bytes> encodeWAM(const BinaryInfo& info);  // an unknown event, field or global: 400
 
 // ---- WAM/constants.ts (generated: constants.cpp) ----
 struct EventDef {

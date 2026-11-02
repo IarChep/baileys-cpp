@@ -38,11 +38,12 @@ std::optional<uint64_t> getChildUInt(const BinaryNode& node, std::string_view ta
   return v;
 }
 
-void assertNodeErrorFree(const BinaryNode& n) {
+Result<void> assertNodeErrorFree(const BinaryNode& n) {
   if (const BinaryNode* err = getChild(n, "error")) {
     const int code = static_cast<int>(parseInt(attrOr(*err, "code", "0")).value_or(0));
-    throw WaError(attrOr(*err, "text", "Unknown error"), code, toString(*err));
+    return fail(attrOr(*err, "text", "Unknown error"), code, toString(*err));
   }
+  return {};
 }
 
 std::map<std::string, std::string> reduceToDictionary(const BinaryNode& n, std::string_view tag) {

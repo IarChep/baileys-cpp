@@ -72,13 +72,13 @@ std::string GroupParticipant::toJson() const {
 }
 
 GroupParticipant GroupParticipant::fromJson(const std::string& text) {
-  json::Doc doc(text);
+  json::Doc doc = orThrow(json::Doc::parse(text));
   auto* r = doc.root();
   GroupParticipant p;
   auto str = [&](const char* k) -> std::optional<std::string> {
     auto* v = json::get(r, k);
     if (json::isNullish(v) || !yyjson_is_str(v)) return std::nullopt;
-    return json::getString(v);
+    return orThrow(json::getString(v));
   };
   p.id = str("id").value_or("");
   p.phoneNumber = str("phoneNumber");

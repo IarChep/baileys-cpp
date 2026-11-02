@@ -57,7 +57,7 @@ std::optional<std::string> contentString(const BinaryNode& n) {
 }
 
 ParsedDeviceInfo parseDevices(const BinaryNode& n) {
-  binary::assertNodeErrorFree(n);
+  orThrow(binary::assertNodeErrorFree(n));
   ParsedDeviceInfo info;
   if (const BinaryNode* list = binary::getChild(n, "device-list")) {
     for (const BinaryNode& d : binary::getAllChildren(*list)) {
@@ -77,7 +77,7 @@ ParsedDeviceInfo parseDevices(const BinaryNode& n) {
 }
 
 StatusData parseStatus(const BinaryNode& n) {
-  binary::assertNodeErrorFree(n);
+  orThrow(binary::assertNodeErrorFree(n));
   StatusData s;
   s.setAt = num(attrOr(n, "t", "0"));
   auto text = contentString(n);
@@ -165,21 +165,21 @@ std::optional<USyncQueryResult> USyncQuery::parseResult(const BinaryNode& result
     item.id = *id;
     for (const BinaryNode& c : binary::getAllChildren(user)) {
       if (c.tag == "contact" && enabled(USyncProtocol::Contact)) {
-        binary::assertNodeErrorFree(c);
+        orThrow(binary::assertNodeErrorFree(c));
         item.contact = attrOr(c, "type") == "in";
       } else if (c.tag == "devices" && enabled(USyncProtocol::Devices)) {
         item.devices = parseDevices(c);
       } else if (c.tag == "status" && enabled(USyncProtocol::Status)) {
         item.status = parseStatus(c);
       } else if (c.tag == "disappearing_mode" && enabled(USyncProtocol::DisappearingMode)) {
-        binary::assertNodeErrorFree(c);
+        orThrow(binary::assertNodeErrorFree(c));
         item.disappearingMode = DisappearingModeData{num(attrOr(c, "duration")), num(attrOr(c, "t", "0"))};
       } else if (c.tag == "bot" && enabled(USyncProtocol::Bot)) {
         item.bot = parseBot(c);
       } else if (c.tag == "lid" && enabled(USyncProtocol::Lid)) {
         if (auto v = attr(c, "val")) item.lid = *v;
       } else if (c.tag == "username" && enabled(USyncProtocol::Username)) {
-        binary::assertNodeErrorFree(c);
+        orThrow(binary::assertNodeErrorFree(c));
         if (auto* s = std::get_if<std::string>(&c.content)) item.username = *s;
       }
     }

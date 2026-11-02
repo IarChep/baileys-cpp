@@ -17,16 +17,16 @@ namespace {
 
 class Vectors {
  public:
-  Vectors() : doc_(readFile(WA_INTEROP_DIR "/vectors.json")) {}
+  Vectors() : doc_(json::Doc::parse(readFile(WA_INTEROP_DIR "/vectors.json")).value()) {}
   yyjson_val* at(std::initializer_list<const char*> path) const {
     yyjson_val* v = doc_.root();
-    for (const char* k : path) v = json::require(v, k);
+    for (const char* k : path) v = json::require(v, k).value();
     return v;
   }
   static Bytes bytes(yyjson_val* obj, const char* key) {
-    return base64Decode(json::getString(json::require(obj, key)));
+    return base64Decode(json::getString(json::require(obj, key).value()).value());
   }
-  static std::string str(yyjson_val* obj, const char* key) { return json::getString(json::require(obj, key)); }
+  static std::string str(yyjson_val* obj, const char* key) { return json::getString(json::require(obj, key).value()).value(); }
 
  private:
   json::Doc doc_;
@@ -38,22 +38,22 @@ const Vectors& vectors() {
 }
 
 bool jsonEqual(const std::string& a, const std::string& b) {
-  json::Doc da(a), db(b);
+  json::Doc da = json::Doc::parse(a).value(), db = json::Doc::parse(b).value();
   return yyjson_equals(da.root(), db.root());
 }
 
 // Loads a JS identity blob ({identity, registrationId, signedPreKey, preKey}).
 MemoryStore storeFromJs(yyjson_val* id) {
   MemoryStore s;
-  yyjson_val* ik = json::require(id, "identity");
+  yyjson_val* ik = json::require(id, "identity").value();
   s.identity = {Vectors::bytes(ik, "pub"), Vectors::bytes(ik, "priv")};
-  s.registrationId = static_cast<uint32_t>(json::getInt(json::require(id, "registrationId")));
-  yyjson_val* spk = json::require(id, "signedPreKey");
-  s.signedPreKey = {static_cast<uint32_t>(json::getInt(json::require(spk, "keyId"))),
+  s.registrationId = static_cast<uint32_t>(json::getInt(json::require(id, "registrationId").value()).value());
+  yyjson_val* spk = json::require(id, "signedPreKey").value();
+  s.signedPreKey = {static_cast<uint32_t>(json::getInt(json::require(spk, "keyId").value()).value()),
                     {Vectors::bytes(spk, "pub"), Vectors::bytes(spk, "priv")},
                     Vectors::bytes(spk, "sig")};
-  yyjson_val* pk = json::require(id, "preKey");
-  s.preKey = {static_cast<uint32_t>(json::getInt(json::require(pk, "keyId"))),
+  yyjson_val* pk = json::require(id, "preKey").value();
+  s.preKey = {static_cast<uint32_t>(json::getInt(json::require(pk, "keyId").value()).value()),
               {Vectors::bytes(pk, "pub"), Vectors::bytes(pk, "priv")}};
   s.signedPreKeys[s.signedPreKey.keyId] = s.signedPreKey.keyPair;
   s.preKeys[s.preKey.keyId] = s.preKey.keyPair;
@@ -72,7 +72,7 @@ TEST(SignalCurve, MatchesCurve25519JsByteForByte) {
     EXPECT_EQ(crypto::keyPairFromPrivate(priv).pub, pub);
     EXPECT_EQ(crypto::sign(priv, msg), sig) << "deterministic XEdDSA differs from curve25519-js";
     EXPECT_TRUE(crypto::verify(pub, msg, sig));
-    EXPECT_EQ(crypto::sharedKey(priv, Vectors::bytes(v, "peerPub")), Vectors::bytes(v, "shared"));
+    EXPECT_EQ(crypto::sharedKey(priv, Vectors::bytes(v, "peerPub")).value(), Vectors::bytes(v, "shared"));
     ++n;
   });
   EXPECT_EQ(n, 8u);
@@ -117,15 +117,15 @@ TEST(SignalCrypto, DeriveSecretsIsHkdf) {
 
 TEST(SignalSession, DecryptsJsPreKeyMessagesOutOfOrder) {
   yyjson_val* s = vectors().at({"session"});
-  MemoryStore bob = storeFromJs(json::require(s, "bob"));
+  MemoryStore bob = storeFromJs(json::require(s, "bob").value());
   const ProtocolAddress alice = ProtocolAddress::from(Vectors::str(s, "aliceAddress"));
   SessionCipher cipher(bob, alice);
 
   std::vector<yyjson_val*> first;
-  json::forEachElement(json::require(s, "first"), [&](yyjson_val* m) { first.push_back(m); });
+  json::forEachElement(json::require(s, "first").value(), [&](yyjson_val* m) { first.push_back(m); });
   ASSERT_EQ(first.size(), 4u);
   for (int i : {1, 0, 3, 2}) {
-    EXPECT_EQ(json::getInt(json::require(first[i], "type")), 3);
+    EXPECT_EQ(json::getInt(json::require(first[i], "type").value()).value(), 3);
     EXPECT_EQ(cipher.decryptPreKeyWhisperMessage(Vectors::bytes(first[i], "body")),
               Vectors::bytes(first[i], "plaintext"))
         << "message " << i;
@@ -137,7 +137,7 @@ TEST(SignalSession, DecryptsJsPreKeyMessagesOutOfOrder) {
 
 TEST(SignalSession, ContinuesFromJsSerializedRecord) {
   yyjson_val* s = vectors().at({"session"});
-  MemoryStore bob = storeFromJs(json::require(s, "bob"));
+  MemoryStore bob = storeFromJs(json::require(s, "bob").value());
   const std::string alice = Vectors::str(s, "aliceAddress");
   const std::string jsRecord = Vectors::str(s, "bobRecordSnapshot");
 
@@ -146,8 +146,8 @@ TEST(SignalSession, ContinuesFromJsSerializedRecord) {
 
   bob.sessions[alice] = jsRecord;  // as if Baileys had written it
   SessionCipher cipher(bob, ProtocolAddress::from(alice));
-  json::forEachElement(json::require(s, "later"), [&](yyjson_val* m) {
-    EXPECT_EQ(json::getInt(json::require(m, "type")), 1);
+  json::forEachElement(json::require(s, "later").value(), [&](yyjson_val* m) {
+    EXPECT_EQ(json::getInt(json::require(m, "type").value()).value(), 1);
     EXPECT_EQ(cipher.decryptWhisperMessage(Vectors::bytes(m, "body")), Vectors::bytes(m, "plaintext"));
   });
 }
@@ -161,7 +161,7 @@ TEST(SignalGroup, DecryptsJsSenderKeyMessages) {
   GroupSessionBuilder(bob).process(name, SenderKeyDistributionMessage::parse(Vectors::bytes(g, "skdm")));
 
   std::vector<yyjson_val*> msgs;
-  json::forEachElement(json::require(g, "messages"), [&](yyjson_val* m) { msgs.push_back(m); });
+  json::forEachElement(json::require(g, "messages").value(), [&](yyjson_val* m) { msgs.push_back(m); });
   GroupCipher cipher(bob, name);
   for (int i : {0, 3, 1, 4, 2}) {  // out of order: skipped keys are kept
     EXPECT_EQ(cipher.decrypt(Vectors::bytes(msgs[i], "ciphertext")), Vectors::bytes(msgs[i], "plaintext"))
@@ -179,8 +179,8 @@ TEST(SignalGroup, EncryptsExactlyLikeBaileysFromItsStoredRecord) {
   const SenderKeyName name{Vectors::str(g, "groupId"), ProtocolAddress::from(Vectors::str(g, "sender"))};
   alice.senderKeys[name.serialize()] = Vectors::str(g, "senderRecordBefore");
 
-  EXPECT_EQ(GroupCipher(alice, name).encrypt(Vectors::bytes(json::require(g, "next"), "plaintext")),
-            Vectors::bytes(json::require(g, "next"), "ciphertext"));
+  EXPECT_EQ(GroupCipher(alice, name).encrypt(Vectors::bytes(json::require(g, "next").value(), "plaintext")),
+            Vectors::bytes(json::require(g, "next").value(), "ciphertext"));
   // ...and ends in the same state (compared after normalizing buffer encoding).
   EXPECT_EQ(alice.senderKeys[name.serialize()],
             SenderKeyRecord::deserialize(Vectors::str(g, "senderRecordAfter")).serialize());

@@ -11,7 +11,7 @@
 
 using namespace wa::binary;
 
-static BinaryNode reencode(const BinaryNode& n) { return decodeBinaryNode(encodeBinaryNode(n)); }
+static BinaryNode reencode(const BinaryNode& n) { return decodeBinaryNode(encodeBinaryNode(n)).value(); }
 
 TEST(Binary, SimpleIqRoundTrip) {
   BinaryNode n{"iq", {{"to", "@s.whatsapp.net"}, {"type", "result"}, {"id", "abc123"}}, std::monostate{}};
@@ -87,14 +87,16 @@ TEST(Binary, CompressedFrameInflates) {
   z.resize(cap);
   Bytes frame{0x02};
   frame.insert(frame.end(), z.begin(), z.end());
-  BinaryNode back = decodeBinaryNode(frame);
+  BinaryNode back = decodeBinaryNode(frame).value();
   EXPECT_EQ(back.tag, "ib");
   EXPECT_EQ(back.attrs.at("from"), "@s.whatsapp.net");
 }
 
-TEST(Binary, CorruptCompressedFrameThrows) {
+TEST(Binary, CorruptCompressedFrameIsAnError) {
   Bytes compressed{0x02, 0x00};
-  EXPECT_THROW((void)decodeBinaryNode(compressed), std::runtime_error);
+  auto r = decodeBinaryNode(compressed);
+  ASSERT_FALSE(r);
+  EXPECT_EQ(r.error().statusCode, 400);
 }
 
 // Device JIDs go over the wire as AD_JID with a domain byte; LID/hosted
@@ -105,7 +107,7 @@ TEST(Binary, AdJidDomainsRoundTrip) {
     BinaryNode n{"device", {{"jid", jid}}, std::monostate{}};
     Bytes enc = encodeBinaryNode(n);
     EXPECT_NE(std::find(enc.begin(), enc.end(), Tags::AdJid), enc.end()) << jid;
-    std::string back = decodeBinaryNode(enc).attrs.at("jid");
+    std::string back = decodeBinaryNode(enc).value().attrs.at("jid");
     // jidEncode drops a zero device, as in TS.
     if (std::string(jid) == "1234:0@s.whatsapp.net") {
       EXPECT_EQ(back, "1234@s.whatsapp.net");
@@ -146,4 +148,16 @@ TEST(Common, ParseIntegers) {
   EXPECT_EQ(wa::parseUint("18446744073709551615"), UINT64_MAX);
   EXPECT_FALSE(wa::parseUint("-1"));            // std::stoull would wrap around
   EXPECT_EQ(wa::parseUint("1a;ext", 16), 26u);  // chunk-size lines
+}
+
+// Wire data is untrusted: a cut frame is an error value, not an exception.
+TEST(Binary, TruncatedNodeIsAnError) {
+  const BinaryNode n{"iq", {{"to", "@s.whatsapp.net"}, {"id", "abc123"}}, Bytes{1, 2, 3, 4}};
+  Bytes wire = encodeBinaryNode(n);
+  ASSERT_GT(wire.size(), 2u);
+  wire.pop_back();
+  auto r = decodeBinaryNode(wire);
+  ASSERT_FALSE(r);
+  EXPECT_EQ(r.error().statusCode, 400);
+  EXPECT_FALSE(decodeBinaryNode(Bytes{}));
 }

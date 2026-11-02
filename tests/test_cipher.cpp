@@ -23,14 +23,16 @@ TEST(Cipher, AesGcmRoundTrip) {
   Bytes pt = {'h', 'e', 'l', 'l', 'o'};
   Bytes ct = aesGcmEncrypt(pt, key, iv, aad);
   EXPECT_EQ(ct.size(), pt.size() + 16);
-  EXPECT_EQ(aesGcmDecrypt(ct, key, iv, aad), pt);
+  EXPECT_EQ(aesGcmDecrypt(ct, key, iv, aad).value(), pt);
 }
 
 TEST(Cipher, AesGcmTamperFails) {
   Bytes key(32, 0x42), iv(12, 0x24), aad{};
   Bytes ct = aesGcmEncrypt({'x'}, key, iv, aad);
   ct[0] ^= 0xff;
-  EXPECT_THROW((void)aesGcmDecrypt(ct, key, iv, aad), std::exception);
+  auto bad = aesGcmDecrypt(ct, key, iv, aad);
+  ASSERT_FALSE(bad);
+  EXPECT_EQ(bad.error().statusCode, 400);
 }
 
 TEST(Cipher, Sha512Abc) {
@@ -56,9 +58,9 @@ TEST(Cipher, AesCbcNistSp80038aWithPkcs7) {
   Bytes ct = aesCbcEncrypt(pt, key, iv);
   ASSERT_EQ(ct.size(), 32u);
   EXPECT_EQ(toHex(Bytes(ct.begin(), ct.begin() + 16)), "f58c4c04d6e5f1ba779eabfb5f7bfbd6");
-  EXPECT_EQ(aesCbcDecrypt(ct, key, iv), pt);
+  EXPECT_EQ(aesCbcDecrypt(ct, key, iv).value(), pt);
   ct[31] ^= 1;  // corrupts the padding block
-  EXPECT_THROW((void)aesCbcDecrypt(ct, key, iv), std::exception);
+  EXPECT_FALSE(aesCbcDecrypt(ct, key, iv));
 }
 
 TEST(Cipher, AesGcmNistVector) {
@@ -92,7 +94,7 @@ TEST(CipherStream, AesCbcAndShaMatchOneShot) {
         sha.update({plain.data() + i, n});
         mac.update({plain.data() + i, n});
       }
-      const Bytes tail = enc.finish();
+      const Bytes tail = enc.finish().value();
       ct.insert(ct.end(), tail.begin(), tail.end());
       EXPECT_EQ(ct, wa::crypto::aesCbcEncrypt(plain, key, iv));
       EXPECT_EQ(sha.digest(), wa::crypto::sha256(plain));
@@ -104,7 +106,7 @@ TEST(CipherStream, AesCbcAndShaMatchOneShot) {
         const Bytes part = dec.update({ct.data() + i, std::min(step, ct.size() - i)});
         back.insert(back.end(), part.begin(), part.end());
       }
-      const Bytes last = dec.finish();
+      const Bytes last = dec.finish().value();
       back.insert(back.end(), last.begin(), last.end());
       EXPECT_EQ(back, plain);
     }
@@ -114,7 +116,7 @@ TEST(CipherStream, AesCbcAndShaMatchOneShot) {
   ct.back() ^= 0xff;
   wa::crypto::AesCbcStream dec(key, iv, false);
   (void)dec.update(ct);
-  EXPECT_THROW(dec.finish(), std::runtime_error);
+  EXPECT_FALSE(dec.finish());
 }
 
 // The precomputed-key HMAC must match the one-shot one for any key length
@@ -161,15 +163,15 @@ TEST(Cipher, EmptyBuffersNeverReachMbedtlsAsNull) {
   EXPECT_TRUE(aesCtr(empty, key, iv).empty());
   const Bytes cbc = aesCbcEncrypt(empty, key, iv);
   EXPECT_EQ(cbc.size(), 16u);  // one block of PKCS#7 padding
-  EXPECT_TRUE(aesCbcDecrypt(cbc, key, iv).empty());
+  EXPECT_TRUE(aesCbcDecrypt(cbc, key, iv).value().empty());
   const Bytes gcm = aesGcmEncrypt(empty, key, gcmIv, empty);
   EXPECT_EQ(gcm.size(), 16u);  // tag only
-  EXPECT_TRUE(aesGcmDecrypt(gcm, key, gcmIv, empty).empty());
+  EXPECT_TRUE(aesGcmDecrypt(gcm, key, gcmIv, empty).value().empty());
   EXPECT_EQ(pbkdf2Sha256(empty, empty, 1, 32).size(), 32u);
   EXPECT_EQ(HmacSha256(key).mac(std::span<const uint8_t>{}).size(), 32u);
   AesCbcStream enc(key, iv, true, true);
   EXPECT_TRUE(enc.update({}).empty());
-  EXPECT_EQ(enc.finish().size(), 16u);
+  EXPECT_EQ(enc.finish().value().size(), 16u);
   Sha256Stream sha;
   sha.update({});
   EXPECT_EQ(sha.digest(), sha256(empty));

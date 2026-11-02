@@ -18,7 +18,7 @@ KeyPair generateKeyPair() {
 
 Bytes calculateAgreement(const Bytes& pubKey, const Bytes& privKey) {
   if (privKey.size() != 32) throw SignalError("Incorrect private key length");
-  return crypto::sharedKey(privKey, pubKey);  // rawPubKey() validates 32/33-byte forms
+  return orThrow(crypto::sharedKey(privKey, pubKey));  // rawPubKey() validates 32/33-byte forms
 }
 
 Bytes calculateSignature(const Bytes& privKey, const Bytes& message) {
@@ -33,7 +33,7 @@ bool verifySignature(const Bytes& pubKey, const Bytes& message, const Bytes& sig
 
 Bytes encrypt(const Bytes& key, const Bytes& data, const Bytes& iv) { return crypto::aesCbcEncrypt(data, key, iv); }
 
-Bytes decrypt(const Bytes& key, const Bytes& data, const Bytes& iv) { return crypto::aesCbcDecrypt(data, key, iv); }
+Bytes decrypt(const Bytes& key, const Bytes& data, const Bytes& iv) { return orThrow(crypto::aesCbcDecrypt(data, key, iv)); }
 
 Bytes calculateMAC(const Bytes& key, const Bytes& data) { return crypto::hmacSha256(key, data); }
 

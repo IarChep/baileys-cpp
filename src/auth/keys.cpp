@@ -376,8 +376,8 @@ std::string encodeKeyPair(const crypto::KeyPair& kp) {
 }
 
 crypto::KeyPair decodeKeyPair(std::string_view text) {
-  json::Doc d(text);
-  return {json::getBuffer(json::require(d.root(), "private")), json::getBuffer(json::require(d.root(), "public"))};
+  json::Doc d = orThrow(json::Doc::parse(text));
+  return {orThrow(json::getBuffer(orThrow(json::require(d.root(), "private")))), orThrow(json::getBuffer(orThrow(json::require(d.root(), "public"))))};
 }
 
 std::string encodeBuffer(const Bytes& b) {
@@ -386,8 +386,8 @@ std::string encodeBuffer(const Bytes& b) {
 }
 
 Bytes decodeBuffer(std::string_view text) {
-  json::Doc d(text);
-  return json::getBuffer(d.root());
+  json::Doc d = orThrow(json::Doc::parse(text));
+  return orThrow(json::getBuffer(d.root()));
 }
 
 std::string encodeString(std::string_view s) {
@@ -396,8 +396,8 @@ std::string encodeString(std::string_view s) {
 }
 
 std::string decodeString(std::string_view text) {
-  json::Doc d(text);
-  return json::getString(d.root());
+  json::Doc d = orThrow(json::Doc::parse(text));
+  return orThrow(json::getString(d.root()));
 }
 
 std::string encodeStringArray(const std::vector<std::string>& v) {
@@ -408,10 +408,10 @@ std::string encodeStringArray(const std::vector<std::string>& v) {
 }
 
 std::vector<std::string> decodeStringArray(std::string_view text) {
-  json::Doc d(text);
+  json::Doc d = orThrow(json::Doc::parse(text));
   std::vector<std::string> out;
   json::forEachElement(d.root(), [&](yyjson_val* e) {
-    out.push_back(yyjson_is_str(e) ? json::getString(e) : std::to_string(json::getInt(e)));
+    out.push_back(yyjson_is_str(e) ? orThrow(json::getString(e)) : std::to_string(orThrow(json::getInt(e))));
   });
   return out;
 }

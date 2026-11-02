@@ -38,6 +38,10 @@ add_executable(test_jid test_jid.cpp)
 target_link_libraries(test_jid PRIVATE baileys-cpp GTest::gtest_main)
 add_test(NAME jid COMMAND test_jid)
 
+add_executable(test_result test_result.cpp)
+target_link_libraries(test_result PRIVATE baileys-cpp GTest::gtest_main)
+add_test(NAME result COMMAND test_result)
+
 add_executable(test_binary test_binary.cpp)
 target_link_libraries(test_binary PRIVATE baileys-cpp ZLIB::ZLIB GTest::gtest_main)
 add_test(NAME binary COMMAND test_binary)

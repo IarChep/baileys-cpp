@@ -16,22 +16,22 @@ yyjson_mut_val* keyPairJson(Writer& w, const crypto::KeyPair& kp) {
 }
 
 crypto::KeyPair keyPairFrom(yyjson_val* j) {
-  return {json::getBuffer(json::require(j, "private")), json::getBuffer(json::require(j, "public"))};
+  return {orThrow(json::getBuffer(orThrow(json::require(j, "private")))), orThrow(json::getBuffer(orThrow(json::require(j, "public"))))};
 }
 
 std::optional<std::string> optString(yyjson_val* obj, const char* key) {
   yyjson_val* v = json::get(obj, key);
   if (json::isNullish(v)) return std::nullopt;
-  return json::getString(v);
+  return orThrow(json::getString(v));
 }
 
 std::optional<int64_t> optInt(yyjson_val* obj, const char* key) {
   yyjson_val* v = json::get(obj, key);
   if (json::isNullish(v)) return std::nullopt;
-  return json::getInt(v);
+  return orThrow(json::getInt(v));
 }
 
-uint32_t u32(yyjson_val* v) { return static_cast<uint32_t>(json::getInt(v)); }
+uint32_t u32(yyjson_val* v) { return static_cast<uint32_t>(orThrow(json::getInt(v))); }
 
 std::string bin(const Bytes& b) { return std::string(b.begin(), b.end()); }
 Bytes bytes(const std::string& s) { return Bytes(s.begin(), s.end()); }
@@ -51,13 +51,13 @@ yyjson_mut_val* accountJson(Writer& w, const Bytes& serialized) {
 }
 
 Bytes accountFrom(yyjson_val* v) {
-  if (yyjson_is_str(v)) return base64Decode(json::getString(v));  // M1 format
+  if (yyjson_is_str(v)) return base64Decode(orThrow(json::getString(v)));  // M1 format
   proto::ADVSignedDeviceIdentity a;
-  if (auto* f = json::get(v, "details"); !json::isNullish(f)) a.set_details(bin(json::getBuffer(f)));
+  if (auto* f = json::get(v, "details"); !json::isNullish(f)) a.set_details(bin(orThrow(json::getBuffer(f))));
   if (auto* f = json::get(v, "accountSignatureKey"); !json::isNullish(f))
-    a.set_accountsignaturekey(bin(json::getBuffer(f)));
-  if (auto* f = json::get(v, "accountSignature"); !json::isNullish(f)) a.set_accountsignature(bin(json::getBuffer(f)));
-  if (auto* f = json::get(v, "deviceSignature"); !json::isNullish(f)) a.set_devicesignature(bin(json::getBuffer(f)));
+    a.set_accountsignaturekey(bin(orThrow(json::getBuffer(f))));
+  if (auto* f = json::get(v, "accountSignature"); !json::isNullish(f)) a.set_accountsignature(bin(orThrow(json::getBuffer(f))));
+  if (auto* f = json::get(v, "deviceSignature"); !json::isNullish(f)) a.set_devicesignature(bin(orThrow(json::getBuffer(f))));
   return bytes(a.SerializeAsString());
 }
 
@@ -77,20 +77,20 @@ std::string credsToJson(const AuthCreds& c) {
   w.set(j, "signedPreKey", spk);
   w.set(j, "registrationId", w.integer(c.registrationId));
   w.set(j, "advSecretKey", w.str(c.advSecretKey));
-  w.set(j, "processedHistoryMessages", w.raw(c.processedHistoryMessagesJson));
+  w.set(j, "processedHistoryMessages", orThrow(w.raw(c.processedHistoryMessagesJson)));
   w.set(j, "nextPreKeyId", w.integer(c.nextPreKeyId));
   w.set(j, "firstUnuploadedPreKeyId", w.integer(c.firstUnuploadedPreKeyId));
   w.set(j, "accountSyncCounter", w.integer(c.accountSyncCounter));
   yyjson_mut_val* settings = w.object();
   w.set(settings, "unarchiveChats", w.boolean(c.accountSettings.unarchiveChats));
   if (c.accountSettings.defaultDisappearingModeJson)
-    w.set(settings, "defaultDisappearingMode", w.raw(*c.accountSettings.defaultDisappearingModeJson));
+    w.set(settings, "defaultDisappearingMode", orThrow(w.raw(*c.accountSettings.defaultDisappearingModeJson)));
   w.set(j, "accountSettings", settings);
   w.set(j, "registered", w.boolean(c.registered));
   if (c.pairingCode) w.set(j, "pairingCode", w.str(*c.pairingCode));
   if (c.lastPropHash) w.set(j, "lastPropHash", w.str(*c.lastPropHash));
   if (c.routingInfo) w.set(j, "routingInfo", w.buffer(*c.routingInfo));
-  if (c.additionalDataJson) w.set(j, "additionalData", w.raw(*c.additionalDataJson));
+  if (c.additionalDataJson) w.set(j, "additionalData", orThrow(w.raw(*c.additionalDataJson)));
 
   if (c.me) {
     yyjson_mut_val* m = w.object();
@@ -122,21 +122,21 @@ std::string credsToJson(const AuthCreds& c) {
 }
 
 AuthCreds credsFromJson(std::string_view text) {
-  json::Doc doc(text);
+  json::Doc doc = orThrow(json::Doc::parse(text));
   yyjson_val* j = doc.root();
   AuthCreds c;
-  c.noiseKey = keyPairFrom(json::require(j, "noiseKey"));
+  c.noiseKey = keyPairFrom(orThrow(json::require(j, "noiseKey")));
   if (auto* v = json::get(j, "pairingEphemeralKeyPair"); !json::isNullish(v))
     c.pairingEphemeralKeyPair = keyPairFrom(v);
   else c.pairingEphemeralKeyPair = crypto::generateKeyPair();
-  c.signedIdentityKey = keyPairFrom(json::require(j, "signedIdentityKey"));
-  yyjson_val* spk = json::require(j, "signedPreKey");
-  c.signedPreKey.keyId = u32(json::require(spk, "keyId"));
-  c.signedPreKey.keyPair = keyPairFrom(json::require(spk, "keyPair"));
-  c.signedPreKey.signature = json::getBuffer(json::require(spk, "signature"));
+  c.signedIdentityKey = keyPairFrom(orThrow(json::require(j, "signedIdentityKey")));
+  yyjson_val* spk = orThrow(json::require(j, "signedPreKey"));
+  c.signedPreKey.keyId = u32(orThrow(json::require(spk, "keyId")));
+  c.signedPreKey.keyPair = keyPairFrom(orThrow(json::require(spk, "keyPair")));
+  c.signedPreKey.signature = orThrow(json::getBuffer(orThrow(json::require(spk, "signature"))));
   c.signedPreKey.timestampS = optInt(spk, "timestampS");
-  c.registrationId = u32(json::require(j, "registrationId"));
-  c.advSecretKey = json::getString(json::require(j, "advSecretKey"));
+  c.registrationId = u32(orThrow(json::require(j, "registrationId")));
+  c.advSecretKey = orThrow(json::getString(orThrow(json::require(j, "advSecretKey"))));
   if (auto* v = json::get(j, "processedHistoryMessages"); v && yyjson_is_arr(v))
     c.processedHistoryMessagesJson = json::toText(v);
   if (auto v = optInt(j, "nextPreKeyId")) c.nextPreKeyId = static_cast<uint32_t>(*v);
@@ -144,19 +144,19 @@ AuthCreds credsFromJson(std::string_view text) {
   if (auto v = optInt(j, "accountSyncCounter")) c.accountSyncCounter = static_cast<uint32_t>(*v);
   if (auto* s = json::get(j, "accountSettings"); s && yyjson_is_obj(s)) {
     if (auto* v = json::get(s, "unarchiveChats"); v && yyjson_is_bool(v))
-      c.accountSettings.unarchiveChats = json::getBool(v);
+      c.accountSettings.unarchiveChats = orThrow(json::getBool(v));
     if (auto* v = json::get(s, "defaultDisappearingMode"); !json::isNullish(v))
       c.accountSettings.defaultDisappearingModeJson = json::toText(v);
   }
-  if (auto* v = json::get(j, "registered"); v && yyjson_is_bool(v)) c.registered = json::getBool(v);
+  if (auto* v = json::get(j, "registered"); v && yyjson_is_bool(v)) c.registered = orThrow(json::getBool(v));
   c.pairingCode = optString(j, "pairingCode");
   c.lastPropHash = optString(j, "lastPropHash");
-  if (auto* v = json::get(j, "routingInfo"); !json::isNullish(v)) c.routingInfo = json::getBuffer(v);
+  if (auto* v = json::get(j, "routingInfo"); !json::isNullish(v)) c.routingInfo = orThrow(json::getBuffer(v));
   if (auto* v = json::get(j, "additionalData"); !json::isNullish(v)) c.additionalDataJson = json::toText(v);
 
   if (auto* m = json::get(j, "me"); !json::isNullish(m)) {
     Me me;
-    me.id = json::getString(json::require(m, "id"));
+    me.id = orThrow(json::getString(orThrow(json::require(m, "id"))));
     me.lid = optString(m, "lid");
     me.name = optString(m, "name");
     me.notify = optString(m, "notify");
@@ -166,14 +166,14 @@ AuthCreds credsFromJson(std::string_view text) {
   if (auto* v = json::get(j, "account"); !json::isNullish(v)) c.account = accountFrom(v);
   json::forEachElement(json::get(j, "signalIdentities"), [&](yyjson_val* si) {
     SignalIdentity id;
-    yyjson_val* ident = json::require(si, "identifier");
+    yyjson_val* ident = orThrow(json::require(si, "identifier"));
     if (yyjson_is_str(ident)) {
-      id.name = json::getString(ident);  // M1 format
+      id.name = orThrow(json::getString(ident));  // M1 format
     } else {
-      id.name = json::getString(json::require(ident, "name"));
+      id.name = orThrow(json::getString(orThrow(json::require(ident, "name"))));
       if (auto d = optInt(ident, "deviceId")) id.deviceId = static_cast<uint32_t>(*d);
     }
-    id.identifierKey = json::getBuffer(json::require(si, "identifierKey"));
+    id.identifierKey = orThrow(json::getBuffer(orThrow(json::require(si, "identifierKey"))));
     c.signalIdentities.push_back(std::move(id));
   });
   c.myAppStateKeyId = optString(j, "myAppStateKeyId");

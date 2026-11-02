@@ -16,7 +16,7 @@ using binary::node;
 namespace {
 
 json::Doc& vectors() {
-  static json::Doc d(*auth::readFile(WA_INTEROP_DIR "/vectors.json"));
+  static json::Doc d = json::Doc::parse(*auth::readFile(WA_INTEROP_DIR "/vectors.json")).value();
   return d;
 }
 
@@ -52,15 +52,15 @@ struct Account {
 // ------------------------------------------------------------ addresses
 
 TEST(Repository, SignalAddressesMatchBaileys) {
-  json::forEachElement(json::require(vectors().root(), "signalAddresses"), [](yyjson_val* v) {
-    const std::string jid = json::getString(json::require(v, "jid"));
-    EXPECT_EQ(signal::jidToSignalProtocolAddress(jid).toString(), json::getString(json::require(v, "address"))) << jid;
+  json::forEachElement(json::require(vectors().root(), "signalAddresses").value(), [](yyjson_val* v) {
+    const std::string jid = json::getString(json::require(v, "jid").value()).value();
+    EXPECT_EQ(signal::jidToSignalProtocolAddress(jid).toString(), json::getString(json::require(v, "address").value()).value()) << jid;
   });
-  json::forEachElement(json::require(vectors().root(), "senderKeyNames"), [](yyjson_val* v) {
-    EXPECT_EQ(signal::jidToSignalSenderKeyName(json::getString(json::require(v, "group")),
-                                               json::getString(json::require(v, "user")))
+  json::forEachElement(json::require(vectors().root(), "senderKeyNames").value(), [](yyjson_val* v) {
+    EXPECT_EQ(signal::jidToSignalSenderKeyName(json::getString(json::require(v, "group").value()).value(),
+                                               json::getString(json::require(v, "user").value()).value())
                   .toString(),
-              json::getString(json::require(v, "name")));
+              json::getString(json::require(v, "name").value()).value());
   });
   EXPECT_THROW(signal::jidToSignalProtocolAddress("555:99@s.whatsapp.net"), std::exception);
 }

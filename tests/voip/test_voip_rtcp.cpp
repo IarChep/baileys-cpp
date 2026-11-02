@@ -15,13 +15,13 @@ using namespace wa::voip;
 namespace {
 
 yyjson_val* rtcpKat(std::string_view key) {
-  static const json::Doc doc([] {
+  static const json::Doc doc = json::Doc::parse([] {
     std::ifstream in(WA_VOIP_VECTORS_DIR "/rtp_kats.json", std::ios::binary);
     std::stringstream ss;
     ss << in.rdbuf();
     return ss.str();
-  }());
-  return json::require(json::require(doc.root(), "rtcp"), key);
+  }()).value();
+  return json::require(json::require(doc.root(), "rtcp").value(), key).value();
 }
 
 template <size_t N>
@@ -34,19 +34,19 @@ constexpr uint32_t kLocal = 0x12345678;
 }  // namespace
 
 TEST(VoipRtcp, Compact208And209MatchKat) {
-  const auto remote = static_cast<uint32_t>(json::getInt(rtcpKat("remoteSsrc")));
-  EXPECT_EQ(hex(buildCompactRtcp208(kLocal, remote)), json::getString(rtcpKat("compact208")));
-  EXPECT_EQ(hex(buildCompactRtcp209(kLocal)), json::getString(rtcpKat("compact209")));
+  const auto remote = static_cast<uint32_t>(json::getInt(rtcpKat("remoteSsrc")).value());
+  EXPECT_EQ(hex(buildCompactRtcp208(kLocal, remote)), json::getString(rtcpKat("compact208")).value());
+  EXPECT_EQ(hex(buildCompactRtcp209(kLocal)), json::getString(rtcpKat("compact209")).value());
 }
 
 TEST(VoipRtcp, SenderReportMatchesKat) {
   yyjson_val* st = rtcpKat("stats");
-  const SenderStats stats{.packetsSent = static_cast<uint32_t>(json::getInt(json::require(st, "packetsSent"))),
-                          .octetsSent = static_cast<uint32_t>(json::getInt(json::require(st, "octetsSent"))),
-                          .rtpTimestamp = static_cast<uint32_t>(json::getInt(json::require(st, "rtpTimestamp")))};
-  const auto nowMs = static_cast<uint64_t>(json::getInt(rtcpKat("nowMs")));
+  const SenderStats stats{.packetsSent = static_cast<uint32_t>(json::getInt(json::require(st, "packetsSent").value()).value()),
+                          .octetsSent = static_cast<uint32_t>(json::getInt(json::require(st, "octetsSent").value()).value()),
+                          .rtpTimestamp = static_cast<uint32_t>(json::getInt(json::require(st, "rtpTimestamp").value()).value())};
+  const auto nowMs = static_cast<uint64_t>(json::getInt(rtcpKat("nowMs")).value());
   const auto sr = buildSenderReport(kLocal, stats, nowMs);
-  EXPECT_EQ(hex(sr), json::getString(rtcpKat("senderReport")));
+  EXPECT_EQ(hex(sr), json::getString(rtcpKat("senderReport")).value());
   const auto timing = parseSenderReportTiming(sr);
   ASSERT_TRUE(timing);
   EXPECT_EQ(timing->senderSsrc, kLocal);

@@ -85,8 +85,8 @@ struct ServerNoise {
     return ct;
   }
   Bytes decrypt(const Bytes& ct) {
-    if (transport) return crypto::aesGcmDecrypt(ct, txDec, iv(readCounter++), {});
-    Bytes pt = crypto::aesGcmDecrypt(ct, key, iv(counter++), hash);
+    if (transport) return crypto::aesGcmDecrypt(ct, txDec, iv(readCounter++), {}).value();
+    Bytes pt = crypto::aesGcmDecrypt(ct, key, iv(counter++), hash).value();
     authenticate(ct);
     return pt;
   }
@@ -307,9 +307,9 @@ class FakeWaServer {
 
       c.eph = crypto::generateKeyPair();
       c.noise.authenticate(c.eph.pub);
-      c.noise.mixIntoKey(crypto::sharedKey(c.eph.priv, clientEph));
+      c.noise.mixIntoKey(crypto::sharedKey(c.eph.priv, clientEph).value());
       Bytes staticEnc = c.noise.encrypt(static_.pub);
-      c.noise.mixIntoKey(crypto::sharedKey(static_.priv, clientEph));
+      c.noise.mixIntoKey(crypto::sharedKey(static_.priv, clientEph).value());
       Bytes certEnc = c.noise.encrypt(toBytes(certChain().SerializeAsString()));
 
       proto::HandshakeMessage sh;
@@ -324,7 +324,7 @@ class FakeWaServer {
       proto::HandshakeMessage fin;
       ASSERT_TRUE(fin.ParseFromArray(frame.data(), int(frame.size())));
       Bytes clientStatic = c.noise.decrypt(toBytes(fin.clientfinish().static_()));
-      c.noise.mixIntoKey(crypto::sharedKey(c.eph.priv, clientStatic));
+      c.noise.mixIntoKey(crypto::sharedKey(c.eph.priv, clientStatic).value());
       proto::ClientPayload payload;
       ASSERT_TRUE(payload.ParseFromString(toStr(c.noise.decrypt(toBytes(fin.clientfinish().payload())))));
       c.noise.finishInit();
@@ -355,7 +355,7 @@ class FakeWaServer {
       return;
     }
 
-    BinaryNode node = binary::decodeBinaryNode(c.noise.decrypt(frame));
+    BinaryNode node = binary::decodeBinaryNode(c.noise.decrypt(frame)).value();
     received.push_back(node);
     receivedCv.notify_all();
     if (stanzaHook) {

@@ -133,7 +133,7 @@ EncryptedMedia encryptMedia(const Bytes& plain, const MediaType& type, std::opti
     plainSha.update(piece);
     emit(aes.update(piece));
   }
-  emit(aes.finish());
+  emit(orThrow(aes.finish()));
   const Bytes mac = hmac.digest();
   out.mac = Bytes(mac.begin(), mac.begin() + kMacLength);
   out.encrypted.insert(out.encrypted.end(), out.mac.begin(), out.mac.end());
@@ -214,7 +214,7 @@ void MediaDecryptor::finish() {
     if (!crypto::constantTimeEqual(Bytes(mac.begin(), mac.begin() + kMacLength), remaining_))
       throw WaError("media MAC mismatch", 500);
   }
-  push(aes_->finish());
+  push(orThrow(aes_->finish()));
 }
 
 std::string getUrlFromDirectPath(const std::string& directPath, const std::string& host, const std::string& scheme) {
@@ -525,7 +525,7 @@ MediaRetryUpdate decodeMediaRetryNode(const BinaryNode& n) {
 
 proto::MediaRetryNotification decryptMediaRetryData(const Bytes& ciphertext, const Bytes& iv, const Bytes& mediaKey,
                                                     const std::string& msgId) {
-  const Bytes plain = crypto::aesGcmDecrypt(ciphertext, getMediaRetryKey(mediaKey), iv, toBytes(msgId));
+  const Bytes plain = orThrow(crypto::aesGcmDecrypt(ciphertext, getMediaRetryKey(mediaKey), iv, toBytes(msgId)));
   proto::MediaRetryNotification out;
   if (!out.ParseFromArray(plain.data(), static_cast<int>(plain.size())))
     throw WaError("invalid media retry notification", 500);

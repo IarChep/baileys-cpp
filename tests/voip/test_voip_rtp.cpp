@@ -25,8 +25,8 @@ std::string readFile(const char* path) {
 }
 
 std::string kat(std::string_view section, std::string_view key) {
-  static const json::Doc doc(readFile(WA_VOIP_VECTORS_DIR "/rtp_kats.json"));
-  return json::getString(json::require(json::require(doc.root(), section), key));
+  static const json::Doc doc = json::Doc::parse(readFile(WA_VOIP_VECTORS_DIR "/rtp_kats.json")).value();
+  return json::getString(json::require(json::require(doc.root(), section).value(), key).value()).value();
 }
 
 const Bytes kCallKey = fromHex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");

@@ -363,7 +363,7 @@ void WASocket::onFrameLocked(Bytes frame) {
     return;
   }
 
-  BinaryNode n = binary::decodeBinaryNode(frame);
+  BinaryNode n = orThrow(binary::decodeBinaryNode(frame));
   // A reply to one of our query() calls goes straight to the waiting caller
   // (Baileys' `TAG:<id>` event).
   if (auto id = attr(n, "id")) {
@@ -427,7 +427,7 @@ BinaryNode WASocket::query(BinaryNode n, std::optional<std::chrono::milliseconds
     throw WaError("Timed Out", kTimedOut);
   }
   BinaryNode reply = result.get();  // rethrows failPendingQueries()
-  binary::assertNodeErrorFree(reply);
+  orThrow(binary::assertNodeErrorFree(reply));
   return reply;
 }
 

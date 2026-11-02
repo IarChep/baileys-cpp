@@ -14,7 +14,7 @@ TEST(Curve, KeyPairShape) {
 
 TEST(Curve, EcdhAgrees) {
   KeyPair a = generateKeyPair(), b = generateKeyPair();
-  EXPECT_EQ(sharedKey(a.priv, b.pub), sharedKey(b.priv, a.pub));
+  EXPECT_EQ(sharedKey(a.priv, b.pub).value(), sharedKey(b.priv, a.pub).value());
 }
 
 TEST(Curve, XEdDsaSignVerify) {
@@ -48,6 +48,6 @@ TEST(Curve, PublicKeyMatchesX25519Ladder) {
     if (i == 0) priv.assign(32, 0);
     if (i == 1) priv.assign(32, 0xff);
     const KeyPair kp = keyPairFromPrivate(priv);
-    EXPECT_EQ(kp.pub, sharedKey(priv, basePoint)) << toHex(priv);
+    EXPECT_EQ(kp.pub, sharedKey(priv, basePoint).value()) << toHex(priv);
   }
 }

@@ -110,6 +110,27 @@ fuzz() {
   done
 }
 
+# throw_gate: every `throw` in src/ must be in tools/throw-allowlist.txt (exceptional cases;
+# expected errors are wa::Result values). THROW_GATE=fail makes it fail the run.
+throw_gate() {
+  local found allowed new count
+  found=$(cd "$root" && grep -rn -E '\bthrow\b' src --include='*.cpp' --include='*.h' |
+            grep -v -E '^src/(sctp|voip/mlow)/|^src/wa_error\.h:' | grep -v -E '^[^:]+:[0-9]+:[[:space:]]*//' |
+            sed -E 's/^([^:]+):[0-9]+:[[:space:]]*/\1:/' | sort -u)
+  allowed=$(grep -v -E '^#|^$' "$root/tools/throw-allowlist.txt" | sed -E 's/  # .*$//' | sort -u)
+  new=$(comm -23 <(printf '%s\n' "$found") <(printf '%s\n' "$allowed") | sed '/^$/d')
+  count=$(printf '%s' "$new" | grep -c . || true)
+  if (( count == 0 )); then
+    record ok "throw gate" "no throw outside tools/throw-allowlist.txt"
+  elif [[ ${THROW_GATE:-report} == fail ]]; then
+    printf '%s\n' "$new" >"$logs/throw-gate.log"
+    record FAIL "throw gate" "$count throws not in tools/throw-allowlist.txt: $logs/throw-gate.log"
+  else
+    printf '%s\n' "$new" >"$logs/throw-gate.log"
+    record note "throw gate" "$count throws left to convert (report-only): $logs/throw-gate.log"
+  fi
+}
+
 # done_with <name>: the configuration's steps are over; free its build tree.
 done_with() {
   [[ ${BAILEYS_CHECK_KEEP:-0} == 1 ]] || rm -rf "${out:?}/$1"
@@ -176,6 +197,7 @@ else
 fi
 
 # ------------------------------------------------------------------ quick
+throw_gate
 # -g1 / line tables: enough for file:line in reports, a fraction of full -g on disk.
 if build gcc-debug gcc g++ -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS_DEBUG=-g1 -DCMAKE_CXX_FLAGS_DEBUG=-g1 \
      -DBAILEYS_BUILD_EXAMPLES=ON -DBAILEYS_WERROR=ON; then

@@ -1,0 +1,22 @@
+# Throws that stay throws (docs/superpowers/specs/2026-11-02-api-unification-design.md, Part B):
+# exceptional cases only — a broken invariant, an allocation failure, a precondition a correct
+# program never violates. Expected errors are wa::Result values. tools/check.sh compares every
+# `throw` line in src/ (sctp and voip/mlow excluded: errors as values already) with this list.
+# Format: <path>:<the line, trimmed>  # <why it stays>
+
+src/binary/encode.cpp:if (node.tag.empty()) throw std::runtime_error("Invalid node: tag cannot be undefined");  # precondition: nodes are built by us / the caller
+src/binary/encode.cpp:throw std::runtime_error(std::string("invalid byte for nibble \"") + c + "\"");  # invariant: packed only after isNibble()
+src/binary/encode.cpp:throw std::runtime_error(std::string("Invalid hex char \"") + c + "\"");  # invariant: packed only after isHex()
+src/binary/encode.cpp:if (static_cast<int>(str.size()) > Tags::PackedMax) throw std::runtime_error("Too many bytes to pack");  # invariant: isNibble()/isHex() check the length
+src/crypto/cipher.cpp:if (rc == 0) throw std::runtime_error(what);  # mbedFail: mbedTLS itself failed, or a key/IV size from our own code
+src/crypto/cipher.cpp:throw std::runtime_error(what + " (mbedtls -0x" + code + ")");  # mbedFail, with the mbedTLS code
+src/crypto/curve.cpp:if (priv.size() != 32) throw std::runtime_error("Incorrect private key length");  # precondition: our own key material
+src/crypto/curve.cpp:if (!ok) throw std::runtime_error("libsodium failed to initialize");  # exceptional: the library cannot start
+src/crypto/curve.cpp:if (crypto_scalarmult_curve25519_base(pub.data(), k.b) != 0) throw std::runtime_error("Invalid private key");  # exceptional: a clamped scalar never fails
+src/crypto/curve.cpp:if (crypto_scalarmult_ed25519_base_noclamp(A, a.b) != 0) throw std::runtime_error("Invalid private key");  # exceptional: as above
+src/crypto/curve.cpp:if (crypto_scalarmult_ed25519_base_noclamp(sig.data(), r.b) != 0) throw std::runtime_error("XEdDSA nonce is zero");  # exceptional: probability 2^-252
+src/json.cpp:if (!out) throw std::runtime_error("JSON write failed");  # allocation failure (writer)
+src/json.cpp:if (!doc_) throw std::bad_alloc();  # allocation failure
+src/json.cpp:if (!out) throw std::runtime_error("JSON copy failed");  # allocation failure
+src/json.cpp:if (!yyjson_mut_obj_add(obj, str(key), value)) throw std::runtime_error("JSON object add failed");  # allocation failure / not an object (our code)
+src/json.cpp:if (!yyjson_mut_arr_append(arr, value)) throw std::runtime_error("JSON array append failed");  # allocation failure / not an array (our code)

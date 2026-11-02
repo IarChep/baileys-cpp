@@ -22,16 +22,16 @@ using binary::BinaryNode;
 namespace {
 
 const json::Doc& vectors() {
-  static json::Doc doc([] {
+  static json::Doc doc = json::Doc::parse([] {
     std::ifstream f(std::string(WA_INTEROP_DIR) + "/messages_vectors.json");
     std::stringstream ss;
     ss << f.rdbuf();
     return ss.str();
-  }());
+  }()).value();
   return doc;
 }
 yyjson_val* M(const char* key) { return json::get(json::get(vectors().root(), "media"), key); }
-std::string str(yyjson_val* o, const char* k) { return json::getString(json::get(o, k)); }
+std::string str(yyjson_val* o, const char* k) { return json::getString(json::get(o, k)).value(); }
 Bytes b64(const std::string& s) { return base64Decode(s); }
 
 // gen_messages.mjs plainOf(n, seed): sha256(`${seed}-${i}`) blocks
@@ -48,9 +48,9 @@ Bytes plainOf(size_t n, const std::string& seed) {
 
 BinaryNode nodeFromJson(yyjson_val* v) {
   BinaryNode n;
-  n.tag = json::getString(json::get(v, "tag"));
+  n.tag = json::getString(json::get(v, "tag")).value();
   json::forEachMember(json::get(v, "attrs"), [&](std::string_view k, yyjson_val* a) {
-    if (yyjson_is_str(a)) n.attrs[std::string(k)] = json::getString(a);
+    if (yyjson_is_str(a)) n.attrs[std::string(k)] = json::getString(a).value();
   });
   yyjson_val* content = json::get(v, "content");
   if (yyjson_is_arr(content)) {
@@ -58,7 +58,7 @@ BinaryNode nodeFromJson(yyjson_val* v) {
     json::forEachElement(content, [&](yyjson_val* c) { kids.push_back(nodeFromJson(c)); });
     n.content = std::move(kids);
   } else if (yyjson_is_obj(content)) {
-    n.content = json::getBuffer(content);
+    n.content = json::getBuffer(content).value();
   }
   return n;
 }
@@ -98,14 +98,14 @@ TEST(Media, EncryptionIsByteIdenticalAndDecrypts) {
   json::forEachElement(M("encrypted"), [&](yyjson_val* c) {
     const std::string type = str(c, "type");
     SCOPED_TRACE(type);
-    const Bytes plain = plainOf(json::getInt(json::get(c, "length")), str(c, "seed"));
+    const Bytes plain = plainOf(json::getInt(json::get(c, "length")).value(), str(c, "seed"));
     const Bytes expected = b64(str(c, "encrypted"));
     const utils::EncryptedMedia enc = utils::encryptMedia(plain, type, b64(str(c, "mediaKey")));
     EXPECT_EQ(enc.encrypted, expected);
     EXPECT_EQ(base64Encode(enc.fileSha256), str(c, "fileSha256"));
     EXPECT_EQ(base64Encode(enc.fileEncSha256), str(c, "fileEncSha256"));
     EXPECT_EQ(base64Encode(enc.mac), str(c, "mac"));
-    EXPECT_EQ(enc.fileLength, static_cast<uint64_t>(json::getInt(json::get(c, "fileLength"))));
+    EXPECT_EQ(enc.fileLength, static_cast<uint64_t>(json::getInt(json::get(c, "fileLength")).value()));
 
     const auto keys = utils::getMediaKeys(enc.mediaKey, type);
     EXPECT_EQ(decryptChunked(expected, keys, 0, 0, rng), plain);
@@ -181,7 +181,7 @@ TEST(Media, RetryRequestAndNotificationMatchBaileys) {
   // Baileys' request decrypts with our retry key and carries the stanza id
   const Bytes plain =
       crypto::aesGcmDecrypt(*binary::getChildBuffer(*enc, "enc_p"), utils::getMediaRetryKey(mediaKey),
-                            *binary::getChildBuffer(*enc, "enc_iv"), Bytes{'M', 'E', 'D', 'I', 'A', '1'});
+                            *binary::getChildBuffer(*enc, "enc_iv"), Bytes{'M', 'E', 'D', 'I', 'A', '1'}).value();
   proto::ServerErrorReceipt recp;
   ASSERT_TRUE(recp.ParseFromArray(plain.data(), static_cast<int>(plain.size())));
   EXPECT_EQ(recp.stanzaid(), "MEDIA1");
@@ -199,7 +199,7 @@ TEST(Media, RetryRequestAndNotificationMatchBaileys) {
   const auto notif = utils::decryptMediaRetryData(b64(str(data, "ciphertext")), b64(str(data, "iv")),
                                                   b64(str(data, "mediaKey")), str(data, "id"));
   EXPECT_EQ(notif.directpath(), str(data, "directPath"));
-  EXPECT_EQ(notif.result(), json::getInt(json::get(data, "result")));
+  EXPECT_EQ(notif.result(), json::getInt(json::get(data, "result")).value());
   EXPECT_EQ(utils::getStatusCodeForMediaRetry(proto::MediaRetryNotification_ResultType_NOT_FOUND), 404);
 
   // the notification node round-trips through decodeMediaRetryNode
