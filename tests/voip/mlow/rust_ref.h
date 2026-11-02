@@ -34,6 +34,8 @@ class RustRef {
   std::vector<std::optional<std::vector<uint8_t>>> encode(std::span<const float> pcm);
   std::vector<std::optional<std::vector<uint8_t>>> encode(std::span<const int16_t> pcm);
   std::vector<Decoded> decode(int redundancy, const std::vector<std::vector<uint8_t>>& payloads);
+  // Rust's own timing over these frames (fresh codec each rep): {encode, decode} ns per frame.
+  std::pair<uint64_t, uint64_t> bench(int reps, std::span<const int16_t> pcm);
 
  private:
   RustRef(pid_t pid, int in, int out) : pid_(pid), in_(in), out_(out) {}

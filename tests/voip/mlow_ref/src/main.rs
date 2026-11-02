@@ -7,8 +7,11 @@
 //!   decode <red> <n> + n * (u32le len, bytes) -> n * (u32le samples, f32le pcm, 4 report bytes)
 //!     A decode that panics answers samples = 0xfffffffe (no pcm, no report) and the decoder is
 //!     replaced by a fresh one, so a differential run can resynchronize.
+//!   bench <reps> <n> + n * 960 i16le -> "<encode ns/frame> <decode ns/frame>\n": a fresh
+//!     encoder and decoder over the frames, reps times, for bench/mlow_bench.cpp
 use std::io::{self, BufRead, Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::Instant;
 use wacore::voip::mlow::{MlowDecoder, MlowEncoder};
 
 const FRAME: usize = 960;
@@ -91,6 +94,31 @@ fn main() -> io::Result<()> {
                     out.write_all(&[r.decoded, r.concealed, r.off_point, r.inactive_or_sid])?;
                     out.flush()?;
                 }
+            }
+            ["bench", reps, n] => {
+                let (reps, n) = (reps.parse::<usize>().unwrap(), n.parse::<usize>().unwrap());
+                let mut raw = vec![0u8; n * FRAME * 2];
+                input.read_exact(&mut raw)?;
+                let pcm: Vec<i16> =
+                    raw.chunks_exact(2).map(|b| i16::from_le_bytes(b.try_into().unwrap())).collect();
+                let mut packets = vec![Vec::new(); n];
+                let (mut enc_ns, mut dec_ns) = (0u128, 0u128);
+                for _ in 0..reps {
+                    let mut e = MlowEncoder::new();
+                    let t = Instant::now();
+                    for (f, p) in packets.iter_mut().enumerate() {
+                        e.encode_i16_into(&pcm[f * FRAME..(f + 1) * FRAME], p).unwrap();
+                    }
+                    enc_ns += t.elapsed().as_nanos();
+                    let mut d = MlowDecoder::new();
+                    let t = Instant::now();
+                    for p in &packets {
+                        std::hint::black_box(d.decode(p));
+                    }
+                    dec_ns += t.elapsed().as_nanos();
+                }
+                let frames = (reps * n) as u128;
+                writeln!(out, "{} {}", enc_ns / frames, dec_ns / frames)?;
             }
             other => panic!("bad command {other:?}"),
         }

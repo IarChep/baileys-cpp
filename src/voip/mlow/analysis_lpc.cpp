@@ -39,14 +39,6 @@ const LpcWindows& lpcWindows() {
   return w;
 }
 
-// cos at the two table points where m::cos rounds the other way from glibc (both its FMA and
-// non-FMA builds), so the table equals the reference's; MlowLpc.DctTablesMatchGlibc pins the rest.
-double dctCos(double x) {
-  if (std::bit_cast<uint64_t>(x) == std::bit_cast<uint64_t>(0x1.4527a42ap+2)) return 0x1.70885be9c35c8p-2;
-  if (std::bit_cast<uint64_t>(x) == std::bit_cast<uint64_t>(0x1.6c6cbcfp+1)) return -0x1.e9f41631f0c6p-1;
-  return m::cos(x);
-}
-
 using Row = std::array<double, kNfft4>;
 
 // row[k] = cos(omega) * scale, omega accumulated with a running fmod (not k * domega).
@@ -55,7 +47,7 @@ Row cosRow(double domega, double scale) {
   double omega = 0.0;
   const double twoPi = 2.0 * kPiF64;
   for (double& v : row) {
-    v = dctCos(omega) * scale;
+    v = m::cos(omega) * scale;
     double r = std::fmod(omega + domega, twoPi);  // f64::rem_euclid
     if (r < 0.0) r += std::fabs(twoPi);
     omega = r;

@@ -94,10 +94,6 @@ uint64_t digest(F f) {
   return h;
 }
 
-int64_t ulps(double a, double b) {
-  const auto ia = std::bit_cast<int64_t>(a), ib = std::bit_cast<int64_t>(b);
-  return ia > ib ? ia - ib : ib - ia;
-}
 
 }  // namespace
 
@@ -168,43 +164,7 @@ TEST(MlowMath, PowfSpecialValuesMatchGlibc) {
     for (const float y : vals) EXPECT_TRUE(same(m::powf(x, y), ::powf(x, y))) << x << " ^ " << y;
 }
 
-// glibc's double cos has no single answer: its FMA and non-FMA builds differ.
-// Ours is correctly rounded but for ~2^-20 of inputs: at most 1 ulp from either
-// build, equal on all but ~0.15% of f32 inputs.
-TEST(MlowMath, DoubleCosCloseToGlibc) {
-  constexpr uint64_t kN = 1ull << 24;
-  const auto check = [](auto input) {
-    const Scan far = scan(kN, [&](uint64_t i) { return ulps(m::cos(input(i)), ::cos(input(i))) <= 1; });
-    EXPECT_EQ(far.failures, 0u) << "first sample " << far.first;
-    const Scan off = scan(kN, [&](uint64_t i) { return m::cos(input(i)) == ::cos(input(i)); });
-    std::printf("[ cos f64 ] differs from glibc on %" PRIu64 " of %" PRIu64 "\n", off.failures, kN);
-    EXPECT_LT(off.failures, kN >> 8);
-#ifdef __x86_64__
-    // cosl has 11 more bits: an independent accuracy check.
-    const Scan wrong = scan(kN, [&](uint64_t i) {
-      return m::cos(input(i)) == static_cast<double>(::cosl(static_cast<long double>(input(i))));
-    });
-    EXPECT_LT(wrong.failures, kN >> 10);
-#endif
-  };
-  check([](uint64_t i) {  // nlsf2a: an f32 in [0, pi]
-    return static_cast<double>(static_cast<float>(i) * (std::numbers::pi_v<float> * 0x1p-24f));
-  });
-  check([](uint64_t i) {  // gen_cos_row: a double in [0, 2 pi)
-    return static_cast<double>((i + 1) * 0x9e3779b97f4a7c15ull >> 11) * 0x1p-53 * 2 * std::numbers::pi;
-  });
-}
-
 #endif  // glibc
-
-TEST(MlowMath, DoubleCosSpecials) {
-  EXPECT_EQ(m::cos(0.0), 1.0);
-  EXPECT_EQ(m::cos(-0.0), 1.0);
-  EXPECT_EQ(m::cos(-1.5), m::cos(1.5));
-  EXPECT_EQ(m::cos(std::numbers::pi), -1.0);
-  EXPECT_TRUE(std::isnan(m::cos(std::numeric_limits<double>::quiet_NaN())));
-  EXPECT_TRUE(std::isnan(m::cos(std::numeric_limits<double>::infinity())));
-}
 
 // Digests of the glibc-verified results: the same on every platform build.
 TEST(MlowMath, SameOnAllPlatforms) {
@@ -224,5 +184,4 @@ TEST(MlowMath, SameOnAllPlatforms) {
               return s + c;
             }),
             2460167007861143831ull);
-  EXPECT_EQ(digest([](float x) { return static_cast<float>(m::cos(static_cast<double>(x))); }), 4152673653715686475ull);
 }

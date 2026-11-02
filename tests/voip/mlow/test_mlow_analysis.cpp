@@ -125,9 +125,8 @@ TEST(MlowLpc, MatchesWasmFrontEnd) {
   }
 }
 
-#if defined(__GLIBC__)
-// The DCT cosine table equals glibc's cos (two entries are patched to it): the autocorrelation
-// and the LPC solve come out the same as with the reference's table, bit for bit.
+// The DCT cosine table, rebuilt here from its recipe (running fmod, platform cos): the
+// autocorrelation and the LPC solve come out the same, bit for bit.
 TEST(MlowLpc, AutocorrelationUsesGlibcCosine) {
   constexpr double kPi = static_cast<double>(3.1415926535897f), kTwoPi = 2.0 * kPi;
   std::vector<std::vector<double>> rows;
@@ -175,7 +174,6 @@ TEST(MlowLpc, AutocorrelationUsesGlibcCosine) {
     EXPECT_EQ(lpcSolve(r), a) << trial;
   }
 }
-#endif
 
 // ---- smpl_perc ----
 

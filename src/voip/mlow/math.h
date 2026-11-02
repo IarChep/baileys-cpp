@@ -15,8 +15,9 @@
 //
 // glibc 2.44 takes expf/exp2f/logf/log2f/powf/sinf/cosf/sincosf from ARM
 // optimized-routines and log10f/tanhf from CORE-MATH (correctly rounded); math.cpp
-// ports those. Its f64 cos is IBM's (LGPL, and FMA and non-FMA builds disagree),
-// so m::cos is our own, correctly rounded: see the note there.
+// ports those. m::cos (f64) is the platform's own: glibc's (IBM, LGPL) is not correctly
+// rounded and only calling it matches the Rust build, which calls it too. That one function
+// is therefore bit-identical with Rust per platform, not across platforms.
 
 namespace wa::voip::mlow::m {
 

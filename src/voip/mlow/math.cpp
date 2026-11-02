@@ -617,96 +617,10 @@ float log10f(float x) noexcept {
   return ub;
 }
 
-// Not a port. glibc's f64 cos is LGPL and has no single answer (FMA and non-FMA
-// builds differ), so this one is correctly rounded but for ~2^-20 of inputs and
-// the reference is matched to within what it disagrees with itself by. A last-bit
-// difference from nlsf2a reaches the codec through f32 LPC coefficients, 29 bits
-// down. gen_cos_row's are in tables: Task 7 checks those entries against Rust.
-// Double-double Taylor after a three-part pi/2 reduction, plain double for the
-// terms under 2^-25.
-// ponytail: ~50 ns against glibc's ~20; a table-driven kernel if Task 10 shows it.
-namespace {
-
-struct DD {
-  double hi, lo;
-};
-
-DD quickTwoSum(double a, double b) {
-  const double s = a + b;
-  return {s, b - (s - a)};
-}
-DD twoSum(double a, double b) {
-  const double s = a + b, bb = s - a;
-  return {s, (a - (s - bb)) + (b - bb)};
-}
-DD twoProd(double a, double b) {  // Dekker
-  constexpr double kSplit = 0x1p27 + 1;
-  const double p = a * b;
-  const double ta = kSplit * a, ah = ta - (ta - a), al = a - ah;
-  const double tb = kSplit * b, bh = tb - (tb - b), bl = b - bh;
-  return {p, ((ah * bh - p) + ah * bl + al * bh) + al * bl};
-}
-DD add(DD a, DD b) {
-  const DD s = twoSum(a.hi, b.hi), t = twoSum(a.lo, b.lo);
-  const DD u = quickTwoSum(s.hi, s.lo + t.hi);
-  return quickTwoSum(u.hi, u.lo + t.lo);
-}
-DD mul(DD a, DD b) {
-  const DD p = twoProd(a.hi, b.hi);
-  return quickTwoSum(p.hi, p.lo + (a.hi * b.lo + a.lo * b.hi));
-}
-
-constexpr double kPio2[3] = {0x1.921fb54442d18p+0, 0x1.1a62633145c07p-54, -0x1.f1976b7ed8fbcp-110};
-constexpr double kCosTail[] = {0x1.f2cf01972f578p-80,  -0x1.0ce396db7f853p-70, 0x1.e542ba4020225p-62,
-                               -0x1.6827863b97d97p-53, 0x1.ae7f3e733b81fp-45,  -0x1.93974a8c07c9dp-37,
-                               0x1.1eed8eff8d898p-29,  -0x1.27e4fb7789f5cp-22};
-constexpr DD kCosHead[] = {{0x1.a01a01a01a01ap-16, 0x1.a01a01a01a01ap-76},
-                           {-0x1.6c16c16c16c17p-10, 0x1.f49f49f49f49fp-65},
-                           {0x1.5555555555555p-5, 0x1.5555555555555p-59},
-                           {-0x1p-1, 0.0}};
-constexpr double kSinTail[] = {0x1.3f3ccdd165fa9p-84,  -0x1.761b41316381ap-75, 0x1.71b8ef6dcf572p-66,
-                               -0x1.2f49b46814157p-57, 0x1.952c77030ad4ap-49,  -0x1.ae7f3e733b81fp-41,
-                               0x1.6124613a86d09p-33,  -0x1.ae64567f544e4p-26};
-constexpr DD kSinHead[] = {{0x1.71de3a556c734p-19, -0x1.c154f8ddc6c00p-73},
-                           {-0x1.a01a01a01a01ap-13, -0x1.a01a01a01a01ap-73},
-                           {0x1.1111111111111p-7, 0x1.1111111111111p-63},
-                           {-0x1.5555555555555p-3, -0x1.5555555555555p-57}};
-
-// Horner: tail(r2) in double, then the double-double coefficients down to 1.
-template <size_t NT, size_t ND>
-DD kernel(DD r2, const double (&tail)[NT], const DD (&head)[ND]) {
-  double t = tail[0];
-  for (size_t i = 1; i < NT; ++i) t = tail[i] + r2.hi * t;
-  DD y = {t, 0.0};
-  for (const DD& c : head) y = add(c, mul(r2, y));
-  return add({1.0, 0.0}, mul(r2, y));
-}
-
-}  // namespace
-
-double cos(double x) noexcept {
-  // Past 2^20 (no call site gets there) the reduction runs out of bits.
-  const double ax = std::fabs(x);
-  if (!(ax < 0x1p20)) return std::cos(x);
-  const double n = std::round(ax * 0x1.45f306dc9c883p-1);
-  const DD p1 = twoProd(n, kPio2[0]), p2 = twoProd(n, kPio2[1]);
-  DD r = twoSum(ax, -p1.hi);
-  r = add(r, {-p1.lo, 0.0});
-  r = add(r, {-p2.hi, -p2.lo});
-  r = add(r, {-n * kPio2[2], 0.0});
-
-  const DD r2 = mul(r, r);
-  const auto q = static_cast<uint64_t>(n) & 3;
-  DD y;
-  if (q & 1) {
-    y = mul(r, kernel(r2, kSinTail, kSinHead));
-    if (q == 1) y = {-y.hi, -y.lo};
-  } else {
-    y = kernel(r2, kCosTail, kCosHead);
-    if (q == 2) y = {-y.hi, -y.lo};
-  }
-  return y.hi;
-}
+// The platform's cos, deliberately (maintainer's decision, 2026-11-02): glibc's is not correctly
+// rounded, cannot be reproduced without its LGPL code, and the Rust build calls it too, so this is
+// what keeps the codec bit-identical with whatsapp-rust on the same platform.
+double cos(double x) noexcept { return std::cos(x); }
 
 bool fpIsStrict() noexcept {
   // Fused, b*b - c would give the rounding error of c instead of 0. Two loads, so

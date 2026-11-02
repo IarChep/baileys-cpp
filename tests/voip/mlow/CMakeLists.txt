@@ -19,6 +19,17 @@ target_include_directories(mlow_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${PROJ
 target_compile_definitions(mlow_tests PRIVATE WA_MLOW_FIXTURE_DIR="${MLOW_FIXTURE_DIR}")
 target_link_libraries(mlow_tests PRIVATE baileys_mlow yyjson ${BAILEYS_ZSTD_LIBRARY} mbedcrypto GTest::gtest_main)
 add_test(NAME mlow COMMAND mlow_tests)
+if(NOT BAILEYS_SANITIZE)  # sanitizers replace operator new
+  add_executable(mlow_alloc_tests test_mlow_alloc.cpp)
+  target_link_libraries(mlow_alloc_tests PRIVATE baileys_mlow GTest::gtest_main)
+  add_test(NAME mlow_alloc COMMAND mlow_alloc_tests)
+endif()
+
+# bench/mlow_bench.cpp: ours against the harness (bench/README.md). Not a test.
+add_executable(mlow_bench ${PROJECT_SOURCE_DIR}/bench/mlow_bench.cpp fixtures.cpp rust_ref.cpp)
+target_include_directories(mlow_bench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_definitions(mlow_bench PRIVATE WA_MLOW_FIXTURE_DIR="${MLOW_FIXTURE_DIR}")
+target_link_libraries(mlow_bench PRIVATE baileys_mlow yyjson ${BAILEYS_ZSTD_LIBRARY})
 
 # whatsapp-rust's codec as the differential reference: builds third-party Rust with cargo.
 option(BAILEYS_MLOW_RUST_REFERENCE "Build the Rust MLow reference harness (tests/voip/mlow_ref)" OFF)
@@ -33,6 +44,8 @@ if(BAILEYS_MLOW_RUST_REFERENCE)
   add_custom_target(mlow_ref DEPENDS ${_ref_bin})
   add_dependencies(mlow_tests mlow_ref)
   target_compile_definitions(mlow_tests PRIVATE WA_MLOW_REF_BIN="${_ref_bin}")
+  add_dependencies(mlow_bench mlow_ref)
+  target_compile_definitions(mlow_bench PRIVATE WA_MLOW_REF_BIN="${_ref_bin}")
   # Differential fuzzing against the harness (tests/fuzz/README.md).
   foreach(_kind decode encode)
     baileys_add_fuzz_target(mlow_diff_${_kind} SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/fuzz_mlow_diff.cpp

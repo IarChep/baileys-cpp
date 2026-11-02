@@ -150,4 +150,14 @@ std::vector<RustRef::Decoded> RustRef::decode(int redundancy, const std::vector<
   return out;
 }
 
+std::pair<uint64_t, uint64_t> RustRef::bench(int reps, std::span<const int16_t> pcm) {
+  const size_t n = pcm.size() / kFrame;
+  const std::string cmd = "bench " + std::to_string(reps) + " " + std::to_string(n) + "\n";
+  write(cmd.data(), cmd.size());
+  write(pcm.data(), n * kFrame * sizeof(int16_t));
+  const std::string l = line();
+  const size_t sp = l.find(' ');
+  return {std::stoull(l.substr(0, sp)), std::stoull(l.substr(sp + 1))};
+}
+
 }  // namespace wa::voip::mlow::test
