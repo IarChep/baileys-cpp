@@ -48,6 +48,14 @@ std::string newCallId() {
   return id;
 }
 
+// WhatsApp's are 32 hex digits; anything else from the wire (a path, a separator) is refused,
+// since applications name files and logs after it.
+bool validCallId(std::string_view id) {
+  return !id.empty() && id.size() <= 64 && std::ranges::all_of(id, [](char c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+  });
+}
+
 // The device-qualified form wins over a bare JID of the same user (an unqualified
 // <accept from> must not undo the relay's election of a companion device).
 std::string preferQualifiedPeer(const std::string& current, const std::string& signaled) {
@@ -302,7 +310,7 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
     if (attrOr(a, "type") == "group" || !attrOr(a, "group-jid").empty()) return;  // group calls: not ported
     const std::string callId = attrOr(a, "call-id"), from = attrOr(n, "from");
     // a "call ended" notification (accepted elsewhere, ...) is offer-shaped but not a call
-    if (callId.empty() || from.empty() || isEndedOffer(a) || find(callId)) return;
+    if (!validCallId(callId) || from.empty() || isEndedOffer(a) || find(callId)) return;
     Bytes callKey;
     try {
       callKey = decryptCallKey(from, a);

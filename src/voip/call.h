@@ -104,7 +104,7 @@ class CallEngine;
 
 class Call {
  public:
-  [[nodiscard]] const std::string& id() const { return id_; }
+  [[nodiscard]] const std::string& id() const { return id_; }  // [0-9A-Za-z]{1,64}
   // Who we talk to: the callee's LID, or the caller's call-creator.
   [[nodiscard]] const std::string& peer() const { return peer_; }
   [[nodiscard]] bool incoming() const { return incoming_; }

@@ -713,4 +713,13 @@ TEST_F(VoipCall, MediaReportsActiveAndRelayFailure) {
   EXPECT_TRUE(media.waitFor([&] { return media.stopped == 1; }));
 }
 
+TEST_F(VoipCall, OfferWithAPathForACallIdDropped) {
+  start();
+  server.deliver(incomingOffer("../../etc/x", Bytes(32, 8), {}));
+  EXPECT_TRUE(server.waitForNode([](const BinaryNode& n) { return isAckFor(n, "call", "OFFER-../../etc/x"); }));
+  EXPECT_FALSE(sent("preaccept", "../../etc/x", 1s));
+  std::lock_guard<std::mutex> lk(inbox.m);
+  EXPECT_TRUE(inbox.calls.empty());
+}
+
 }  // namespace
