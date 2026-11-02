@@ -15,5 +15,6 @@ baileys_add_fuzz_target(dcep SOURCES fuzz_dcep.cpp LIBS baileys_sctp)
 baileys_add_fuzz_target(mlow_range SOURCES fuzz_mlow_range.cpp LIBS baileys_mlow)
 baileys_add_fuzz_target(mlow_decode SOURCES fuzz_mlow_decode.cpp LIBS baileys_mlow)
 baileys_add_fuzz_target(mlow_encode SOURCES fuzz_mlow_encode.cpp LIBS baileys_mlow)
+baileys_add_fuzz_target(voip_codec SOURCES fuzz_voip_codec.cpp LIBS baileys-cpp)
 
 baileys_sanitizer_test_env()

@@ -154,6 +154,13 @@ add_executable(test_voip_stanza voip/test_voip_stanza.cpp)
 target_link_libraries(test_voip_stanza PRIVATE baileys-cpp GTest::gtest_main)
 baileys_integer_sanitize_sources(voip/test_voip_stanza.cpp)
 add_test(NAME voip_stanza COMMAND test_voip_stanza)
+add_executable(test_voip_codec voip/test_voip_codec.cpp)
+target_link_libraries(test_voip_codec PRIVATE baileys-cpp GTest::gtest_main)
+if(BAILEYS_WITH_OPUS)
+  target_compile_definitions(test_voip_codec PRIVATE BAILEYS_HAS_OPUS=1)
+endif()
+baileys_integer_sanitize_sources(voip/test_voip_codec.cpp)
+add_test(NAME voip_codec COMMAND test_voip_codec)
 
 # ------------------------------------------------------- runtime safety
 add_executable(test_wrapping test_wrapping.cpp)

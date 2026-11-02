@@ -145,9 +145,10 @@ set(BAILEYS_SOURCES
   src/socket/messages_send.cpp src/socket/messages_recv.cpp src/socket/business.cpp
   src/socket/communities.cpp
   # VoIP calls (meowcaller / whatsapp-rust port): key schedule, media, signaling
-  src/voip/keys.cpp src/voip/rtp.cpp src/voip/rtcp.cpp src/voip/stun.cpp src/voip/stanza.cpp)
+  src/voip/keys.cpp src/voip/rtp.cpp src/voip/rtcp.cpp src/voip/stun.cpp src/voip/stanza.cpp src/voip/codec.cpp)
 # Written for the integer sanitizers: intended wraps go through utils/wrapping.h.
-baileys_integer_sanitize_sources(src/voip/keys.cpp src/voip/rtp.cpp src/voip/rtcp.cpp src/voip/stun.cpp src/voip/stanza.cpp)
+baileys_integer_sanitize_sources(src/voip/keys.cpp src/voip/rtp.cpp src/voip/rtcp.cpp src/voip/stun.cpp src/voip/stanza.cpp
+  src/voip/codec.cpp)
 
 if(BAILEYS_SHARED)
   add_library(baileys-cpp SHARED ${BAILEYS_SOURCES} $<TARGET_OBJECTS:wa_proto>)
@@ -164,7 +165,7 @@ target_include_directories(baileys-cpp PUBLIC
   $<INSTALL_INTERFACE:include/baileys-cpp>)
 target_link_libraries(baileys-cpp
   PUBLIC protobuf::libprotobuf yyjson
-  PRIVATE mbedtls mbedx509 mbedcrypto monocypher ZLIB::ZLIB stb baileys_sctp)
+  PRIVATE mbedtls mbedx509 mbedcrypto monocypher ZLIB::ZLIB stb baileys_sctp baileys_mlow)
 # Video thumbnails: Media Foundation on Windows, GStreamer when asked for.
 if(WIN32)
   target_sources(baileys-cpp PRIVATE src/utils/video_thumbnail_mf.cpp)
@@ -219,7 +220,7 @@ endif()
 
 if(BAILEYS_INSTALL)
   include(GNUInstallDirs)
-  install(TARGETS baileys-cpp baileys_sctp
+  install(TARGETS baileys-cpp baileys_sctp baileys_mlow
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
