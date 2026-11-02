@@ -165,6 +165,11 @@ add_executable(test_voip_relay voip/test_voip_relay.cpp)
 target_link_libraries(test_voip_relay PRIVATE baileys-cpp GTest::gtest_main)
 target_include_directories(test_voip_relay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})  # socket_compat.h
 add_test(NAME voip_relay COMMAND test_voip_relay)
+add_executable(test_voip_call voip/test_voip_call.cpp)
+target_link_libraries(test_voip_call PRIVATE baileys-cpp ixwebsocket GTest::gtest_main)  # fake server
+target_include_directories(test_voip_call PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME voip_call COMMAND test_voip_call)
+set_tests_properties(voip_call PROPERTIES TIMEOUT 120)
 
 # ------------------------------------------------------- runtime safety
 add_executable(test_wrapping test_wrapping.cpp)

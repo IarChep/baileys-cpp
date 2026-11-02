@@ -24,6 +24,10 @@ class MessagesRecvSocket : public MessagesSendSocket {
   // <ack> for a received stanza; errorCode != 0 makes it a NACK.
   void sendMessageAck(const binary::BinaryNode& node, int errorCode = 0);
   void rejectCall(const std::string& callId, const std::string& callFrom);
+  // Sees every <call> stanza first, on the worker (voip::CallClient). Returning
+  // true means it was handled including its ack: the generic ack is skipped. The
+  // CallUpdate event is emitted either way.
+  void setCallInterceptor(std::function<bool(const binary::BinaryNode&)> interceptor);
   // Asks the sender to re-encrypt a message we failed to decrypt.
   void sendRetryRequest(const binary::BinaryNode& node, bool forceIncludeKeys = false);
   // Requests older messages of a chat from the phone (history sync on demand).
@@ -75,6 +79,9 @@ class MessagesRecvSocket : public MessagesSendSocket {
   std::set<std::string> inFlightPreKeyLow_;
   std::set<std::string> tcTokenKnownJids_;
   std::optional<uint64_t> tcTokenIndexTimer_;
+
+  std::mutex callInterceptorMtx_;
+  std::function<bool(const binary::BinaryNode&)> callInterceptor_;
 };
 
 }  // namespace wa::socket
