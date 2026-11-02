@@ -24,7 +24,7 @@ class MessagesRecvSocket : public MessagesSendSocket {
   // <ack> for a received stanza; errorCode != 0 makes it a NACK.
   void sendMessageAck(const binary::BinaryNode& node, int errorCode = 0);
   void rejectCall(const std::string& callId, const std::string& callFrom);
-  // Sees every <call> stanza first, on the worker (voip::CallClient). Returning
+  // Sees every <call> stanza first, on the worker (socket/calls.h). Returning
   // true means it was handled including its ack: the generic ack is skipped. The
   // CallUpdate event is emitted either way.
   void setCallInterceptor(std::function<bool(const binary::BinaryNode&)> interceptor);

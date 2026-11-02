@@ -30,13 +30,13 @@
 
 namespace {
 
-const char* phaseName(wa::voip::CallPhase p) {
+const char* phaseName(wa::CallPhase p) {
   switch (p) {
-    case wa::voip::CallPhase::Calling: return "calling";
-    case wa::voip::CallPhase::Ringing: return "ringing";
-    case wa::voip::CallPhase::Connecting: return "connecting";
-    case wa::voip::CallPhase::Active: return "active";
-    case wa::voip::CallPhase::Ended: return "ended";
+    case wa::CallPhase::Calling: return "calling";
+    case wa::CallPhase::Ringing: return "ringing";
+    case wa::CallPhase::Connecting: return "connecting";
+    case wa::CallPhase::Active: return "active";
+    case wa::CallPhase::Ended: return "ended";
   }
   return "?";
 }
@@ -125,8 +125,8 @@ class Bot {
         if (!video && !video_.path.empty()) (void)sock.startCallVideo(c.id);  // ask to turn it into video
       }
     });
-    sock.ev.on<wa::voip::CallStateChanged>([this](const wa::voip::CallStateChanged& s) {
-      if (s.phase != wa::voip::CallPhase::Ended) {
+    sock.ev.on<wa::CallStateChanged>([this](const wa::CallStateChanged& s) {
+      if (s.phase != wa::CallPhase::Ended) {
         std::cout << s.callId << ": " << phaseName(s.phase) << "\n";
         return;
       }
@@ -137,14 +137,14 @@ class Bot {
       if (s.callId == dialed_) example::stop();
     });
     // The peer turns its camera on: show ours too, if we have one.
-    sock.ev.on<wa::voip::CallVideoState>([this, &sock](const wa::voip::CallVideoState& v) {
+    sock.ev.on<wa::CallVideoState>([this, &sock](const wa::CallVideoState& v) {
       std::cout << v.callId << ": peer video " << (v.state.peerSending ? "on" : "off")
                 << (v.state.upgradeRequested ? ", asks for video" : "") << "\n";
       if (!v.state.upgradeRequested) return;
       (void)sock.acceptCallVideo(v.callId);
       if (!video_.path.empty()) (void)sock.startCallVideo(v.callId);
     });
-    sock.ev.on<wa::voip::CallKeyframeRequest>([this](const wa::voip::CallKeyframeRequest& k) {
+    sock.ev.on<wa::CallKeyframeRequest>([this](const wa::CallKeyframeRequest& k) {
       std::lock_guard<std::mutex> lk(mu_);
       if (auto f = feeds_.find(k.callId); f != feeds_.end()) f->second->keyframe = true;
     });
@@ -152,8 +152,8 @@ class Bot {
 
   // Plays the WAV, records the peer, streams and records video.
   void attach(example::Socket& sock, const std::string& id) {
-    (void)sock.setCallAudio(id, wa::voip::wavSource(wav_), wa::voip::wavRecorder("caller-" + id + ".wav"));
-    (void)sock.setCallVideoSink(id, wa::voip::annexBRecorder("peer-" + id + ".h264"));
+    (void)sock.setCallAudio(id, wa::wavSource(wav_), wa::wavRecorder("caller-" + id + ".wav"));
+    (void)sock.setCallVideoSink(id, wa::annexBRecorder("peer-" + id + ".h264"));
     if (video_.path.empty()) return;
     auto feed = std::make_shared<Feed>();
     {
@@ -194,13 +194,13 @@ class Bot {
 int main(int argc, char** argv) {
   const char* usage = "usage: call_bot answer FILE.wav | dial NUMBER FILE.wav [--video FILE.h264|-] [--fps N] [--opus]";
   auto opts = example::parseArgs(argc, argv, usage);
-  wa::auth::Config cfg = example::makeConfig();
+  wa::Config cfg = example::makeConfig();
   cfg.calls.enabled = true;
   VideoSource video;
   std::vector<std::string> args;
   for (size_t i = 0; i < opts.args.size(); ++i) {
     const std::string& a = opts.args[i];
-    if (a == "--opus") cfg.calls.codecPolicy = wa::voip::AudioCodecPolicy::OpusOnly;
+    if (a == "--opus") cfg.calls.codecPolicy = wa::AudioCodecPolicy::OpusOnly;
     else if (a == "--video" && i + 1 < opts.args.size()) video.path = opts.args[++i];
     else if (a == "--fps" && i + 1 < opts.args.size()) {
       const std::string& v = opts.args[++i];
@@ -216,7 +216,7 @@ int main(int argc, char** argv) {
   }
   const std::string wav = args.back();
   try {
-    (void)wa::voip::wavSource(wav);  // fail early on a wrong format
+    (void)wa::wavSource(wav);  // fail early on a wrong format
   } catch (const std::exception& e) {
     std::cerr << e.what() << "\n";
     return 2;

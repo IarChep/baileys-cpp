@@ -373,24 +373,45 @@ not build there.
 
 ## Calls (VoIP)
 
-1:1 voice calls, placed and answered: `voip::CallClient` attaches to a socket
-the way meowcaller attaches to whatsmeow. Construct it before `connect()` and
-destroy it before the socket.
+1:1 voice and video calls are part of the socket, like messages and groups: turn them on
+in the config, learn of them through `sock->ev`, act on them with socket methods by call
+id. Off by default — then a `<call>` is handled exactly like in Baileys (`CallUpdate`,
+`rejectCall`).
 
 ```cpp
-#include "voip/audio_io.h"
-#include "voip/call.h"
+#include "baileys.h"
 
-wa::voip::CallClient calls(*sock);  // before sock->connect()
-calls.setOnIncomingCall([](std::shared_ptr<wa::voip::Call> call) {  // already preaccepted
-  call->setSource(wa::voip::wavSource("hello.wav"));                // 16 kHz mono 16-bit
-  call->setSink(wa::voip::wavRecorder("caller.wav"));
-  call->setOnEnd([](const std::string& reason) { /* hangup, rejected, relay_timeout, server:439, ... */ });
-  call->answer();
+cfg.calls.enabled = true;
+auto sock = wa::makeWASocket(cfg, auth.state());
+sock->ev.on<wa::CallUpdate>([&](const wa::CallUpdate& u) {  // Baileys' 'call' event
+  for (const auto& c : u.calls) {
+    if (c.status != "offer") continue;
+    (void)sock->setCallAudio(c.id, wa::voip::wavSource("hello.wav"),  // 16 kHz mono 16-bit
+                             wa::voip::wavRecorder("caller.wav"));
+    if (auto r = sock->acceptCall(c.id); !r) std::cerr << r.error().what() << "\n";
+  }
 });
-auto call = calls.call("+15551234567");  // or a PN JID / LID; then setSource / setSink the same way
-call->hangup();
+sock->ev.on<wa::voip::CallStateChanged>([](const wa::voip::CallStateChanged& s) {
+  if (s.phase == wa::voip::CallPhase::Ended) { /* s.reason: hangup, rejected, relay_timeout, server:439, ... */ }
+});
+auto id = sock->offerCall("+15551234567", {.video = false});  // or a PN JID / LID
+if (id) (void)sock->terminateCall(*id);
 ```
+
+Every call method returns `std::expected`: 404 when no live call has that id (unknown
+or already ended), 409 when it does not apply in the call's phase (accepting an outgoing
+call), 412 when calls are disabled. Events, all on `sock->ev` with the call id:
+`CallStateChanged` (Calling, Ringing, Connecting, Active, Ended + reason),
+`CallPeerMuted`, `CallVideoState`, `CallKeyframeRequest`; an incoming call is
+`CallUpdate` with status `"offer"`. When the connection drops, every live call ends with
+reason `connection_closed`.
+
+The one thing the library does on its own is the **preaccept**: every incoming offer is
+answered at once with `<preaccept>`, as a phone does when it starts ringing. It tells
+the caller our device rings ("Calling" turns into "Ringing"), keeps the offer alive,
+starts the relay election early (media connects at once on accept) and announces our
+codecs. It does not answer the call: declined calls are preaccepted too. Accepting,
+rejecting, hanging up and video are the application's decisions.
 
 - **Signaling** over the existing connection: offer (call key Signal-encrypted per
   peer device), preaccept, accept on the caller's first `mute_v2` (3 s fallback),
@@ -402,27 +423,29 @@ call->hangup();
   second; 60 ms frames as E2E-SRTP with WhatsApp's WARP tag; SRTCP sender reports.
 - **Codec**: MLow (Meta's CELP codec, bit-exact with whatsapp-rust's port of WA Web's
   build) when both sides announce it, else standard Opus;
-  `CallClientOptions::codecPolicy = AudioCodecPolicy::OpusOnly` forces Opus. Opus
+  `cfg.calls.codecPolicy = AudioCodecPolicy::OpusOnly` forces Opus. Opus
   arriving on an MLow call (WhatsApp Desktop) is detected and decoded as Opus.
 - **Video** (1:1): H.264 in and out — the library never touches a camera or a codec.
-  `call(target, true)` places a video call; an incoming one has `video()`; `startVideo()`
-  turns an audio call into video (the peer accepts), `setOnVideoState` sees the peer ask
-  (`acceptVideo()` / `rejectVideo()`; without a listener it is accepted). Hand encoded
-  access units to `sendVideo(annexB, frameDuration)` from any thread (bounded queue, never
-  blocks audio); `setOnKeyframeRequest` is when your encoder should send an IDR (after a
-  loss at the peer, or when the queue overflowed). Incoming pictures reach
-  `setVideoSink` as complete Annex B access units with their rotation; a picture broken by
-  loss is never handed out, a keyframe is requested instead. `annexBRecorder(path)` saves
-  them as a raw `.h264` file (`ffmpeg -f h264 -i peer.h264 -c copy peer.mp4`).
+  `offerCall(target, {.video = true})` places a video call; an incoming one has
+  `isVideo` in its `CallUpdate`; `startCallVideo(id)` turns an audio call into video (the
+  peer accepts). A `CallVideoState` with `upgradeRequested` is the peer asking:
+  `acceptCallVideo(id)` / `rejectCallVideo(id)` — nothing is accepted on its own. Hand
+  encoded access units to `sendCallVideo(id, annexB, frameDuration)` from any thread
+  (bounded queue, never blocks audio); `CallKeyframeRequest` is when your encoder should
+  send an IDR (after a loss at the peer, or when the queue overflowed). Incoming pictures
+  reach `setCallVideoSink(id, sink)` as complete Annex B access units with their
+  rotation; a picture broken by loss is never handed out, a keyframe is requested
+  instead. `annexBRecorder(path)` saves them as a raw `.h264` file
+  (`ffmpeg -f h264 -i peer.h264 -c copy peer.mp4`).
   A camera, any OS: `ffmpeg -f v4l2 -i /dev/video0 -pix_fmt yuv420p -c:v libx264 -profile:v
   baseline -tune zerolatency -g 30 -bsf:v h264_mp4toannexb -f h264 - | call_bot answer
   hello.wav --video - --fps 30` (`-f avfoundation` / `-f dshow` elsewhere); cut such a
   stream into access units with `voip::AccessUnitSplitter`.
-- Callbacks run on the socket's worker (media ones are moved there too); `AudioSource`,
-  `AudioSink` and `VideoSink` are called on the media thread.
+- Events are emitted on the socket's worker (media ones are moved there too);
+  `AudioSource`, `AudioSink` and `VideoSink` are called on the media thread.
 - Not yet: group calls, screen sharing, reactions. Status: the whole stack runs against
-  in-test relays and a fake server; the live check against WhatsApp
-  (`examples/call_bot`, voice and video) is still to be recorded.
+  in-test relays and a fake server, and `examples/call_bot` held live voice and video
+  calls with a phone (2026-11-02).
 
 The port follows [purpshell/meowcaller](https://github.com/purpshell/meowcaller)
 @ `c48c3e2` (Rajeh Taher; MIT), itself a port of the VoIP stack of
