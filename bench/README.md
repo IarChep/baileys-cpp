@@ -5,6 +5,7 @@
 - [Networking](#networking-our-clients-vs-ixwebsocket): our WebSocket/HTTP
   clients against IXWebSocket, and what they put on the wire.
 - [SCTP](#sctp-srcsctp-vs-usrsctp): `sctp_bench`, our stack against usrsctp.
+- [MLow](#mlow-srcvoipmlow-vs-whatsapp-rust): `mlow_bench`, our codec against whatsapp-rust's.
 
 ## Library under load
 
@@ -237,3 +238,34 @@ until the association goes. What the profile asked for: three-lane CRC32C,
 no per-packet scan of the send queue for expired messages, a once-only
 scheduler pick per chunk, delivering whole in-order messages straight from the
 packet, and the TSN bitmap only once there is a gap.
+
+## MLow (src/voip/mlow) vs whatsapp-rust
+
+```bash
+cmake -S . -B build-rel -DCMAKE_BUILD_TYPE=Release -DBAILEYS_MLOW_RUST_REFERENCE=ON \
+  -DBAILEYS_MLOW_FIXTURES=ON   # or -DBAILEYS_MLOW_FIXTURES_DIR=<local corpus>
+cmake --build build-rel --target mlow_bench
+build-rel/tests/voip/mlow/mlow_bench 20
+```
+
+Encodes the corpus' `synth_mic.raw` (110 frames of speech-like archetypes,
+noise and silence) with a fresh encoder, then decodes the packets with a fresh
+decoder, 20 times; µs per 60 ms frame. The Rust row times
+`wacore::voip::mlow` @ 0d1373a8 in the reference harness (`cargo --release`,
+same loop, same frames, timed inside the harness so the pipe is not counted).
+Both build for the baseline x86-64 target (no `-march`). The outputs are the
+same bits (`MlowDiff.*`), so this compares the same work.
+
+AMD Ryzen 5 5600U, GCC 16.2 `-O3`, `-ffp-contract=off`; Rust from the
+harness's pinned toolchain; medians of 5 runs:
+
+| µs / 60 ms frame | C++ | Rust | C++ / Rust |
+|---|---:|---:|---:|
+| encode | 457.9 | 479.2 | 0.96 |
+| decode | 29.5 | 31.2 | 0.95 |
+
+Encode is 0.8% of one core in real time, decode 0.05%. No stage-level
+optimisation was needed to meet the target (C++ ≤ Rust), so none was done:
+every loop keeps the Rust evaluation order and nothing is reassociated.
+Steady-state encode and decode allocate nothing (`Mlow.SteadyStateAllocatesNothing`).
+aarch64 is not measured (no hardware in this run).
