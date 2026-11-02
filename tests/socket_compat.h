@@ -7,6 +7,9 @@
 //   - recv/send/setsockopt take char pointers;
 //   - shutdown() of a listening socket does not wake a blocked accept() on
 //     Windows: stopListening() closes it there instead.
+#include <cstring>
+#include <optional>
+
 #include "net/sockets.h"
 
 #ifdef _WIN32
@@ -20,6 +23,7 @@
 #endif
 #else
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -77,5 +81,47 @@ using PollFd = pollfd;
 inline int pollSocks(PollFd* p, int n, int timeoutMs) { return ::poll(p, static_cast<nfds_t>(n), timeoutMs); }
 inline PollFd pollIn(int fd) { return PollFd{fd, POLLIN, 0}; }
 #endif
+
+// A non-blocking UDP socket on 127.0.0.1, any port (written to `port`); -1 on failure.
+inline int udpLoopback(uint16_t& port) {
+  wa::net::sock::startup();
+  const int fd = static_cast<int>(::socket(AF_INET, SOCK_DGRAM, 0));
+  sockaddr_in a{};
+  a.sin_family = AF_INET;
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  socklen_t len = sizeof a;
+  if (fd < 0 || ::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0 ||
+      ::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len) != 0) {
+    closeSock(fd);
+    return -1;
+  }
+#ifdef _WIN32
+  u_long on = 1;
+  ::ioctlsocket(static_cast<SOCKET>(static_cast<unsigned>(fd)), FIONBIO, &on);
+#else
+  ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+#endif
+  port = ntohs(a.sin_port);
+  return fd;
+}
+
+// The IPv4 sender of the next datagram on `fd`, left queued; waits up to timeoutMs.
+inline std::optional<wa::net::sock::Address> peekSource(int fd, int timeoutMs) {
+  PollFd p = pollIn(fd);
+  if (pollSocks(&p, 1, timeoutMs) != 1) return std::nullopt;
+  static char buf[65536];
+  sockaddr_in from{};
+  socklen_t len = sizeof from;
+#ifdef _WIN32
+  const auto s = static_cast<SOCKET>(static_cast<unsigned>(fd));
+#else
+  const int s = fd;
+#endif
+  if (::recvfrom(s, buf, sizeof buf, MSG_PEEK, reinterpret_cast<sockaddr*>(&from), &len) < 0) return std::nullopt;
+  wa::net::sock::Address a;
+  std::memcpy(a.ip, &from.sin_addr, 4);
+  a.port = ntohs(from.sin_port);
+  return a;
+}
 
 }  // namespace nettest
