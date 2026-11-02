@@ -23,6 +23,8 @@ using binary::attrOr;
 
 namespace {
 
+constexpr size_t kMaxRelayProbes = 4;
+
 Bytes blob(std::span<const uint8_t> b) { return Bytes(b.begin(), b.end()); }
 
 void wipe(Bytes& b) {
@@ -250,6 +252,10 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
     }
     auto c = find(attrOr(a, "call-id"));
     if (!c) return false;
+    if (!authorized(*c, attrOr(n, "from"))) {
+      log::warn("voip: call " + c->id_ + ": <" + a.tag + "> from " + attrOr(n, "from") + " ignored");
+      return false;
+    }
     if (a.tag == "preaccept") {
       if (c->incoming_) return false;
       updateCodec(*c, a);
@@ -305,8 +311,15 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
     }
     std::string creator = attrOr(a, "call-creator");
     if (creator.empty()) creator = from;
+    // the key came through the sender's Signal session: the caller shown must be that account
+    if (!sameUser(creator, from)) {
+      log::warn("voip: offer " + callId + ": call-creator " + creator + " is not the sender " + from);
+      return;
+    }
     const bool video = offerHasVideo(a);
     const AudioCodec codec = negotiate(opts_.codecPolicy, peerCapabilityBit(a, kCapabilityIndexMlow));
+    auto relay = findRelay(a);
+    const bool electedOk = relay && !relay->peerJid.empty() && sameUser(relay->peerJid, creator);
     auto call = std::make_shared<Call>(weak_from_this(), callId, creator, true, video);
     {
       std::lock_guard<std::mutex> lk(call->mu_);
@@ -317,8 +330,8 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
       call->selfLid_ = port_->selfLid();
       call->peerLid_ = creator;
       call->callKey_ = std::move(callKey);
-      if (auto relay = findRelay(a)) {
-        if (!relay->peerJid.empty()) call->peerLid_ = relay->peerJid;
+      if (relay) {
+        if (electedOk) call->peerLid_ = relay->peerJid;
         call->relay_ = std::move(*relay);
       }
     }
@@ -360,12 +373,14 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
     if (c->incoming_) return;
     updateCodec(*c, a);
     // the device that answered may not be the one we keyed for
+    const std::string from = attrOr(n, "from");
+    const bool peerDevice = sameUser(from, c->peer_);  // not our own device or the server
     std::shared_ptr<CallMedia> media;
     std::string peer;
     {
       std::lock_guard<std::mutex> lk(c->mu_);
       if (c->phase_ == CallPhase::Ended) return;
-      if (const std::string from = attrOr(n, "from"); !from.empty()) {
+      if (peerDevice) {
         c->to_ = from;
         peer = preferQualifiedPeer(c->peerLid_, from);
         if (peer != c->peerLid_) {
@@ -383,12 +398,13 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
   void onRelay(const std::shared_ptr<Call>& c, const BinaryNode& n) {
     auto relay = findRelay(n);
     if (!relay) return;
+    const bool electedOk = !relay->peerJid.empty() && sameUser(relay->peerJid, c->peer_);
     std::shared_ptr<CallMedia> media;
     std::string peer;
     {
       std::lock_guard<std::mutex> lk(c->mu_);
       if (c->phase_ == CallPhase::Ended) return;
-      if (!relay->peerJid.empty() && relay->peerJid != c->peerLid_) {
+      if (electedOk && relay->peerJid != c->peerLid_) {
         peer = c->peerLid_ = relay->peerJid;
         media = c->media_;
       }
@@ -401,7 +417,9 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
   // The callee's half of the relay election: echo each probe.
   void onRelayLatency(const Call& c, const BinaryNode& n, const BinaryNode& a) {
     if (!c.incoming_) return;
-    for (const BinaryNode* te : binary::getChildren(a, "te")) {
+    const auto probes = binary::getChildren(a, "te");
+    // ponytail: a fixed cap, WhatsApp offers a handful of relays; each probe costs us a stanza
+    for (const BinaryNode* te : std::span(probes).first(std::min<size_t>(probes.size(), kMaxRelayProbes))) {
       RelayLatencyParams p;
       p.callId = c.id_;
       p.to = attrOr(n, "from");
@@ -538,6 +556,25 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
       if (onPhase) onPhase(CallPhase::Ended);
       if (onEnd) onEnd(reason);
     });
+  }
+
+  // The same account, any device; a PN and a LID are compared through the mapping.
+  bool sameUser(const std::string& a, const std::string& b) {
+    const auto x = binary::jidDecode(a), y = binary::jidDecode(b);
+    if (x.user.empty() || y.user.empty()) return false;
+    if (x.server == y.server) return x.user == y.user;
+    const auto& pn = x.server == "s.whatsapp.net" ? x : y;
+    const auto& lid = x.server == "s.whatsapp.net" ? y : x;
+    if (pn.server != "s.whatsapp.net" || lid.server != "lid") return false;
+    const auto mapped = port_->lidForPn(binary::jidEncode(pn.user, "s.whatsapp.net"));
+    return mapped && binary::jidDecode(*mapped).user == lid.user;
+  }
+
+  // A live call's stanzas come from its peer (any device), our own devices or the server.
+  bool authorized(const Call& c, const std::string& from) {
+    if (from.empty()) return false;
+    if (binary::jidDecode(from).user.empty()) return true;  // s.whatsapp.net
+    return sameUser(from, c.peer_) || sameUser(from, port_->selfLid());
   }
 
   std::shared_ptr<Call> find(const std::string& callId) {

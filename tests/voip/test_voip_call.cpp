@@ -111,6 +111,7 @@ struct OfferOpts {
   std::optional<Bytes> capability = blob(voip::kCapabilityOffer);
   bool relay = true;
   bool ended = false;
+  std::string creator = kCallerLid;
 };
 
 class VoipCall : public ::testing::Test {
@@ -197,7 +198,7 @@ class VoipCall : public ::testing::Test {
     kids.push_back(node("enc", {{"v", "2"}, {"type", enc.type}, {"count", "0"}}, enc.ciphertext));
     kids.push_back(node("encopt", {{"keygen", "2"}}));
     if (o.relay) kids.push_back(relayNode(callId));
-    std::map<std::string, std::string> attrs{{"call-id", callId}, {"call-creator", kCallerLid}};
+    std::map<std::string, std::string> attrs{{"call-id", callId}, {"call-creator", o.creator}};
     if (o.ended) attrs["is_call_ended"] = "1";
     return node("call", {{"from", kCallerLid}, {"id", "OFFER-" + callId}, {"t", "1700000200"}},
                 Kids{node("offer", std::move(attrs), std::move(kids))});
@@ -611,6 +612,58 @@ TEST_F(VoipCall, AnswersRelayLatencyProbes) {
   EXPECT_EQ(binary::attrOr(*te, "latency"), "33554469");
   EXPECT_EQ(binary::attrOr(*te, "relay_name"), "gru1");
   EXPECT_EQ(contentOf(te), (Bytes{10, 0, 0, 1, 0x0d, 0x96}));
+}
+
+TEST_F(VoipCall, SpoofedCreatorOfferDropped) {
+  start();
+  OfferOpts o;
+  o.creator = "99990009999@lid";  // not the account whose session sent the key
+  server.deliver(incomingOffer("CALLS", Bytes(32, 6), o));
+  EXPECT_TRUE(server.waitForNode([](const BinaryNode& n) { return isAckFor(n, "call", "OFFER-CALLS"); }));
+  EXPECT_FALSE(sent("preaccept", "CALLS", 1s));
+  std::lock_guard<std::mutex> lk(inbox.m);
+  EXPECT_TRUE(inbox.calls.empty());
+}
+
+TEST_F(VoipCall, StrangersCannotSteerACall) {
+  start();
+  auto [call, offer] = dial();
+  ASSERT_TRUE(call);
+  const std::string stranger = "55550005555:3@lid";
+  server.deliver(fromPeer(stranger, "ACC-S", node("accept", {{"call-id", call->id()}, {"call-creator", kSelfLid}})));
+  server.deliver(
+      fromPeer(stranger, "TERM-S", node("terminate", {{"call-id", call->id()}, {"call-creator", kSelfLid}})));
+  // the relay may elect a device of the peer, not someone else's
+  server.deliver(node("ack",
+                      {{"class", "call"}, {"type", "offer"}, {"id", binary::attrOr(offer, "id")}, {"from", kPeerLid}},
+                      Kids{relayNode(call->id(), stranger)}));
+  ASSERT_TRUE(media.waitFor([&] { return !media.started.empty(); }));
+  ASSERT_TRUE(server.waitForNode([](const BinaryNode& n) { return isAckFor(n, "call", "TERM-S"); }));
+  EXPECT_EQ(call->phase(), voip::CallPhase::Calling);
+  std::lock_guard<std::mutex> lk(media.m);
+  EXPECT_EQ(media.started.front().peerLid, kPeerLid);
+  EXPECT_TRUE(media.rekeys.empty());
+}
+
+TEST_F(VoipCall, RelayLatencyRepliesAreCapped) {
+  start();
+  auto in = ring("CALLM");
+  ASSERT_TRUE(in);
+  Kids probes;
+  for (int i = 0; i < 50; ++i)
+    probes.push_back(
+        node("te", {{"latency", "33554469"}, {"relay_name", "r" + std::to_string(i)}}, Bytes{10, 0, 0, 1, 0x0d, 0x96}));
+  server.deliver(
+      fromPeer(kCallerLid, "RL-M",
+               node("relaylatency", {{"call-id", "CALLM"}, {"call-creator", kCallerLid}}, std::move(probes))));
+  ASSERT_TRUE(server.waitForNode([](const BinaryNode& n) { return isAckFor(n, "call", "RL-M"); }));
+  std::lock_guard<std::mutex> lk(server.mtx_);
+  EXPECT_EQ(std::count_if(server.received.begin(), server.received.end(),
+                          [](const BinaryNode& n) {
+                            return n.tag == "call" && actionOf(n).tag == "relaylatency" &&
+                                   binary::attrOr(actionOf(n), "call-id") == "CALLM";
+                          }),
+            4);
 }
 
 }  // namespace
