@@ -87,10 +87,14 @@ engine never touches a call stanza. Enabled, the engine tracks calls and the cal
 below work.
 
 **No automatic decisions** (maintainer). An incoming offer only produces the `CallUpdate`
-"offer" event; the engine sends nothing until the user calls `acceptCall` or `rejectCall`
-(or the caller gives up). Today's automatic `<preaccept>` on receipt is removed. If a live
-test shows the peer needs a `<preaccept>` before `<accept>`, `acceptCall` sends it right
-before the accept — still only on the user's action (my call; to verify live, see Risks).
+"offer" event; the engine sends nothing until the user acts. Today's automatic `<preaccept>`
+on receipt is removed; **the user sends it** with `preacceptCall(callId)` (maintainer).
+What preaccept does, for the README: it tells the caller our device rings (their UI goes
+from "Calling" to "Ringing"), keeps the offer alive, starts relay election early (so media
+connects at once on accept) and announces our capability (MLow/video). Real phones send it
+on receipt of every offer, declined calls included — it means "ringing", not "answering".
+`acceptCall` never sends a preaccept by itself; accepting without one is allowed (see
+Risks).
 A peer's request to turn on video only produces `CallVideoState{upgradeRequested}`; nothing
 is accepted until the user calls `acceptCallVideo`. This replaces today's "no video callback
 = auto-accept" (README to be updated).
@@ -126,7 +130,8 @@ Names are a proposal; the builder may adjust them to Baileys' naming habits:
 
 ```cpp
 offerCall(target, {.video = bool}) -> std::expected<std::string /*callId*/, WaError>
-acceptCall(callId)          // incoming, while ringing
+preacceptCall(callId)       // incoming: "our device rings" (user's choice, never automatic)
+acceptCall(callId)          // incoming; does not send a preaccept itself
 rejectCall(callId, from)    // existing Baileys method; routes through the engine for its calls
 terminateCall(callId)       // hang up
 setCallMuted(callId, bool)
@@ -201,9 +206,9 @@ before the next. (My call.)
 
 ## Risks
 
-- **Accept without preaccept** has not been seen live. The phone may still connect (preaccept
-  only tells the caller our device rings), or it may need it; the first live check of Part A
-  decides, with the fallback above.
+- **Accept without preaccept** has not been seen live. The phone may connect anyway, or
+  connect slower (relay election starts late), or need the preaccept. The first live check
+  of Part A tries both orders; the result goes into the README next to `preacceptCall`.
 
 ## Constraints (unchanged)
 
