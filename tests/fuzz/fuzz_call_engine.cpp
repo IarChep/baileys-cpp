@@ -3,10 +3,11 @@
 // relaylatency, transport, mute_v2, video, terminate, reject, call acks with and
 // without error, odd tags) mixed with user actions (dial, answer, reject, hangup,
 // mute, the accept timer and media reports firing, destroying the client).
-// Invariants beyond no crash/UB: onEnd fires at most once per call and never once
-// ~CallClient began; after it every call is Ended and every started media stopped.
+// Invariants beyond no crash/UB: CallStateChanged{Ended} comes at most once per call and
+// never once close() began; after it every call is Ended and every started media stopped.
 #include <FuzzedDataProvider.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -17,8 +18,10 @@
 #include <vector>
 
 #include "binary/node_utils.h"
+#include "events.h"
 #include "utils/generics.h"
 #include "voip/call.h"
+#include "voip/call_engine.h"
 
 using namespace wa;
 using namespace wa::voip;
@@ -165,7 +168,8 @@ BinaryNode action(FuzzedDataProvider& in, const std::string& callId) {
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   FuzzedDataProvider in(data, size);
   auto port = std::make_shared<FakePort>(in);
-  CallClientOptions opts;
+  CallOptions opts;
+  opts.enabled = true;
   opts.codecPolicy = in.ConsumeBool() ? AudioCodecPolicy::Auto : AudioCodecPolicy::OpusOnly;
   std::vector<MediaParams> started;  // their onActive / onEnded fire from the script
   opts.startMedia = [&started](MediaParams p) -> std::unique_ptr<CallMedia> {
@@ -173,19 +177,20 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     started.push_back(std::move(p));
     return std::make_unique<FakeMedia>();
   };
-  auto client = std::make_unique<CallClient>(port, opts);
-
+  EventEmitter ev;  // outlives the engine
   std::vector<std::shared_ptr<Call>> calls;
-  std::map<const Call*, int> ends;
+  std::map<std::string, int> created, ended;  // per call id: a finished id may be offered again
   bool closing = false;
+  ev.on<CallStateChanged>([&](const CallStateChanged& s) {
+    if (s.phase != CallPhase::Ended || !created.contains(s.callId)) return;  // untracked: a dial that threw
+    if (closing || ++ended[s.callId] > created[s.callId]) std::abort();
+  });
+  auto client = CallEngine::create(port, opts, ev);
   auto track = [&](std::shared_ptr<Call> c) {
-    if (!c) return;
-    c->setOnEnd([&ends, &closing, raw = c.get()](const std::string&) {
-      if (closing || ++ends[raw] > 1) std::abort();
-    });
+    if (!c || std::ranges::find(calls, c) != calls.end()) return;
+    ++created[c->id()];
     calls.push_back(std::move(c));
   };
-  client->setOnIncomingCall(track);
   auto someCall = [&]() -> Call* {
     return calls.empty() ? nullptr : calls[in.ConsumeIntegralInRange<size_t>(0, calls.size() - 1)].get();
   };
@@ -201,6 +206,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
           const std::string id = stanzaCallId();
           if (port->onCall)
             port->onCall(node("call", {{"from", pick(in, kJids)}, {"id", "O" + id}}, Kids{offer(in, id)}));
+          if (client) track(client->find(id));
           break;
         }
         case 1:
@@ -222,13 +228,16 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
           break;
         }
         case 4:
-          if (client) track(client->call(in.ConsumeBool() ? "+15550009999" : "88880009999@lid", in.ConsumeBool()));
+          if (client) track(client->dial(in.ConsumeBool() ? "+15550009999" : "88880009999@lid", in.ConsumeBool()));
           break;
         case 5:
-          if (auto* c = someCall()) c->answer();
+          if (auto* c = someCall()) (void)c->answer();
           break;
         case 6:
-          if (auto* c = someCall()) in.ConsumeBool() ? c->reject() : c->hangup();
+          if (auto* c = someCall()) {
+            if (in.ConsumeBool()) (void)c->reject();
+            else c->hangup();
+          }
           break;
         case 7:
           if (auto* c = someCall()) {
@@ -261,6 +270,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         }
         default:
           closing = true;
+          if (client) client->close();
           client.reset();
           break;
       }
@@ -268,6 +278,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     }
   }
   closing = true;
+  if (client) client->close();
   client.reset();
   for (auto& t : port->timers) t();  // late timers find no engine
   for (const auto& c : calls)

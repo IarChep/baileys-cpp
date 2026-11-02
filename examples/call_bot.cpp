@@ -26,7 +26,6 @@
 
 #include "common/example.h"
 #include "voip/audio_io.h"
-#include "voip/call.h"
 #include "voip/h264.h"
 
 namespace {
@@ -47,13 +46,16 @@ struct VideoSource {
   int fps = 15;
 };
 
+// One call's video feeder: told to stop when the call ends, asked for keyframes.
+struct Feed {
+  std::atomic<bool> stop{false}, keyframe{false};
+};
+
 // Feeds a call with access units until it ends: a file looped at `fps`, jumping to its next
 // keyframe when the peer lost the picture; stdin as fast as the encoder writes, relying on
 // its keyframe interval (-g) after a loss.
-void feedVideo(std::stop_token stop, std::shared_ptr<wa::voip::Call> call, VideoSource src) {
+void feedVideo(example::Socket& sock, const std::string& id, const VideoSource& src, Feed& feed) {
   const auto frame = std::chrono::microseconds(1'000'000 / src.fps);
-  auto keyframe = std::make_shared<std::atomic<bool>>(false);  // the call outlives this thread
-  call->setOnKeyframeRequest([keyframe] { *keyframe = true; });
   wa::voip::AccessUnitSplitter splitter;
   std::vector<wa::Bytes> file;
   if (src.path != "-") {
@@ -69,10 +71,10 @@ void feedVideo(std::stop_token stop, std::shared_ptr<wa::voip::Call> call, Video
   auto next = std::chrono::steady_clock::now();
   size_t at = 0;
   std::vector<wa::Bytes> pending;
-  while (!stop.stop_requested() && call->phase() != wa::voip::CallPhase::Ended) {
+  while (!feed.stop) {
     wa::Bytes au;
     if (!file.empty()) {
-      if (keyframe->exchange(false))  // the peer lost the picture: on to the next IDR
+      if (feed.keyframe.exchange(false))  // the peer lost the picture: on to the next IDR
         for (size_t k = 1; k <= file.size(); ++k)
           if (wa::voip::auHasIdr(file[(at + k) % file.size()])) {
             at = (at + k) % file.size();
@@ -90,61 +92,101 @@ void feedVideo(std::stop_token stop, std::shared_ptr<wa::voip::Call> call, Video
       au = std::move(pending.front());  // the camera paces itself; the library sheds overload
       pending.erase(pending.begin());
     }
-    call->sendVideo(au, frame);
+    if (!sock.sendCallVideo(id, au, frame)) return;  // the call is over
     if (!file.empty()) std::this_thread::sleep_until(next += frame);
   }
 }
 
 class Bot {
  public:
-  Bot(std::string wav, VideoSource video) : wav_(std::move(wav)), video_(std::move(video)) {}
+  Bot(std::string wav, VideoSource video, bool dialing)
+      : wav_(std::move(wav)), video_(std::move(video)), dialing_(dialing) {}
 
-  // Plays the WAV, records the peer, streams and records video; `onEnd` when it is over.
-  void attach(const std::shared_ptr<wa::voip::Call>& call, std::function<void()> onEnd = {}) {
-    const std::string id = call->id();
-    call->setSource(wa::voip::wavSource(wav_));
-    call->setSink(wa::voip::wavRecorder("caller-" + id + ".wav"));
-    call->setVideoSink(wa::voip::annexBRecorder("peer-" + id + ".h264"));
-    call->setOnPhase([id](wa::voip::CallPhase p) { std::cout << id << ": " << phaseName(p) << "\n"; });
-    call->setOnEnd([this, id, onEnd](const std::string& reason) {
-      std::cout << id << ": ended (" << reason << "), recorded caller-" << id << ".wav / peer-" << id << ".h264\n";
-      std::lock_guard<std::mutex> lk(mu_);
-      if (auto f = feeders_.find(id); f != feeders_.end()) f->second.request_stop();
-      if (onEnd) onEnd();
-    });
-    // The peer turns its camera on: show ours too, if we have one.
-    std::weak_ptr<wa::voip::Call> weak = call;
-    const bool haveVideo = !video_.path.empty();
-    call->setOnVideoState([weak, id, haveVideo](const wa::voip::VideoState& v) {
-      std::cout << id << ": peer video " << (v.peerSending ? "on" : "off")
-                << (v.upgradeRequested ? ", asks for video" : "") << "\n";
-      if (auto c = weak.lock(); c && v.upgradeRequested) {
-        c->acceptVideo();
-        if (haveVideo) c->startVideo();
-      }
-    });
-    if (haveVideo) {
-      std::lock_guard<std::mutex> lk(mu_);
-      feeders_.emplace(id, std::jthread(feedVideo, call, video_));
-    }
-  }
-
-  // The connection ended: stop every feeder before its call's client goes.
-  void stopFeeders() {
-    std::map<std::string, std::jthread> feeders;
+  // Every new socket: the call events.
+  void setup(example::Socket& sock) {
     {
       std::lock_guard<std::mutex> lk(mu_);
-      feeders.swap(feeders_);
-    }  // joined here
+      feeds_.clear();  // the last connection's calls ended with it
+    }
+    sock.ev.on<wa::CallUpdate>([this, &sock](const wa::CallUpdate& u) {
+      for (const auto& c : u.calls) {
+        if (c.status != "offer" || c.isGroup.value_or(false)) continue;
+        const bool video = c.isVideo.value_or(false);
+        std::cout << "incoming " << (video ? "video" : "voice") << " call " << c.id << " from " << c.from << "\n";
+        if (dialing_) {
+          (void)sock.rejectCall(c.id, c.from);
+          continue;
+        }
+        attach(sock, c.id);
+        if (auto r = sock.acceptCall(c.id); !r) {
+          std::cout << c.id << ": " << r.error().what() << "\n";
+          continue;
+        }
+        if (!video && !video_.path.empty()) (void)sock.startCallVideo(c.id);  // ask to turn it into video
+      }
+    });
+    sock.ev.on<wa::voip::CallStateChanged>([this](const wa::voip::CallStateChanged& s) {
+      if (s.phase != wa::voip::CallPhase::Ended) {
+        std::cout << s.callId << ": " << phaseName(s.phase) << "\n";
+        return;
+      }
+      std::cout << s.callId << ": ended (" << s.reason << "), recorded caller-" << s.callId << ".wav / peer-"
+                << s.callId << ".h264\n";
+      std::lock_guard<std::mutex> lk(mu_);
+      if (auto f = feeds_.find(s.callId); f != feeds_.end()) f->second->stop = true;
+      if (s.callId == dialed_) example::stop();
+    });
+    // The peer turns its camera on: show ours too, if we have one.
+    sock.ev.on<wa::voip::CallVideoState>([this, &sock](const wa::voip::CallVideoState& v) {
+      std::cout << v.callId << ": peer video " << (v.state.peerSending ? "on" : "off")
+                << (v.state.upgradeRequested ? ", asks for video" : "") << "\n";
+      if (!v.state.upgradeRequested) return;
+      (void)sock.acceptCallVideo(v.callId);
+      if (!video_.path.empty()) (void)sock.startCallVideo(v.callId);
+    });
+    sock.ev.on<wa::voip::CallKeyframeRequest>([this](const wa::voip::CallKeyframeRequest& k) {
+      std::lock_guard<std::mutex> lk(mu_);
+      if (auto f = feeds_.find(k.callId); f != feeds_.end()) f->second->keyframe = true;
+    });
   }
 
-  const VideoSource& video() const { return video_; }
+  // Plays the WAV, records the peer, streams and records video.
+  void attach(example::Socket& sock, const std::string& id) {
+    (void)sock.setCallAudio(id, wa::voip::wavSource(wav_), wa::voip::wavRecorder("caller-" + id + ".wav"));
+    (void)sock.setCallVideoSink(id, wa::voip::annexBRecorder("peer-" + id + ".h264"));
+    if (video_.path.empty()) return;
+    auto feed = std::make_shared<Feed>();
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      feeds_[id] = feed;
+    }
+    // joined before this connection's socket goes away; the call's end stops it
+    example::background([&sock, id, src = video_, feed] { feedVideo(sock, id, src, *feed); });
+  }
+
+  // Dials once the connection is open; the bot stops when that call ends.
+  void dial(example::Socket& sock, const std::string& target) {
+    auto id = sock.offerCall(target, {.video = !video_.path.empty()});
+    if (!id) {
+      std::cout << "call failed: " << id.error().what() << "\n";
+      example::stop();
+      return;
+    }
+    std::cout << "calling " << target << " (" << *id << ")\n";
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      dialed_ = *id;
+    }
+    attach(sock, *id);
+  }
 
  private:
   std::string wav_;
   VideoSource video_;
+  bool dialing_;
   std::mutex mu_;
-  std::map<std::string, std::jthread> feeders_;
+  std::map<std::string, std::shared_ptr<Feed>> feeds_;
+  std::string dialed_;
 };
 
 }  // namespace
@@ -152,12 +194,13 @@ class Bot {
 int main(int argc, char** argv) {
   const char* usage = "usage: call_bot answer FILE.wav | dial NUMBER FILE.wav [--video FILE.h264|-] [--fps N] [--opus]";
   auto opts = example::parseArgs(argc, argv, usage);
-  wa::voip::CallClientOptions callOpts;
+  wa::auth::Config cfg = example::makeConfig();
+  cfg.calls.enabled = true;
   VideoSource video;
   std::vector<std::string> args;
   for (size_t i = 0; i < opts.args.size(); ++i) {
     const std::string& a = opts.args[i];
-    if (a == "--opus") callOpts.codecPolicy = wa::voip::AudioCodecPolicy::OpusOnly;
+    if (a == "--opus") cfg.calls.codecPolicy = wa::voip::AudioCodecPolicy::OpusOnly;
     else if (a == "--video" && i + 1 < opts.args.size()) video.path = opts.args[++i];
     else if (a == "--fps" && i + 1 < opts.args.size()) {
       const std::string& v = opts.args[++i];
@@ -179,38 +222,9 @@ int main(int argc, char** argv) {
     return 2;
   }
 
-  Bot bot(wav, video);
-  std::mutex mu;
-  std::unique_ptr<wa::voip::CallClient> calls;  // one per connection, gone before its socket
+  Bot bot(wav, video, dial);
   example::Hooks hooks;
-  hooks.setup = [&](example::Socket& sock) {
-    std::lock_guard<std::mutex> lk(mu);
-    calls = std::make_unique<wa::voip::CallClient>(sock, callOpts);
-    calls->setOnIncomingCall([&bot, dial](std::shared_ptr<wa::voip::Call> call) {
-      std::cout << "incoming " << (call->video() ? "video" : "voice") << " call " << call->id() << " from "
-                << call->peer() << "\n";
-      if (dial) return call->reject();
-      bot.attach(call);
-      call->answer();
-      if (!call->video() && !bot.video().path.empty()) call->startVideo();  // ask to turn it into video
-    });
-  };
-  hooks.teardown = [&](example::Socket&) {
-    bot.stopFeeders();
-    std::lock_guard<std::mutex> lk(mu);
-    calls.reset();
-  };
-  if (dial)
-    hooks.onOpen = [&](example::Socket&) {
-      std::lock_guard<std::mutex> lk(mu);
-      try {
-        auto call = calls->call(args[1], !video.path.empty());
-        std::cout << "calling " << call->peer() << " (" << call->id() << ")\n";
-        bot.attach(call, [] { example::stop(); });
-      } catch (const std::exception& e) {
-        std::cout << "call failed: " << e.what() << "\n";
-        example::stop();
-      }
-    };
-  return example::run(opts, example::makeConfig(), hooks);
+  hooks.setup = [&](example::Socket& sock) { bot.setup(sock); };
+  if (dial) hooks.onOpen = [&](example::Socket& sock) { bot.dial(sock, args[1]); };
+  return example::run(opts, std::move(cfg), hooks);
 }

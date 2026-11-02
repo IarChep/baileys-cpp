@@ -1,7 +1,7 @@
-// voip::CallClient against the fake WhatsApp server: the signaling of a 1:1 call
-// (offer, preaccept, accept on mute_v2, relay from the call ack, re-keying,
-// terminate) with a fake media seam. Shapes follow meowcaller engine.go and
-// whatsapp-rust facade.rs (see src/voip/call.h).
+// Calls through the socket (socket/calls.h) against the fake WhatsApp server: the
+// signaling of a 1:1 call (offer, preaccept, accept on mute_v2, relay from the call
+// ack, re-keying, terminate) with a fake media seam, and the events on sock.ev.
+// Shapes follow meowcaller engine.go and whatsapp-rust facade.rs (see src/voip/call_engine.h).
 #include <gtest/gtest.h>
 #include "fake_wa_server.h"
 
@@ -16,7 +16,7 @@
 #include <vector>
 
 #include "binary/jid.h"
-#include "voip/call.h"
+#include "voip/call_engine.h"
 
 namespace {
 
@@ -82,18 +82,62 @@ struct MediaLog {
   }
 };
 
-// Incoming calls and the callbacks they fired.
+// The test's handle on a call: actions through the socket's call API (what is under
+// test), state from the engine's Call (still readable once the call ended).
+struct TestCall {
+  socket::WASocketFull& sock;
+  std::shared_ptr<voip::Call> c;
+
+  const std::string& id() const { return c->id(); }
+  const std::string& peer() const { return c->peer(); }
+  bool incoming() const { return c->incoming(); }
+  bool video() const { return c->video(); }
+  voip::CallPhase phase() const { return c->phase(); }
+  voip::AudioCodec codec() const { return c->codec(); }
+  bool sendingVideo() const { return c->sendingVideo(); }
+  bool receivingVideo() const { return c->receivingVideo(); }
+  // the media thread's side
+  std::optional<voip::Call::QueuedVideo> takeVideo() { return c->takeVideo(); }
+  void requestKeyframe() { c->requestKeyframe(); }
+
+  bool answer() { return sock.acceptCall(id()).has_value(); }
+  bool reject() { return sock.rejectCall(id(), peer()).has_value(); }
+  bool hangup() { return sock.terminateCall(id()).has_value(); }
+  bool startVideo() { return sock.startCallVideo(id()).has_value(); }
+  bool stopVideo() { return sock.stopCallVideo(id()).has_value(); }
+  bool acceptVideo() { return sock.acceptCallVideo(id()).has_value(); }
+  bool rejectVideo() { return sock.rejectCallVideo(id()).has_value(); }
+  bool setVideoOrientation(int q) { return sock.setCallVideoOrientation(id(), q).has_value(); }
+  bool sendVideo(std::span<const uint8_t> au, std::chrono::microseconds d) {
+    return sock.sendCallVideo(id(), au, d).has_value();
+  }
+};
+using CallH = std::shared_ptr<TestCall>;
+
+// What the socket emitted about calls.
 struct Inbox {
   std::mutex m;
   std::condition_variable cv;
-  std::vector<std::shared_ptr<voip::Call>> calls;
-  std::vector<std::string> ends;
+  std::vector<CallH> calls;                               // CallUpdate "offer"s the engine took
+  std::vector<std::pair<std::string, std::string>> ends;  // call id, reason
+  std::vector<std::pair<std::string, voip::CallPhase>> phases;
   std::vector<bool> peerMutes;
+  std::vector<voip::CallVideoState> videoStates;
+  std::vector<std::string> keyframeAsks;
 
-  void add(std::shared_ptr<voip::Call> c) {
-    c->setOnEnd([this](const std::string& r) { push(ends, r); });
-    c->setOnPeerMute([this](bool muted) { push(peerMutes, muted); });
-    push(calls, std::move(c));
+  void attach(socket::WASocketFull& sock) {
+    sock.ev.on<CallUpdate>([this, &sock](const CallUpdate& u) {
+      for (const auto& c : u.calls)
+        if (c.status == "offer")
+          if (auto call = sock.callEngine()->find(c.id)) push(calls, std::make_shared<TestCall>(sock, call));
+    });
+    sock.ev.on<voip::CallStateChanged>([this](const voip::CallStateChanged& s) {
+      if (s.phase == voip::CallPhase::Ended) push(ends, std::pair{s.callId, s.reason});
+      push(phases, std::pair{s.callId, s.phase});
+    });
+    sock.ev.on<voip::CallPeerMuted>([this](const voip::CallPeerMuted& e) { push(peerMutes, e.muted); });
+    sock.ev.on<voip::CallVideoState>([this](const voip::CallVideoState& e) { push(videoStates, e); });
+    sock.ev.on<voip::CallKeyframeRequest>([this](const voip::CallKeyframeRequest& e) { push(keyframeAsks, e.callId); });
   }
   template <class T>
   void push(std::vector<T>& v, T x) {
@@ -105,6 +149,16 @@ struct Inbox {
   bool waitFor(Pred p, std::chrono::milliseconds t = kWait) {
     std::unique_lock<std::mutex> lk(m);
     return cv.wait_for(lk, t, p);
+  }
+  std::vector<std::string> endsOf(const std::string& id) {  // caller holds m
+    std::vector<std::string> out;
+    for (const auto& [c, r] : ends)
+      if (c == id) out.push_back(r);
+    return out;
+  }
+  size_t keyframesOf(const std::string& id) {
+    std::lock_guard<std::mutex> lk(m);
+    return static_cast<size_t>(std::ranges::count(keyframeAsks, id));
   }
 };
 
@@ -127,9 +181,8 @@ class VoipCall : public ::testing::Test {
   std::filesystem::path folder;
   std::unique_ptr<auth::MultiFileAuthState> auth;
   std::unique_ptr<socket::WASocketFull> sock;
-  std::unique_ptr<voip::CallClient> client;
 
-  void start(voip::CallClientOptions opts = {}) {
+  void start(voip::CallOptions opts = {}, bool enabled = true) {
     folder = tempDir(
         ("wa_voip_call_" + std::string(::testing::UnitTest::GetInstance()->current_test_info()->name())).c_str());
     {
@@ -145,11 +198,13 @@ class VoipCall : public ::testing::Test {
       server.keyBundles[kPeerLid7] = peer7.bundle();
     }
     auth = std::make_unique<auth::MultiFileAuthState>(folder);
-    sock = socket::makeWASocket(noHistoryConfig(server), auth->state());
-    sock->ev.on<socket::CredsUpdate>([this](const socket::CredsUpdate&) { auth->saveCreds(); });
+    opts.enabled = enabled;
     if (!opts.startMedia) opts.startMedia = media.starter();
-    client = std::make_unique<voip::CallClient>(*sock, opts);
-    client->setOnIncomingCall([this](std::shared_ptr<voip::Call> c) { inbox.add(std::move(c)); });
+    auth::Config cfg = noHistoryConfig(server);
+    cfg.calls = opts;
+    sock = socket::makeWASocket(std::move(cfg), auth->state());
+    sock->ev.on<socket::CredsUpdate>([this](const socket::CredsUpdate&) { auth->saveCreds(); });
+    if (enabled) inbox.attach(*sock);
     events.attach(*sock);
     sock->connect();
     ASSERT_TRUE(events.waitFor([&] { return events.open; })) << "never reached open";
@@ -159,7 +214,6 @@ class VoipCall : public ::testing::Test {
   }
 
   void TearDown() override {
-    client.reset();
     sock.reset();
     if (!folder.empty()) std::filesystem::remove_all(folder);
   }
@@ -216,9 +270,8 @@ class VoipCall : public ::testing::Test {
         node("mute_v2", {{"call-id", callId}, {"call-creator", kCallerLid}, {"mute-state", muted ? "1" : "0"}}));
   }
 
-  // An incoming call delivered and surfaced through onIncomingCall.
-  std::shared_ptr<voip::Call> ring(const std::string& callId, const Bytes& callKey = Bytes(32, 0x5a),
-                                   const OfferOpts& o = {}) {
+  // An incoming call delivered and surfaced through CallUpdate "offer".
+  CallH ring(const std::string& callId, const Bytes& callKey = Bytes(32, 0x5a), const OfferOpts& o = {}) {
     const size_t before = [&] {
       std::lock_guard<std::mutex> lk(inbox.m);
       return inbox.calls.size();
@@ -230,11 +283,22 @@ class VoipCall : public ::testing::Test {
   }
 
   // An outgoing call with its offer as the server saw it.
-  std::pair<std::shared_ptr<voip::Call>, BinaryNode> dial() {
-    auto call = client->call(kPeerPn);
+  std::pair<CallH, BinaryNode> dial() {
+    auto call = place(kPeerPn);
     auto offer = sent("offer", call->id());
     EXPECT_TRUE(offer) << "no offer";
     return {call, offer ? *offer : BinaryNode{}};
+  }
+  // offerCall, its call as a handle
+  CallH place(const std::string& target, bool video = false) {
+    auto id = sock->offerCall(target, {.video = video});
+    EXPECT_TRUE(id) << (id ? "" : id.error().what());
+    auto c = id ? sock->callEngine()->find(*id) : nullptr;
+    return c ? std::make_shared<TestCall>(*sock, c) : nullptr;
+  }
+  std::vector<std::string> endsOf(const std::string& id) {
+    std::lock_guard<std::mutex> lk(inbox.m);
+    return inbox.endsOf(id);
   }
   void ackOffer(const BinaryNode& offer, const std::string& callId) {
     server.deliver(node("ack",
@@ -249,7 +313,7 @@ TEST_F(VoipCall, OutgoingOfferShape) {
     std::lock_guard<std::mutex> lk(server.mtx_);
     server.usyncDevices[kPeerLid] = {0, 7};
   }
-  auto call = client->call(kPeerPn);
+  auto call = place(kPeerPn);
   ASSERT_TRUE(call);
   EXPECT_FALSE(call->incoming());
   EXPECT_EQ(call->peer(), kPeerLid);
@@ -306,7 +370,7 @@ TEST_F(VoipCall, IncomingPreacceptsImmediately) {
 }
 
 TEST_F(VoipCall, AcceptWaitsForMuteV2) {
-  voip::CallClientOptions opts;
+  voip::CallOptions opts;
   opts.acceptFallback = 60s;
   start(opts);
   auto call = ring("CALLB");
@@ -334,7 +398,7 @@ TEST_F(VoipCall, AcceptWaitsForMuteV2) {
 }
 
 TEST_F(VoipCall, AcceptFallbackWithoutMuteV2) {
-  voip::CallClientOptions opts;
+  voip::CallOptions opts;
   opts.acceptFallback = 200ms;
   start(opts);
   auto call = ring("CALLC");
@@ -345,7 +409,7 @@ TEST_F(VoipCall, AcceptFallbackWithoutMuteV2) {
 }
 
 TEST_F(VoipCall, AcceptRightAwayWhenMuteV2CameBeforeAnswer) {
-  voip::CallClientOptions opts;
+  voip::CallOptions opts;
   opts.acceptFallback = 60s;
   start(opts);
   auto call = ring("CALLD");
@@ -372,7 +436,7 @@ TEST_F(VoipCall, RelayFromCallAckStartsMedia) {
   EXPECT_FALSE(p.inbound);
   EXPECT_EQ(p.relay.key, toBytes("relay-key"));
   EXPECT_EQ(p.relay.endpoints.size(), 2u);
-  EXPECT_EQ(p.call.lock(), call);
+  EXPECT_EQ(p.call.lock(), call->c);
 }
 
 TEST_F(VoipCall, RekeysReceiveOnAcceptFromOtherDevice) {
@@ -417,29 +481,17 @@ TEST_F(VoipCall, ServerErrorAckEndsCall) {
   start();
   auto [call, offer] = dial();
   ASSERT_TRUE(call);
-  std::mutex m;
-  std::condition_variable cv;
-  std::vector<std::string> ends;
-  call->setOnEnd([&](const std::string& r) {
-    std::lock_guard<std::mutex> lk(m);
-    ends.push_back(r);
-    cv.notify_all();
-  });
   server.deliver(node("ack", {{"class", "call"},
                               {"type", "offer"},
                               {"id", binary::attrOr(offer, "id")},
                               {"from", kPeerLid},
                               {"error", "439"}}));
-  {
-    std::unique_lock<std::mutex> lk(m);  // released before calling in again: our callback takes it
-    ASSERT_TRUE(cv.wait_for(lk, kWait, [&] { return !ends.empty(); }));
-    EXPECT_EQ(ends, std::vector<std::string>{"server:439"});
-  }
+  ASSERT_TRUE(inbox.waitFor([&] { return !inbox.endsOf(call->id()).empty(); }));
+  EXPECT_EQ(endsOf(call->id()), std::vector<std::string>{"server:439"});
   EXPECT_EQ(call->phase(), voip::CallPhase::Ended);
-  // a late listener still learns how the call ended
-  std::string late;
-  call->setOnEnd([&](const std::string& r) { late = r; });
-  EXPECT_EQ(late, "server:439");
+  auto info = sock->callInfo(call->id());
+  ASSERT_FALSE(info);
+  EXPECT_EQ(info.error().statusCode, 404);
 }
 
 TEST_F(VoipCall, VideoStanzaGetsTypedAck) {
@@ -461,35 +513,25 @@ TEST_F(VoipCall, VideoStanzaGetsTypedAck) {
             1);
 }
 
-TEST_F(VoipCall, CallbacksNeverRunAfterDestruction) {
+TEST_F(VoipCall, NoEventsAfterSocketDestroyed) {
   start();
   auto first = ring("CALLX");
   auto second = ring("CALLY");
   ASSERT_TRUE(first && second);
-  std::atomic<int> ends{0}, phases{0};
-  first->setOnEnd([&](const std::string&) {
-    ++ends;
-    client.reset();  // from inside the worker's callback
-  });
-  second->setOnEnd([&](const std::string&) { ++ends; });
-  second->setOnPhase([&](voip::CallPhase) { ++phases; });
   server.deliver(
       fromPeer(kCallerLid, "TERM-X", node("terminate", {{"call-id", "CALLX"}, {"call-creator", kCallerLid}})));
-  ASSERT_TRUE(server.waitForNode([](const BinaryNode& n) { return isAckFor(n, "call", "TERM-X"); }));
-  // the second call ended with the client, silently; a new offer finds no client
-  EXPECT_EQ(second->phase(), voip::CallPhase::Ended);
-  server.deliver(incomingOffer("CALLZ", Bytes(32, 2), {}));
-  ASSERT_TRUE(server.waitForNode([](const BinaryNode& n) { return isAckFor(n, "call", "OFFER-CALLZ"); }));
-  EXPECT_FALSE(sent("preaccept", "CALLZ", 1s));
-  EXPECT_EQ(ends.load(), 1);
-  EXPECT_EQ(phases.load(), 0);
-  second->hangup();  // a handle outliving its client is inert
+  ASSERT_TRUE(inbox.waitFor([&] { return inbox.endsOf("CALLX").size() == 1; }));
+  auto engineCall = second->c;
+  sock.reset();  // the second call ends with the socket, silently
+  EXPECT_EQ(engineCall->phase(), voip::CallPhase::Ended);
   std::lock_guard<std::mutex> lk(inbox.m);
-  EXPECT_EQ(inbox.calls.size(), 2u);
+  EXPECT_TRUE(inbox.endsOf("CALLY").empty());
+  EXPECT_EQ(inbox.ends.size(), 1u);
+  engineCall->hangup();  // an engine handle outliving its socket is inert
 }
 
 TEST_F(VoipCall, OpusAcceptCarriesVoipSettings) {
-  voip::CallClientOptions opts;
+  voip::CallOptions opts;
   opts.codecPolicy = voip::AudioCodecPolicy::OpusOnly;
   opts.acceptFallback = 60s;
   start(opts);
@@ -510,7 +552,7 @@ TEST_F(VoipCall, OpusAcceptCarriesVoipSettings) {
   EXPECT_EQ(binary::attrOr(*vs, "uncompressed"), "1");
   EXPECT_EQ(contentOf(vs), toBytes(std::string(voip::kOpusAcceptVoipSettings)));
 
-  auto out = client->call(kPeerPn);
+  auto out = place(kPeerPn);
   auto offer = sent("offer", out->id());
   ASSERT_TRUE(offer);
   EXPECT_EQ(contentOf(binary::getChild(actionOf(*offer), "capability")), blob(voip::kCapabilityOpusOffer));
@@ -582,16 +624,9 @@ TEST_F(VoipCall, PeerRejectAndTerminateEndCalls) {
   start();
   auto [out, offer] = dial();
   ASSERT_TRUE(out);
-  std::atomic<int> ended{0};
-  std::string reason;
-  out->setOnEnd([&](const std::string& r) {
-    reason = r;
-    ++ended;
-  });
   server.deliver(fromPeer(kPeerLid, "REJ-1", node("reject", {{"call-id", out->id()}, {"call-creator", kSelfLid}})));
-  ASSERT_TRUE(server.waitForNode([](const BinaryNode& n) { return isAckFor(n, "call", "REJ-1"); }));
-  EXPECT_EQ(ended.load(), 1);
-  EXPECT_EQ(reason, "rejected");
+  ASSERT_TRUE(inbox.waitFor([&] { return !inbox.endsOf(out->id()).empty(); }));
+  EXPECT_EQ(endsOf(out->id()), std::vector<std::string>{"rejected"});
 
   auto in = ring("CALLR");
   ASSERT_TRUE(in);
@@ -600,8 +635,8 @@ TEST_F(VoipCall, PeerRejectAndTerminateEndCalls) {
   ASSERT_TRUE(rej);
   EXPECT_EQ(binary::attrOr(*rej, "to"), kCallerLid);
   EXPECT_EQ(in->phase(), voip::CallPhase::Ended);
-  ASSERT_TRUE(inbox.waitFor([&] { return !inbox.ends.empty(); }));
-  EXPECT_EQ(inbox.ends.back(), "rejected");
+  ASSERT_TRUE(inbox.waitFor([&] { return !inbox.endsOf("CALLR").empty(); }));
+  EXPECT_EQ(endsOf("CALLR"), std::vector<std::string>{"rejected"});
 }
 
 TEST_F(VoipCall, AnswersRelayLatencyProbes) {
@@ -678,20 +713,6 @@ TEST_F(VoipCall, MediaReportsActiveAndRelayFailure) {
   start();
   auto [call, offer] = dial();
   ASSERT_TRUE(call);
-  std::mutex m;
-  std::condition_variable cv;
-  std::vector<voip::CallPhase> phases;
-  std::string reason;
-  call->setOnPhase([&](voip::CallPhase p) {
-    std::lock_guard<std::mutex> lk(m);
-    phases.push_back(p);
-    cv.notify_all();
-  });
-  call->setOnEnd([&](const std::string& r) {
-    std::lock_guard<std::mutex> lk(m);
-    reason = r;
-    cv.notify_all();
-  });
   ackOffer(offer, call->id());
   ASSERT_TRUE(media.waitFor([&] { return !media.started.empty(); }));
   voip::MediaParams p;
@@ -701,17 +722,12 @@ TEST_F(VoipCall, MediaReportsActiveAndRelayFailure) {
   }
   EXPECT_EQ(p.relayTimeout, 12s);
   std::thread([&] { p.onActive(); }).join();  // as the media thread would
-  {
-    std::unique_lock<std::mutex> lk(m);
-    ASSERT_TRUE(cv.wait_for(lk, kWait, [&] { return !phases.empty(); }));
-    EXPECT_EQ(phases.back(), voip::CallPhase::Active);
-  }
+  EXPECT_TRUE(inbox.waitFor([&] {
+    return std::ranges::find(inbox.phases, std::pair{call->id(), voip::CallPhase::Active}) != inbox.phases.end();
+  }));
   std::thread([&] { p.onEnded("relay_timeout"); }).join();
-  {
-    std::unique_lock<std::mutex> lk(m);
-    ASSERT_TRUE(cv.wait_for(lk, kWait, [&] { return !reason.empty(); }));
-    EXPECT_EQ(reason, "relay_timeout");
-  }
+  ASSERT_TRUE(inbox.waitFor([&] { return !inbox.endsOf(call->id()).empty(); }));
+  EXPECT_EQ(endsOf(call->id()), std::vector<std::string>{"relay_timeout"});
   EXPECT_TRUE(sent("terminate", call->id())) << "the peer is told";
   EXPECT_TRUE(media.waitFor([&] { return media.stopped == 1; }));
 }
@@ -723,6 +739,85 @@ TEST_F(VoipCall, OfferWithAPathForACallIdDropped) {
   EXPECT_FALSE(sent("preaccept", "../../etc/x", 1s));
   std::lock_guard<std::mutex> lk(inbox.m);
   EXPECT_TRUE(inbox.calls.empty());
+}
+
+TEST_F(VoipCall, UnknownCallIdIsAnError) {
+  start();
+  auto r = sock->acceptCall("NOPE");
+  ASSERT_FALSE(r);
+  EXPECT_EQ(r.error().statusCode, 404);
+  EXPECT_EQ(sock->terminateCall("NOPE").error().statusCode, 404);
+  EXPECT_EQ(sock->sendCallVideo("NOPE", Bytes{0, 0, 0, 1, 0x65}, 33ms).error().statusCode, 404);
+  // and once it ended
+  auto [call, offer] = dial();
+  ASSERT_TRUE(call);
+  ASSERT_TRUE(call->hangup());
+  EXPECT_EQ(sock->terminateCall(call->id()).error().statusCode, 404);
+  EXPECT_EQ(sock->callInfo(call->id()).error().statusCode, 404);
+  // a wrong phase is not "unknown"
+  auto in = ring("CALLW");
+  ASSERT_TRUE(in);
+  ASSERT_TRUE(in->answer());
+  EXPECT_EQ(sock->acceptCall("CALLW").error().statusCode, 409);
+  auto [out, offer2] = dial();
+  ASSERT_TRUE(out);
+  EXPECT_EQ(sock->acceptCall(out->id()).error().statusCode, 409);
+}
+
+TEST_F(VoipCall, DisabledSendsNothing) {
+  start({}, false);
+  server.deliver(incomingOffer("CALLN", Bytes(32, 7), {}));
+  ASSERT_TRUE(events.waitFor([&] {
+    return std::ranges::any_of(events.calls, [](const CallUpdate& u) {
+      return !u.calls.empty() && u.calls[0].id == "CALLN" && u.calls[0].status == "offer";
+    });
+  })) << "CallUpdate is Baileys' and stays";
+  EXPECT_TRUE(server.waitForNode([](const BinaryNode& n) { return isAckFor(n, "call", "OFFER-CALLN"); }));
+  EXPECT_FALSE(sent("preaccept", "CALLN", 1s));
+  EXPECT_EQ(sock->acceptCall("CALLN").error().statusCode, 412);
+  EXPECT_EQ(sock->offerCall(kPeerPn).error().statusCode, 412);
+  EXPECT_EQ(sock->callEngine(), nullptr);
+  {
+    std::lock_guard<std::mutex> lk(server.mtx_);  // the server acks the reject, as WhatsApp does
+    server.stanzaHook = [](const BinaryNode& n) -> std::optional<BinaryNode> {
+      if (n.tag != "call" || binary::getAllChildren(n).empty() || actionOf(n).tag != "reject") return std::nullopt;
+      return node("ack", {{"class", "call"}, {"type", "reject"}, {"id", binary::attrOr(n, "id")}});
+    };
+  }
+  ASSERT_TRUE(sock->rejectCall("CALLN", kCallerLid)) << "Baileys' rejectCall works without the engine";
+  EXPECT_TRUE(sent("reject", "CALLN"));
+}
+
+TEST_F(VoipCall, ActionsFromListenersDoNotDeadlock) {
+  voip::CallOptions opts;
+  opts.acceptFallback = 100ms;
+  start(opts);
+  sock->ev.on<CallUpdate>([this](const CallUpdate& u) {
+    for (const auto& c : u.calls)
+      if (c.status == "offer") (void)sock->acceptCall(c.id);
+  });
+  sock->ev.on<voip::CallStateChanged>([this](const voip::CallStateChanged& s) {
+    if (s.phase == voip::CallPhase::Connecting) (void)sock->terminateCall(s.callId);
+  });
+  server.deliver(incomingOffer("CALLT", Bytes(32, 5), {}));
+  EXPECT_TRUE(sent("terminate", "CALLT"));
+  ASSERT_TRUE(inbox.waitFor([&] { return !inbox.endsOf("CALLT").empty(); }));
+  EXPECT_EQ(endsOf("CALLT"), std::vector<std::string>{"hangup"});
+}
+
+TEST_F(VoipCall, ConnectionCloseEndsLiveCalls) {
+  start();
+  auto [out, offer] = dial();
+  auto in = ring("CALLZ");
+  ASSERT_TRUE(out && in);
+  ASSERT_TRUE(in->answer());
+  server.deliver(node("stream:error", {{"code", "515"}}));
+  ASSERT_TRUE(inbox.waitFor([&] { return inbox.endsOf(out->id()).size() == 1 && inbox.endsOf("CALLZ").size() == 1; }));
+  EXPECT_EQ(endsOf(out->id()), std::vector<std::string>{"connection_closed"});
+  EXPECT_EQ(endsOf("CALLZ"), std::vector<std::string>{"connection_closed"});
+  EXPECT_EQ(out->phase(), voip::CallPhase::Ended);
+  std::this_thread::sleep_for(100ms);
+  EXPECT_EQ(endsOf(out->id()).size(), 1u) << "exactly one";
 }
 
 // ---------------------------------------------------------------- video
@@ -769,7 +864,7 @@ class VoipVideo : public VoipCall {
     ASSERT_TRUE(server.waitForNode([&](const BinaryNode& n) { return isAckFor(n, "call", id); }));
   }
   // An answered incoming audio call.
-  std::shared_ptr<voip::Call> answered(const std::string& callId) {
+  CallH answered(const std::string& callId) {
     auto c = ring(callId);
     if (c) c->answer();
     return c;
@@ -778,7 +873,7 @@ class VoipVideo : public VoipCall {
 
 TEST_F(VoipVideo, VideoOfferShape) {
   start();
-  auto call = client->call(kPeerPn, true);
+  auto call = place(kPeerPn, true);
   ASSERT_TRUE(call);
   EXPECT_TRUE(call->video());
   EXPECT_TRUE(call->sendingVideo());
@@ -791,7 +886,7 @@ TEST_F(VoipVideo, VideoOfferShape) {
 }
 
 TEST_F(VoipVideo, AnswerVideoOffer) {
-  voip::CallClientOptions opts;
+  voip::CallOptions opts;
   opts.acceptFallback = 60s;
   start(opts);
   OfferOpts o;
@@ -814,8 +909,6 @@ TEST_F(VoipVideo, UpgradeRequestedByUsAcceptedByPeer) {
   start();
   auto call = answered("CALLU1");
   ASSERT_TRUE(call);
-  std::atomic<int> keyframeAsks{0};
-  call->setOnKeyframeRequest([&] { ++keyframeAsks; });
   call->startVideo();
   auto req = sentVideo("CALLU1", voip::kVideoUpgradeRequestV2);
   ASSERT_TRUE(req);
@@ -833,7 +926,7 @@ TEST_F(VoipVideo, UpgradeRequestedByUsAcceptedByPeer) {
   EXPECT_TRUE(first->idr) << "the first frame after the acceptance is a keyframe";
   EXPECT_EQ(first->strideTicks, 5940u);
   EXPECT_FALSE(call->takeVideo());
-  EXPECT_TRUE(eventually([&] { return keyframeAsks > 0; }));
+  EXPECT_TRUE(eventually([&] { return inbox.keyframesOf(call->id()) > 0; }));
 }
 
 TEST_F(VoipVideo, UpgradeRejectedByPeerStopsSending) {
@@ -850,37 +943,21 @@ TEST_F(VoipVideo, UpgradeRejectedByPeerStopsSending) {
   EXPECT_TRUE(eventually([&] { return videoStatesSent("CALLU2") == std::vector<int>{11, 11}; }));
 }
 
-TEST_F(VoipVideo, PeerUpgradeAutoAcceptedWithoutListener) {
-  start();
-  auto call = answered("CALLU3");
-  ASSERT_TRUE(call);
-  peerVideo(kCallerLid, "CALLU3", voip::kVideoUpgradeRequestV2, "V-UP");
-  ASSERT_TRUE(sentVideo("CALLU3", voip::kVideoUpgradeAccept));
-  EXPECT_EQ(videoStatesSent("CALLU3"), (std::vector<int>{6, 4}));  // not sending yet, then accept
-  peerVideo(kCallerLid, "CALLU3", voip::kVideoEnabled, "V-ON");
-  EXPECT_TRUE(call->receivingVideo());
-  peerVideo(kCallerLid, "CALLU3", voip::kVideoStopped, "V-OFF");
-  EXPECT_FALSE(call->receivingVideo());
-}
-
 TEST_F(VoipVideo, PeerUpgradeWaitsForApp) {
   start();
   auto call = answered("CALLU4");
   ASSERT_TRUE(call);
-  std::mutex m;
-  std::vector<voip::VideoState> states;
-  call->setOnVideoState([&](const voip::VideoState& v) {
-    std::lock_guard<std::mutex> lk(m);
-    states.push_back(v);
-  });
   peerVideo(kCallerLid, "CALLU4", voip::kVideoUpgradeRequestV2, "V-UP1");
   {
-    std::lock_guard<std::mutex> lk(m);
-    ASSERT_EQ(states.size(), 1u);
-    EXPECT_TRUE(states[0].upgradeRequested);
-    EXPECT_EQ(states[0].orientation, 1);
+    ASSERT_TRUE(inbox.waitFor([&] { return !inbox.videoStates.empty(); }));
+    std::lock_guard<std::mutex> lk(inbox.m);
+    ASSERT_EQ(inbox.videoStates.size(), 1u);
+    EXPECT_EQ(inbox.videoStates[0].callId, "CALLU4");
+    EXPECT_TRUE(inbox.videoStates[0].state.upgradeRequested);
+    EXPECT_EQ(inbox.videoStates[0].state.orientation, 1);
   }
-  EXPECT_TRUE(videoStatesSent("CALLU4").empty());
+  std::this_thread::sleep_for(100ms);
+  EXPECT_TRUE(videoStatesSent("CALLU4").empty()) << "nothing accepted without the application";
   call->acceptVideo();
   EXPECT_TRUE(sentVideo("CALLU4", voip::kVideoUpgradeAccept));
   peerVideo(kCallerLid, "CALLU4", voip::kVideoUpgradeRequest, "V-UP2");
@@ -893,7 +970,7 @@ TEST_F(VoipVideo, PeerUpgradeWaitsForApp) {
 
 TEST_F(VoipVideo, StopVideoAndOrientationOnAVideoCall) {
   start();
-  auto call = client->call(kPeerPn, true);
+  auto call = place(kPeerPn, true);
   ASSERT_TRUE(call);
   call->setVideoOrientation(1);
   auto o = sentVideo(call->id(), voip::kVideoEnabled);
@@ -921,14 +998,13 @@ TEST_F(VoipVideo, StrangerVideoStateIgnored) {
 
 TEST_F(VoipVideo, VideoQueueOverflowRequiresKeyframe) {
   start();
-  auto call = client->call(kPeerPn, true);
+  auto call = place(kPeerPn, true);
   ASSERT_TRUE(call);
-  std::atomic<int> asks{0};
-  call->setOnKeyframeRequest([&] { ++asks; });
+  const auto asks = [&] { return inbox.keyframesOf(call->id()); };
   call->sendVideo(kIdrAu, 66ms);
   ASSERT_TRUE(call->takeVideo());
   for (int i = 0; i < 9; ++i) call->sendVideo(kDeltaAu, 66ms);  // one more than the queue holds
-  EXPECT_TRUE(eventually([&] { return asks == 1; }));
+  EXPECT_TRUE(eventually([&] { return asks() == 1; }));
   EXPECT_FALSE(call->takeVideo()) << "the stream is broken until a keyframe";
   call->sendVideo(kDeltaAu, 66ms);
   call->sendVideo(kIdrAu, 66ms);
@@ -936,10 +1012,10 @@ TEST_F(VoipVideo, VideoQueueOverflowRequiresKeyframe) {
   ASSERT_TRUE(next);
   EXPECT_TRUE(next->idr);
   call->requestKeyframe();  // a PLI from the peer
-  EXPECT_TRUE(eventually([&] { return asks == 2; }));
+  EXPECT_TRUE(eventually([&] { return asks() == 2; }));
   call->requestKeyframe();  // the same episode: asked already
   std::this_thread::sleep_for(200ms);
-  EXPECT_EQ(asks.load(), 2);
+  EXPECT_EQ(asks(), 2u);
 }
 
 TEST_F(VoipVideo, UnsolicitedAcceptDoesNotTurnOurVideoOn) {

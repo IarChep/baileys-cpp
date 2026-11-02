@@ -144,6 +144,7 @@ set(BAILEYS_SOURCES
   src/socket/chats.cpp src/socket/groups.cpp src/socket/newsletter.cpp src/socket/mex.cpp
   src/socket/messages_send.cpp src/socket/messages_recv.cpp src/socket/business.cpp
   src/socket/communities.cpp
+  src/socket/calls.cpp
   # VoIP calls (meowcaller / whatsapp-rust port): key schedule, media, signaling
   src/voip/keys.cpp src/voip/rtp.cpp src/voip/rtcp.cpp src/voip/stun.cpp src/voip/stanza.cpp src/voip/codec.cpp
   src/voip/dtls.cpp src/voip/relay.cpp src/voip/call.cpp src/voip/media.cpp

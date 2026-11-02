@@ -1,4 +1,4 @@
-#include "voip/call.h"
+#include "voip/call_engine.h"
 
 #include <mbedtls/platform_util.h>
 
@@ -14,7 +14,6 @@
 #include "logger.h"
 #include "utils/generics.h"
 #include "utils/messages.h"
-#include "utils/tc_token.h"
 #include "voip/h264.h"
 #include "voip/media.h"
 #include "voip/rtp.h"
@@ -69,12 +68,13 @@ std::string preferQualifiedPeer(const std::string& current, const std::string& s
 
 }  // namespace
 
-class CallEngine : public std::enable_shared_from_this<CallEngine> {
+class Engine : public std::enable_shared_from_this<Engine> {
  public:
-  CallEngine(std::shared_ptr<CallPort> port, CallClientOptions opts) : port_(std::move(port)), opts_(std::move(opts)) {}
+  Engine(std::shared_ptr<CallPort> port, CallOptions opts, EventEmitter& ev)
+      : port_(std::move(port)), opts_(std::move(opts)), ev_(ev) {}
 
   void install() {
-    std::weak_ptr<CallEngine> w = weak_from_this();
+    std::weak_ptr<Engine> w = weak_from_this();
     port_->hook(
         [w](const BinaryNode& n) {
           auto e = w.lock();
@@ -145,18 +145,13 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
     return call;
   }
 
-  void setOnIncoming(std::function<void(std::shared_ptr<Call>)> fn) {
-    std::lock_guard<std::mutex> lk(mu_);
-    onIncoming_ = std::move(fn);
-  }
-
-  void answer(Call& c) {
+  bool answer(Call& c) {
     auto call = find(c.id_);
-    if (!call) return;
+    if (!call) return false;
     bool now = false;
     {
       std::lock_guard<std::mutex> lk(c.mu_);
-      if (!c.incoming_ || c.phase_ != CallPhase::Ringing) return;
+      if (!c.incoming_ || c.phase_ != CallPhase::Ringing) return false;
       c.answered_ = c.acceptPending_ = true;
       now = c.sawMuteV2_;
     }
@@ -172,18 +167,20 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
       });
     }
     maybeStartMedia(call);
+    return true;
   }
 
-  void reject(Call& c) {
+  bool reject(Call& c) {
     std::string to, creator;
     {
       std::lock_guard<std::mutex> lk(c.mu_);
-      if (!c.incoming_ || c.phase_ != CallPhase::Ringing) return;
+      if (!c.incoming_ || c.phase_ != CallPhase::Ringing) return false;
       to = c.to_;
       creator = c.creator_;
     }
     finish(c.id_, "rejected");
     send(buildReject(c.id_, to, creator));
+    return true;
   }
 
   void hangup(Call& c, const std::string& reason = "hangup") {
@@ -201,7 +198,7 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
 
   void startVideo(Call& c) {
     bool upgrade = false;
-    std::function<void()> ask;
+    bool ask = false;
     {
       std::lock_guard<std::mutex> lk(c.mu_);
       if (c.phase_ == CallPhase::Ended || c.localVideo_) return;
@@ -212,7 +209,7 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
     }
     if (upgrade) sendVideoState(c, kVideoUpgradeRequestV2, "H264", 0);
     else sendVideoState(c, kVideoEnabled, "H264", std::nullopt);
-    askKeyframe(std::move(ask));
+    askKeyframe(c, ask);
   }
 
   void stopVideo(Call& c) {
@@ -263,8 +260,7 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
     const int state = static_cast<int>(parseUint(attrOr(a, "state")).value_or(0) & 0xff);
     const int orientation = static_cast<int>(parseUint(attrOr(a, "device_orientation")).value_or(0) & 3);
     bool announce = false;
-    std::function<void()> ask;
-    std::function<void(const VideoState&)> fn;
+    bool ask = false;
     VideoState vs;
     {
       std::lock_guard<std::mutex> lk(c.mu_);
@@ -300,20 +296,15 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
         default: break;
       }
       vs = {c.remoteVideo_, state == kVideoUpgradeRequest || state == kVideoUpgradeRequestV2, orientation, state};
-      fn = c.onVideoState_;
     }
     if (announce) sendVideoState(c, kVideoEnabled, "", 0);
-    askKeyframe(std::move(ask));
-    if (fn) deliver([&] { fn(vs); });
-    else if (vs.upgradeRequested) acceptVideo(c);  // nobody to ask: a bot that set up video wants it
+    askKeyframe(c, ask);
+    emit(CallVideoState{c.id_, vs});  // an upgrade request waits for acceptVideo / rejectVideo
   }
 
-  // The encoder's keyframe request, on the stanza thread like every other callback.
-  void askKeyframe(std::function<void()> fn) {
-    if (!fn || closed_) return;
-    port_->schedule(std::chrono::milliseconds(0), [w = weak_from_this(), fn = std::move(fn)] {
-      if (auto e = w.lock()) e->deliver(fn);
-    });
+  // The encoder's keyframe request.
+  void askKeyframe(const Call& c, bool ask) {
+    if (ask) emit(CallKeyframeRequest{c.id_});
   }
 
   void setMuted(Call& c, bool muted) {
@@ -328,15 +319,23 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
     send(buildMuteV2(c.id_, to, creator, muted));
   }
 
-  // Runs a user callback unless the client is gone; serialised with close().
-  template <class F>
-  void deliver(F&& f) {
+  // Emits on the stanza thread, outside every engine lock, unless the engine is closed.
+  template <class E>
+  void emit(E event) {
+    if (closed_) return;
+    port_->schedule(std::chrono::milliseconds(0), [w = weak_from_this(), event = std::move(event)] {
+      if (auto e = w.lock()) e->emitNow(event);
+    });
+  }
+  // Serialised with close(): nothing is emitted once it returned.
+  template <class E>
+  void emitNow(const E& event) {
     std::lock_guard<std::recursive_mutex> lk(cbMu_);
-    if (!closed_) f();
+    if (!closed_) ev_.emit(event);
   }
 
-  // ~CallClient: no callback from here on (recursive: it may run inside one),
-  // live calls end with a terminate.
+  // No event from here on (recursive: it may run inside a listener), live calls end
+  // with a terminate.
   void close() {
     {
       std::lock_guard<std::recursive_mutex> lk(cbMu_);
@@ -362,6 +361,18 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
         log::debug(std::string("voip: terminate on close: ") + e.what());
       }
     }
+  }
+
+  // The connection ended: every live call ends now, with an event (scheduled tasks no
+  // longer run) and without a terminate (nowhere to send it).
+  void endAll(const std::string& reason) {
+    std::map<std::string, std::shared_ptr<Call>> live;
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      live.swap(calls_);
+      offers_.clear();
+    }
+    for (auto& [id, c] : live) end(*c, reason, true);
   }
 
   // ---- socket side (worker) ----
@@ -470,21 +481,19 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
         call->relay_ = std::move(*relay);
       }
     }
-    std::function<void(std::shared_ptr<Call>)> onIncoming;
     {
       std::lock_guard<std::mutex> lk(mu_);
       if (closed_) return;
       calls_.emplace(callId, call);
-      onIncoming = onIncoming_;
     }
-    // Preaccept right away, before the user decides: it keeps the offer alive and
-    // joins the relay election (a declined call has usually been preaccepted too).
+    // Preaccept right away, like a phone ringing, before the user decides: it keeps the
+    // offer alive and joins the relay election (a declined call has usually been
+    // preaccepted too). The application learns of the call from CallUpdate "offer".
     // a video callee preaccepts with the offer blob (whatsapp-rust answer_preaccept_capability)
     const bool mlow = codec == AudioCodec::Mlow;
     send(buildPreaccept(callId, from, creator, port_->newStanzaId(), {"16000"}, video,
                         video ? (mlow ? kCapabilityOffer : kCapabilityOpusOffer)
                               : (mlow ? kCapabilityPreaccept : kCapabilityOpusPreaccept)));
-    if (onIncoming) deliver([&] { onIncoming(call); });
   }
 
   Bytes decryptCallKey(const std::string& from, const BinaryNode& offer) {
@@ -573,14 +582,12 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
   void onMuteV2(Call& c, const BinaryNode& a) {
     const bool muted = attrOr(a, "mute-state") == "1";
     bool pending = false;
-    std::function<void(bool)> fn;
     {
       std::lock_guard<std::mutex> lk(c.mu_);
       c.sawMuteV2_ = true;
       pending = c.acceptPending_;
-      fn = c.onPeerMute_;
     }
-    if (fn) deliver([&] { fn(muted); });
+    emit(CallPeerMuted{c.id_, muted});
     if (pending) sendAccept(c);
   }
 
@@ -652,7 +659,7 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
     if (media && !peerNow.empty() && peerNow != startedFor) media->rekeyPeer(peerNow);
   }
 
-  // From the media thread: hop to the stanza thread, where callbacks run and
+  // From the media thread: hop to the stanza thread, where events are emitted and
   // where ending the call may join the media thread.
   void fromMedia(const std::string& callId, std::optional<std::string> failure) {
     if (closed_) return;
@@ -667,14 +674,12 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
 
   // Forward-only phase change (Ended goes through end()).
   void advance(Call& c, CallPhase to) {
-    std::function<void(CallPhase)> fn;
     {
       std::lock_guard<std::mutex> lk(c.mu_);
       if (c.phase_ >= to) return;
       c.phase_ = to;
-      fn = c.onPhase_;
     }
-    if (fn) deliver([&] { fn(to); });
+    emit(CallStateChanged{c.id_, to, {}});
   }
 
   void finish(const std::string& callId, const std::string& reason) {
@@ -690,15 +695,13 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
     if (c) end(*c, reason);
   }
 
-  void end(Call& c, const std::string& reason) {
+  // `now`: emit here instead of through the scheduler (endAll).
+  void end(Call& c, const std::string& reason, bool now = false) {
     std::shared_ptr<CallMedia> media;
-    std::function<void(CallPhase)> onPhase;
-    std::function<void(const std::string&)> onEnd;
     {
       std::lock_guard<std::mutex> lk(c.mu_);
       if (c.phase_ == CallPhase::Ended) return;
       c.phase_ = CallPhase::Ended;
-      c.endReason_ = reason;
       c.acceptPending_ = false;
       media = std::move(c.media_);
       wipe(c.callKey_);
@@ -706,14 +709,11 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
       c.sink_.reset();
       c.videoSink_.reset();
       c.videoQueue_.clear();
-      onPhase = c.onPhase_;
-      onEnd = c.onEnd_;
     }
     media.reset();  // stops and joins it
-    deliver([&] {
-      if (onPhase) onPhase(CallPhase::Ended);
-      if (onEnd) onEnd(reason);
-    });
+    CallStateChanged ended{c.id_, CallPhase::Ended, reason};
+    if (now) emitNow(ended);
+    else emit(std::move(ended));
   }
 
   // The same account, any device; a PN and a LID are compared through the mapping.
@@ -735,12 +735,15 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
     return sameUser(from, c.peer_) || sameUser(from, port_->selfLid());
   }
 
+  // `public` for CallEngine::find; also used inside.
+ public:
   std::shared_ptr<Call> find(const std::string& callId) {
     std::lock_guard<std::mutex> lk(mu_);
     auto it = calls_.find(callId);
     return it == calls_.end() ? nullptr : it->second;
   }
 
+ private:
   void sendVideoState(Call& c, int state, std::string dec, std::optional<int> orientation) {
     VideoStateParams p;
     {
@@ -773,20 +776,20 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
   }
 
   const std::shared_ptr<CallPort> port_;
-  const CallClientOptions opts_;
+  const CallOptions opts_;
+  EventEmitter& ev_;
 
   std::mutex mu_;
   std::map<std::string, std::shared_ptr<Call>> calls_;  // live calls by call id
   std::map<std::string, std::string> offers_;           // our offer's stanza id -> call id
-  std::function<void(std::shared_ptr<Call>)> onIncoming_;
 
-  std::recursive_mutex cbMu_;  // held while a user callback runs
+  std::recursive_mutex cbMu_;  // held while an event is emitted
   std::atomic<bool> closed_{false};
 };
 
 // ---------------------------------------------------------------- Call
 
-Call::Call(std::weak_ptr<CallEngine> engine, std::string id, std::string peer, bool incoming, bool video)
+Call::Call(std::weak_ptr<Engine> engine, std::string id, std::string peer, bool incoming, bool video)
     : engine_(std::move(engine)), id_(std::move(id)), peer_(std::move(peer)), incoming_(incoming), video_(video) {}
 
 CallPhase Call::phase() const {
@@ -802,11 +805,18 @@ bool Call::muted() const {
   return muted_;
 }
 
-void Call::answer() {
-  if (auto e = engine_.lock()) e->answer(*this);
+CallInfo Call::info() const {
+  std::lock_guard<std::mutex> lk(mu_);
+  return {id_, peer_, incoming_, video_, phase_, codec_, muted_, localVideo_ && !videoGate_, remoteVideo_};
 }
-void Call::reject() {
-  if (auto e = engine_.lock()) e->reject(*this);
+
+bool Call::answer() {
+  auto e = engine_.lock();
+  return e && e->answer(*this);
+}
+bool Call::reject() {
+  auto e = engine_.lock();
+  return e && e->reject(*this);
 }
 void Call::hangup() {
   if (auto e = engine_.lock()) e->hangup(*this);
@@ -832,31 +842,23 @@ std::shared_ptr<AudioSink> Call::sink() const {
   return sink_;
 }
 
-void Call::setOnPhase(std::function<void(CallPhase)> fn) {
-  std::lock_guard<std::mutex> lk(mu_);
-  onPhase_ = std::move(fn);
-}
-void Call::setOnPeerMute(std::function<void(bool)> fn) {
-  std::lock_guard<std::mutex> lk(mu_);
-  onPeerMute_ = std::move(fn);
-}
 // ---------------------------------------------------------------- Call: video
 
 namespace {
 constexpr size_t kVideoQueueMax = 8;  // access units waiting for the media thread
 }
 
-void Call::gateOnKeyframeLocked(std::function<void()>& ask, bool fresh) {
+void Call::gateOnKeyframeLocked(bool& ask, bool fresh) {
   keyframeGate_ = true;
   if (fresh || !keyframeAsked_) {
     keyframeAsked_ = true;
-    ask = onKeyframeRequest_;
+    ask = true;
   }
 }
 
 void Call::sendVideo(std::span<const uint8_t> annexB, std::chrono::microseconds duration) {
   if (annexB.empty()) return;
-  std::function<void()> ask;
+  bool ask = false;
   {
     std::lock_guard<std::mutex> lk(mu_);
     if (phase_ == CallPhase::Ended || !localVideo_ || videoGate_) return;
@@ -866,7 +868,7 @@ void Call::sendVideo(std::span<const uint8_t> annexB, std::chrono::microseconds 
       gateOnKeyframeLocked(ask, false);
     }
   }
-  if (auto e = engine_.lock()) e->askKeyframe(std::move(ask));
+  if (auto e = engine_.lock()) e->askKeyframe(*this, ask);
 }
 
 std::optional<Call::QueuedVideo> Call::takeVideo() {
@@ -886,13 +888,13 @@ std::optional<Call::QueuedVideo> Call::takeVideo() {
 }
 
 void Call::requestKeyframe() {
-  std::function<void()> ask;
+  bool ask = false;
   {
     std::lock_guard<std::mutex> lk(mu_);
     if (phase_ == CallPhase::Ended) return;
     gateOnKeyframeLocked(ask, false);
   }
-  if (auto e = engine_.lock()) e->askKeyframe(std::move(ask));
+  if (auto e = engine_.lock()) e->askKeyframe(*this, ask);
 }
 
 void Call::peerVideoSeen() {
@@ -920,14 +922,6 @@ std::shared_ptr<VideoSink> Call::videoSink() const {
   std::lock_guard<std::mutex> lk(mu_);
   return videoSink_;
 }
-void Call::setOnVideoState(std::function<void(const VideoState&)> fn) {
-  std::lock_guard<std::mutex> lk(mu_);
-  onVideoState_ = std::move(fn);
-}
-void Call::setOnKeyframeRequest(std::function<void()> fn) {
-  std::lock_guard<std::mutex> lk(mu_);
-  onKeyframeRequest_ = std::move(fn);
-}
 void Call::startVideo() {
   if (auto e = engine_.lock()) e->startVideo(*this);
 }
@@ -944,127 +938,18 @@ void Call::setVideoOrientation(int quarterTurns) {
   if (auto e = engine_.lock()) e->setVideoOrientation(*this, std::clamp(quarterTurns, 0, 3));
 }
 
-void Call::setOnEnd(std::function<void(const std::string&)> fn) {
-  std::string reason;
-  {
-    std::lock_guard<std::mutex> lk(mu_);
-    if (phase_ != CallPhase::Ended) {
-      onEnd_ = std::move(fn);
-      return;
-    }
-    reason = endReason_;
-  }
-  if (auto e = engine_.lock(); e && fn) e->deliver([&] { fn(reason); });
+// ---------------------------------------------------------------- CallEngine
+
+std::shared_ptr<CallEngine> CallEngine::create(std::shared_ptr<CallPort> port, CallOptions opts, EventEmitter& ev) {
+  auto e = std::make_shared<Engine>(std::move(port), std::move(opts), ev);
+  e->install();
+  return std::shared_ptr<CallEngine>(new CallEngine(std::move(e)));
 }
 
-// ---------------------------------------------------------------- the socket
-
-namespace {
-
-class SocketPort : public CallPort {
- public:
-  explicit SocketPort(socket::WASocketFull& sock) : sock_(sock), ack_(std::make_shared<AckSlot>()) {
-    // onNode handlers stay registered for the socket's life: this one reads the slot
-    sock.onNode("CB:ack,class:call", [slot = ack_](const BinaryNode& n) {
-      std::function<void(const BinaryNode&)> fn;
-      {
-        std::lock_guard<std::mutex> lk(slot->mu);
-        fn = slot->fn;
-      }
-      try {
-        if (fn) fn(n);
-      } catch (const std::exception& e) {
-        log::error(std::string("voip: call ack: ") + e.what());
-      }
-    });
-  }
-
-  void hook(std::function<bool(const BinaryNode&)> onCall, std::function<void(const BinaryNode&)> onAck) override {
-    sock_.setCallInterceptor(std::move(onCall));
-    std::lock_guard<std::mutex> lk(ack_->mu);
-    ack_->fn = std::move(onAck);
-  }
-  void send(const BinaryNode& node) override { sock_.sendNode(node); }
-  void schedule(std::chrono::milliseconds delay, std::function<void()> task) override {
-    sock_.schedule(delay, std::move(task));
-  }
-  std::string selfLid() override {
-    const auto me = sock_.user();
-    if (!me || !me->lid || me->lid->empty()) throw WaError("voip: no own LID on this session", 401);
-    return binary::transferDevice(me->id, *me->lid);
-  }
-  std::string newStanzaId() override {
-    const auto me = sock_.user();
-    return utils::generateMessageIDV2(me ? me->id : "");
-  }
-  std::optional<std::string> lidForPn(const std::string& pnJid) override {
-    return sock_.signalRepository().lidMapping().getLIDForPN(pnJid);  // USync on a miss
-  }
-  std::vector<std::string> devices(const std::string& lid) override {
-    std::vector<std::string> jids;
-    for (const auto& d : sock_.getUSyncDevices({lid}, true, false)) jids.push_back(d.jid);
-    return jids;
-  }
-  std::vector<OfferDeviceKey> encrypt(const std::vector<std::string>& devices, const Bytes& plaintext) override {
-    sock_.assertSessions(devices);
-    std::vector<OfferDeviceKey> keys;
-    for (const auto& jid : devices) {
-      auto enc = sock_.signalRepository().encryptMessage(jid, plaintext);
-      keys.push_back({jid, std::move(enc.ciphertext), enc.type});
-    }
-    return keys;
-  }
-  Bytes decrypt(const std::string& from, const std::string& type, const Bytes& ciphertext) override {
-    return sock_.signalRepository().decryptMessage(from, type, ciphertext);
-  }
-  // The peer's tc-token, required to call a contact with privacy enabled.
-  std::optional<Bytes> privacyToken(const std::string& peerLid) override {
-    try {
-      const std::string jid = utils::resolveTcTokenJid(peerLid, sock_.signalRepository().lidMapping());
-      if (auto raw = sock_.keys().getOne(auth::KeyType::TcToken, jid)) {
-        auto entry = utils::decodeTcToken(*raw);
-        if (!entry.token.empty() && !utils::isTcTokenExpired(entry.timestamp)) return std::move(entry.token);
-      }
-    } catch (const std::exception& e) {
-      log::debug("voip: no tc-token for " + peerLid + ": " + e.what());
-    }
-    return std::nullopt;
-  }
-  Bytes deviceIdentity() override {
-    proto::ADVSignedDeviceIdentity account;
-    const auto creds = sock_.credsView();
-    if (creds->account && !account.ParseFromArray(creds->account->data(), static_cast<int>(creds->account->size())))
-      log::warn("creds.account is not a valid ADVSignedDeviceIdentity");
-    return auth::encodeSignedDeviceIdentity(account, true);
-  }
-
- private:
-  struct AckSlot {
-    std::mutex mu;
-    std::function<void(const BinaryNode&)> fn;
-  };
-  socket::WASocketFull& sock_;
-  std::shared_ptr<AckSlot> ack_;
-};
-
-}  // namespace
-
-// ---------------------------------------------------------------- CallClient
-
-CallClient::CallClient(socket::WASocketFull& sock, CallClientOptions options)
-    : CallClient(std::make_shared<SocketPort>(sock), std::move(options)) {}
-
-CallClient::CallClient(std::shared_ptr<CallPort> port, CallClientOptions options)
-    : engine_(std::make_shared<CallEngine>(std::move(port), std::move(options))) {
-  engine_->install();
-}
-
-CallClient::~CallClient() { engine_->close(); }
-
-std::shared_ptr<Call> CallClient::call(const std::string& target, bool video) { return engine_->dial(target, video); }
-
-void CallClient::setOnIncomingCall(std::function<void(std::shared_ptr<Call>)> fn) {
-  engine_->setOnIncoming(std::move(fn));
-}
+CallEngine::~CallEngine() { close(); }
+void CallEngine::close() { e_->close(); }
+void CallEngine::endAll(const std::string& reason) { e_->endAll(reason); }
+std::shared_ptr<Call> CallEngine::dial(const std::string& target, bool video) { return e_->dial(target, video); }
+std::shared_ptr<Call> CallEngine::find(const std::string& callId) const { return e_->find(callId); }
 
 }  // namespace wa::voip

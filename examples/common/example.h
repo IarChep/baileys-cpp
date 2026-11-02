@@ -40,8 +40,6 @@ struct Hooks {
   // Each time the connection opens, on a thread of its own: may block
   // (send messages, run queries). Call stop() when the example is done.
   std::function<void(Socket&)> onOpen;
-  // The connection ended, before its socket goes away: drop what setup attached.
-  std::function<void(Socket&)> teardown;
 };
 
 // Keeps a session up: shows the QR (or requests a pairing code), saves the

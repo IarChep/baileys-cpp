@@ -24,6 +24,7 @@
 #include "utils/generics.h"
 #include "voip/audio_io.h"
 #include "voip/call.h"
+#include "voip/call_engine.h"
 #include "voip/codec.h"
 #include "voip/media.h"
 #include "voip/relay.h"
@@ -109,7 +110,7 @@ double toneCorrelation(const std::vector<float>& got, double hz) {
 }
 
 std::shared_ptr<Call> engineLessCall(const std::string& peer) {
-  return std::make_shared<Call>(std::weak_ptr<CallEngine>{}, kCallId, peer, false, false);
+  return std::make_shared<Call>(std::weak_ptr<Engine>{}, kCallId, peer, false, false);
 }
 
 struct Events {
@@ -527,27 +528,31 @@ binary::BinaryNode callStanza(const std::string& id, binary::BinaryNode action) 
 
 }  // namespace
 
-TEST(VoipTsan, DestroyClientWhileWorkerDeliversTerminate) {
+TEST(VoipTsan, CloseEngineWhileWorkerDeliversTerminate) {
   for (int i = 0; i < kStress; ++i) {
     auto port = std::make_shared<ThreadPort>();
-    auto client = std::make_unique<CallClient>(port);
-    std::shared_ptr<Call> call;
-    client->setOnIncomingCall([&](std::shared_ptr<Call> c) { call = std::move(c); });
+    EventEmitter ev;  // outlives the engine
+    std::atomic<bool> closed{false};
+    std::atomic<int> ends{0};
+    ev.on<CallStateChanged>([&](const CallStateChanged& s) {
+      if (s.phase != CallPhase::Ended) return;
+      if (closed) ADD_FAILURE() << "Ended after close()";
+      ++ends;
+    });
+    auto engine = CallEngine::create(port, {}, ev);
     port->deliver(callStanza(
         "O", binary::node("offer", {{"call-id", "C"}, {"call-creator", kY}},
                           std::vector<binary::BinaryNode>{binary::node("enc", {{"type", "msg"}}, Bytes{1})})));
+    auto call = engine->find("C");
     ASSERT_TRUE(call);
-    std::atomic<bool> destroyed{false};
-    std::atomic<int> ends{0};
-    call->setOnEnd([&](const std::string&) {
-      if (destroyed) ADD_FAILURE() << "onEnd after ~CallClient";
-      ++ends;
+    std::thread worker([&] {
+      port->deliver(callStanza("T", binary::node("terminate", {{"call-id", "C"}, {"call-creator", kY}})));
+      port->runScheduled();
     });
-    std::thread worker(
-        [&] { port->deliver(callStanza("T", binary::node("terminate", {{"call-id", "C"}, {"call-creator", kY}}))); });
-    client.reset();
-    destroyed = true;
+    engine->close();
+    closed = true;
     worker.join();
+    port->runScheduled();  // events queued before close() reach nobody now
     EXPECT_LE(ends.load(), 1);
     EXPECT_EQ(call->phase(), CallPhase::Ended);
   }
@@ -599,7 +604,8 @@ struct VideoCollector final : VideoSink {
 struct VideoPair {
   FakeRelay relay{2};
   std::shared_ptr<ThreadPort> portA = std::make_shared<ThreadPort>(kX), portB = std::make_shared<ThreadPort>(kY);
-  std::unique_ptr<CallClient> a = std::make_unique<CallClient>(portA), b = std::make_unique<CallClient>(portB);
+  EventEmitter evA, evB;
+  std::shared_ptr<CallEngine> a = CallEngine::create(portA, {}, evA), b = CallEngine::create(portB, {}, evB);
   std::shared_ptr<Call> callA, callB;
   std::shared_ptr<VideoCollector> seenByA = std::make_shared<VideoCollector>(),
                                   seenByB = std::make_shared<VideoCollector>();
@@ -613,10 +619,10 @@ struct VideoPair {
 
   bool start() {
     relay.start();
-    a->setOnIncomingCall([this](std::shared_ptr<Call> c) { callA = std::move(c); });
-    b->setOnIncomingCall([this](std::shared_ptr<Call> c) { callB = std::move(c); });
     portA->deliver(videoOffer(kY, relay.ports[0]));
     portB->deliver(videoOffer(kX, relay.ports[1]));
+    callA = a->find(kCallId);
+    callB = b->find(kCallId);
     if (!callA || !callB) return false;
     callA->setVideoSink(seenByA);
     callB->setVideoSink(seenByB);
@@ -644,8 +650,8 @@ struct VideoPair {
   ~VideoPair() {
     worker.request_stop();
     worker.join();
-    a.reset();
-    b.reset();
+    a->close();
+    b->close();
     relay.stop();
   }
 };
@@ -704,7 +710,7 @@ TEST(VoipMedia, LostVideoPacketAsksForKeyframeOnce) {
   v.relay.dropVideoPacket = 5;  // AUs 0..3 take packets 0, 1, 2-3, 4-6: the middle of AU 3
   ASSERT_TRUE(v.start());
   std::atomic<int> asks{0};
-  v.callA->setOnKeyframeRequest([&] { ++asks; });
+  v.evA.on<CallKeyframeRequest>([&](const CallKeyframeRequest&) { ++asks; });
   v.send(30);
   std::vector<Bytes> want;
   for (int i : {0, 1, 2}) want.push_back(testAu(i, 0));

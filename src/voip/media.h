@@ -11,11 +11,11 @@
 #include <memory>
 #include <span>
 
-#include "voip/call.h"
+#include "voip/call_engine.h"
 
 namespace wa::voip {
 
-// CallClient's default MediaStarter: runs the media on its own std::jthread.
+// The engine's default MediaStarter: runs the media on its own std::jthread.
 // Destroying the result stops and joins it (from the media thread itself, e.g. a
 // sink that hangs up, it detaches instead).
 [[nodiscard]] std::unique_ptr<CallMedia> startRelayMedia(MediaParams params);

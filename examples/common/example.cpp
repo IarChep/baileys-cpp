@@ -185,7 +185,6 @@ int run(const Options& opts, wa::auth::Config cfg, Hooks hooks) {
       finished.swap(tasks);
     }
     for (auto& t : finished) t.join();  // their socket calls fail fast once it is closed
-    if (hooks.teardown) hooks.teardown(*sock);
     const int reason = sock->lastDisconnectReason().value_or(0);
     if (gStop) break;
     if (next == wa::socket::NextAction::Reconnect) {
