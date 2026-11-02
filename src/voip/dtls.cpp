@@ -10,6 +10,7 @@
 #include <cstring>
 
 #include "crypto/cipher.h"
+#include "net/net.h"
 
 namespace wa::voip {
 
@@ -47,7 +48,12 @@ struct DtlsSession::State {
     mbedtls_ssl_config_init(&conf);
     mbedtls_x509_crt_init(&cert);
     mbedtls_pk_init(&key);
-    ok = psa_crypto_init() == PSA_SUCCESS && makeCertificate() && configure(role);
+    try {
+      net::initPsaOnce();  // also builds mbedTLS's cipher-suite list, which races when lazy
+    } catch (const std::exception&) {
+      return;
+    }
+    ok = makeCertificate() && configure(role);
   }
   ~State() {
     mbedtls_ssl_free(&ssl);

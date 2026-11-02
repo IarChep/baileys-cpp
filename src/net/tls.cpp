@@ -34,18 +34,6 @@ int randomCallback(void*, unsigned char* out, size_t len) {
   return 0;
 }
 
-void initPsaOnce() {
-  // TLS 1.3 in mbedTLS 3.6 runs on the PSA crypto API. The cipher-suite list
-  // is built lazily on first use without a lock: build it here, once.
-  static std::once_flag once;
-  static psa_status_t status = PSA_SUCCESS;
-  std::call_once(once, [] {
-    status = psa_crypto_init();
-    mbedtls_ssl_list_ciphersuites();
-  });
-  if (status != PSA_SUCCESS) throw NetError("psa_crypto_init failed: " + std::to_string(status));
-}
-
 class TlsStream final : public Stream {
  public:
   TlsStream(std::unique_ptr<Stream> inner, const std::string& host, const std::string& caFile, Deadline deadline)
@@ -236,6 +224,18 @@ class TlsStream final : public Stream {
 };
 
 }  // namespace
+
+void initPsaOnce() {
+  // TLS 1.3 in mbedTLS 3.6 runs on the PSA crypto API. The cipher-suite list
+  // is built lazily on first use without a lock: build it here, once.
+  static std::once_flag once;
+  static psa_status_t status = PSA_SUCCESS;
+  std::call_once(once, [] {
+    status = psa_crypto_init();
+    mbedtls_ssl_list_ciphersuites();
+  });
+  if (status != PSA_SUCCESS) throw NetError("psa_crypto_init failed: " + std::to_string(status));
+}
 
 std::unique_ptr<Stream> startTls(std::unique_ptr<Stream> inner, const std::string& host, const std::string& caFile,
                                  Deadline deadline) {

@@ -87,6 +87,9 @@ inline void writeAll(Stream& s, std::string_view data, Deadline deadline) {
 // first system bundle found. Throws when there is none: mbedTLS cannot read
 // the OS trust store.
 [[nodiscard]] std::string resolveTlsCaFile(const std::string& configured);
+// mbedTLS's process-wide setup before any (D)TLS session: PSA crypto, and the
+// cipher-suite list it otherwise builds lazily without a lock. Throws NetError.
+void initPsaOnce();
 
 struct ConnectOptions {
   // Proxy URL, empty for a direct connection:
