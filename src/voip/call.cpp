@@ -15,7 +15,9 @@
 #include "utils/generics.h"
 #include "utils/messages.h"
 #include "utils/tc_token.h"
+#include "voip/h264.h"
 #include "voip/media.h"
+#include "voip/rtp.h"
 #include "wa_error.h"
 
 namespace wa::voip {
@@ -98,7 +100,9 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
     p.to = peer;
     p.callCreator = self;
     p.video = video;
-    p.capability = blob(opts_.codecPolicy == AudioCodecPolicy::OpusOnly ? kCapabilityOpusOffer : kCapabilityOffer);
+    const bool opusOnly = opts_.codecPolicy == AudioCodecPolicy::OpusOnly;
+    p.capability = video ? blob(opusOnly ? kCapabilityOpusVideoOffer : kCapabilityVideoOffer)
+                         : blob(opusOnly ? kCapabilityOpusOffer : kCapabilityOffer);
     p.privacyToken = port_->privacyToken(peer);
     {
       proto::Message m;
@@ -124,6 +128,7 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
       call->peerLid_ = peer;
       call->callKey_ = std::move(callKey);
       call->codec_ = negotiate(opts_.codecPolicy, CapabilityBit::Unknown);
+      call->localVideo_ = call->remoteVideo_ = call->videoSession_ = video;
     }
     {
       std::lock_guard<std::mutex> lk(mu_);
@@ -192,6 +197,128 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
     send(buildTerminate(p));
   }
 
+  // ---- video (port of meowcaller engine.go transitionVideo / setVideoEnabled / onVideoStanza) ----
+
+  void startVideo(Call& c) {
+    bool upgrade = false;
+    std::function<void()> ask;
+    {
+      std::lock_guard<std::mutex> lk(c.mu_);
+      if (c.phase_ == CallPhase::Ended || c.localVideo_) return;
+      upgrade = !c.videoSession_;
+      c.localVideo_ = true;
+      c.videoGate_ = upgrade;  // an upgrade sends nothing before the peer accepts
+      if (!upgrade) c.gateOnKeyframeLocked(ask, true);
+    }
+    if (upgrade) sendVideoState(c, kVideoUpgradeRequestV2, "H264", 0);
+    else sendVideoState(c, kVideoEnabled, "H264", std::nullopt);
+    askKeyframe(std::move(ask));
+  }
+
+  void stopVideo(Call& c) {
+    {
+      std::lock_guard<std::mutex> lk(c.mu_);
+      if (c.phase_ == CallPhase::Ended || !c.localVideo_) return;
+      c.localVideo_ = c.videoGate_ = false;
+      c.videoQueue_.clear();
+    }
+    sendVideoState(c, kVideoStopped, "", 0);
+  }
+
+  void acceptVideo(Call& c) {
+    bool stopFirst = false;
+    {
+      std::lock_guard<std::mutex> lk(c.mu_);
+      if (c.phase_ == CallPhase::Ended || !c.peerUpgrade_) return;
+      c.peerUpgrade_ = false;
+      c.videoSession_ = true;
+      stopFirst = !c.localVideo_;
+    }
+    // meowcaller's order: a side that is not sending says so before accepting
+    if (stopFirst) sendVideoState(c, kVideoStopped, "", 0);
+    sendVideoState(c, kVideoUpgradeAccept, "H264", std::nullopt);
+  }
+
+  void rejectVideo(Call& c) {
+    {
+      std::lock_guard<std::mutex> lk(c.mu_);
+      if (c.phase_ == CallPhase::Ended || !c.peerUpgrade_) return;
+      c.peerUpgrade_ = false;
+    }
+    sendVideoState(c, kVideoUpgradeReject, "", std::nullopt);
+  }
+
+  void setVideoOrientation(Call& c, int quarterTurns) {
+    bool sending = false;
+    {
+      std::lock_guard<std::mutex> lk(c.mu_);
+      if (c.phase_ == CallPhase::Ended || c.orientation_ == quarterTurns) return;
+      c.orientation_ = quarterTurns;
+      sending = c.localVideo_ && !c.videoGate_;
+    }
+    if (sending) sendVideoState(c, kVideoEnabled, "", quarterTurns);
+  }
+
+  void onVideoStanza(Call& c, const BinaryNode& a) {
+    const int state = static_cast<int>(parseUint(attrOr(a, "state")).value_or(0) & 0xff);
+    const int orientation = static_cast<int>(parseUint(attrOr(a, "device_orientation")).value_or(0) & 3);
+    bool announce = false;
+    std::function<void()> ask;
+    std::function<void(const VideoState&)> fn;
+    VideoState vs;
+    {
+      std::lock_guard<std::mutex> lk(c.mu_);
+      if (c.phase_ == CallPhase::Ended) return;
+      switch (state) {
+        case kVideoUpgradeRequest:
+        case kVideoUpgradeRequestV2:
+          c.peerUpgrade_ = true;
+          break;
+        case kVideoEnabled:
+          c.remoteVideo_ = c.videoSession_ = true;
+          if (c.localVideo_ && c.videoGate_) {  // its "on" answers our request too
+            c.videoGate_ = false;
+            c.gateOnKeyframeLocked(ask, true);
+          }
+          break;
+        case kVideoDisabled:
+        case kVideoStopped:
+          c.remoteVideo_ = false;
+          break;
+        case kVideoUpgradeAccept:
+          c.localVideo_ = c.videoSession_ = true;
+          c.videoGate_ = false;
+          c.gateOnKeyframeLocked(ask, true);
+          announce = true;
+          break;
+        case kVideoUpgradeReject:
+        case kVideoUpgradeCancel:
+          c.peerUpgrade_ = false;
+          if (c.videoGate_) {
+            c.localVideo_ = c.videoGate_ = false;
+            c.videoQueue_.clear();
+          }
+          break;
+        default:
+          break;
+      }
+      vs = {c.remoteVideo_, state == kVideoUpgradeRequest || state == kVideoUpgradeRequestV2, orientation, state};
+      fn = c.onVideoState_;
+    }
+    if (announce) sendVideoState(c, kVideoEnabled, "", 0);
+    askKeyframe(std::move(ask));
+    if (fn) deliver([&] { fn(vs); });
+    else if (vs.upgradeRequested) acceptVideo(c);  // nobody to ask: a bot that set up video wants it
+  }
+
+  // The encoder's keyframe request, on the stanza thread like every other callback.
+  void askKeyframe(std::function<void()> fn) {
+    if (!fn || closed_) return;
+    port_->schedule(std::chrono::milliseconds(0), [w = weak_from_this(), fn = std::move(fn)] {
+      if (auto e = w.lock()) e->deliver(fn);
+    });
+  }
+
   void setMuted(Call& c, bool muted) {
     std::string to, creator;
     {
@@ -253,6 +380,7 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
       auto ack = buildTypedCallAck(n, "video");
       if (!ack) return false;
       port_->send(*ack);
+      if (auto c = find(attrOr(a, "call-id")); c && authorized(*c, attrOr(n, "from"))) onVideoStanza(*c, a);
       return true;
     }
     if (a.tag == "offer") {
@@ -333,6 +461,7 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
     {
       std::lock_guard<std::mutex> lk(call->mu_);
       call->phase_ = CallPhase::Ringing;
+      call->localVideo_ = call->remoteVideo_ = call->videoSession_ = video;
       call->codec_ = codec;
       call->to_ = from;
       call->creator_ = creator;
@@ -353,8 +482,11 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
     }
     // Preaccept right away, before the user decides: it keeps the offer alive and
     // joins the relay election (a declined call has usually been preaccepted too).
+    // a video callee preaccepts with the offer blob (whatsapp-rust answer_preaccept_capability)
+    const bool mlow = codec == AudioCodec::Mlow;
     send(buildPreaccept(callId, from, creator, port_->newStanzaId(), {"16000"}, video,
-                        codec == AudioCodec::Mlow ? kCapabilityPreaccept : kCapabilityOpusPreaccept));
+                        video ? (mlow ? kCapabilityOffer : kCapabilityOpusOffer)
+                              : (mlow ? kCapabilityPreaccept : kCapabilityOpusPreaccept)));
     if (onIncoming) deliver([&] { onIncoming(call); });
   }
 
@@ -575,6 +707,8 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
       wipe(c.callKey_);
       c.source_.reset();
       c.sink_.reset();
+      c.videoSink_.reset();
+      c.videoQueue_.clear();
       onPhase = c.onPhase_;
       onEnd = c.onEnd_;
     }
@@ -608,6 +742,15 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
     std::lock_guard<std::mutex> lk(mu_);
     auto it = calls_.find(callId);
     return it == calls_.end() ? nullptr : it->second;
+  }
+
+  void sendVideoState(Call& c, int state, std::string dec, std::optional<int> orientation) {
+    VideoStateParams p;
+    {
+      std::lock_guard<std::mutex> lk(c.mu_);
+      p = {c.id_, c.to_, c.creator_, port_->newStanzaId(), state, std::move(dec), orientation};
+    }
+    send(buildVideoState(p));
   }
 
   void send(BinaryNode n) {
@@ -700,6 +843,110 @@ void Call::setOnPeerMute(std::function<void(bool)> fn) {
   std::lock_guard<std::mutex> lk(mu_);
   onPeerMute_ = std::move(fn);
 }
+// ---------------------------------------------------------------- Call: video
+
+namespace {
+constexpr size_t kVideoQueueMax = 8;  // access units waiting for the media thread
+}
+
+void Call::gateOnKeyframeLocked(std::function<void()>& ask, bool fresh) {
+  keyframeGate_ = true;
+  if (fresh || !keyframeAsked_) {
+    keyframeAsked_ = true;
+    ask = onKeyframeRequest_;
+  }
+}
+
+void Call::sendVideo(std::span<const uint8_t> annexB, std::chrono::microseconds duration) {
+  if (annexB.empty()) return;
+  std::function<void()> ask;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (phase_ == CallPhase::Ended || !localVideo_ || videoGate_) return;
+    videoQueue_.push_back({Bytes(annexB.begin(), annexB.end()), videoStrideTicks(duration), auHasIdr(annexB)});
+    if (videoQueue_.size() > kVideoQueueMax) {  // the encoder outruns the link: never delay audio
+      videoQueue_.pop_front();
+      gateOnKeyframeLocked(ask, false);
+    }
+  }
+  if (auto e = engine_.lock()) e->askKeyframe(std::move(ask));
+}
+
+std::optional<Call::QueuedVideo> Call::takeVideo() {
+  std::lock_guard<std::mutex> lk(mu_);
+  if (phase_ == CallPhase::Ended || !localVideo_ || videoGate_) {
+    videoQueue_.clear();
+    return std::nullopt;
+  }
+  while (!videoQueue_.empty()) {
+    QueuedVideo v = std::move(videoQueue_.front());
+    videoQueue_.pop_front();
+    if (keyframeGate_ && !v.idr) continue;  // undecodable without the keyframe it waits for
+    if (v.idr) keyframeGate_ = keyframeAsked_ = false;
+    return v;
+  }
+  return std::nullopt;
+}
+
+void Call::requestKeyframe() {
+  std::function<void()> ask;
+  {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (phase_ == CallPhase::Ended) return;
+    gateOnKeyframeLocked(ask, false);
+  }
+  if (auto e = engine_.lock()) e->askKeyframe(std::move(ask));
+}
+
+void Call::peerVideoSeen() {
+  std::lock_guard<std::mutex> lk(mu_);
+  remoteVideo_ = true;
+}
+
+int Call::videoOrientation() const {
+  std::lock_guard<std::mutex> lk(mu_);
+  return orientation_;
+}
+bool Call::sendingVideo() const {
+  std::lock_guard<std::mutex> lk(mu_);
+  return localVideo_ && !videoGate_;
+}
+bool Call::receivingVideo() const {
+  std::lock_guard<std::mutex> lk(mu_);
+  return remoteVideo_;
+}
+void Call::setVideoSink(std::shared_ptr<VideoSink> sink) {
+  std::lock_guard<std::mutex> lk(mu_);
+  videoSink_ = std::move(sink);
+}
+std::shared_ptr<VideoSink> Call::videoSink() const {
+  std::lock_guard<std::mutex> lk(mu_);
+  return videoSink_;
+}
+void Call::setOnVideoState(std::function<void(const VideoState&)> fn) {
+  std::lock_guard<std::mutex> lk(mu_);
+  onVideoState_ = std::move(fn);
+}
+void Call::setOnKeyframeRequest(std::function<void()> fn) {
+  std::lock_guard<std::mutex> lk(mu_);
+  onKeyframeRequest_ = std::move(fn);
+}
+void Call::startVideo() {
+  if (auto e = engine_.lock()) e->startVideo(*this);
+}
+void Call::stopVideo() {
+  if (auto e = engine_.lock()) e->stopVideo(*this);
+}
+void Call::acceptVideo() {
+  if (auto e = engine_.lock()) e->acceptVideo(*this);
+}
+void Call::rejectVideo() {
+  if (auto e = engine_.lock()) e->rejectVideo(*this);
+}
+void Call::setVideoOrientation(int quarterTurns) {
+  if (auto e = engine_.lock()) e->setVideoOrientation(*this, std::clamp(quarterTurns, 0, 3));
+}
+
 void Call::setOnEnd(std::function<void(const std::string&)> fn) {
   std::string reason;
   {

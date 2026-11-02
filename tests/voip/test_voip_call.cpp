@@ -113,6 +113,7 @@ struct OfferOpts {
   bool relay = true;
   bool ended = false;
   std::string creator = kCallerLid;
+  bool video = false;
 };
 
 class VoipCall : public ::testing::Test {
@@ -194,7 +195,9 @@ class VoipCall : public ::testing::Test {
     proto::Message m;
     m.mutable_call()->set_callkey(toStr(callKey));
     const auto enc = caller.repo.encryptMessage(FakeWaServer::kJid, caller.encode(m));
-    Kids kids{node("audio", {{"enc", "opus"}, {"rate", "16000"}}), node("net", {{"medium", "3"}})};
+    Kids kids{node("audio", {{"enc", "opus"}, {"rate", "16000"}})};
+    if (o.video) kids.push_back(node("video", {{"enc", "h.264"}, {"dec", "H264"}}));
+    kids.push_back(node("net", {{"medium", "3"}}));
     if (o.capability) kids.push_back(node("capability", {{"ver", "1"}}, *o.capability));
     kids.push_back(node("enc", {{"v", "2"}, {"type", enc.type}, {"count", "0"}}, enc.ciphertext));
     kids.push_back(node("encopt", {{"keygen", "2"}}));
@@ -720,6 +723,223 @@ TEST_F(VoipCall, OfferWithAPathForACallIdDropped) {
   EXPECT_FALSE(sent("preaccept", "../../etc/x", 1s));
   std::lock_guard<std::mutex> lk(inbox.m);
   EXPECT_TRUE(inbox.calls.empty());
+}
+
+// ---------------------------------------------------------------- video
+
+namespace {
+// Polls `pred` (atomics and server state nobody signals a condition variable for).
+template <class Pred>
+bool eventually(Pred pred, std::chrono::milliseconds t = 5s) {
+  for (const auto end = std::chrono::steady_clock::now() + t; std::chrono::steady_clock::now() < end;
+       std::this_thread::sleep_for(5ms))
+    if (pred()) return true;
+  return pred();
+}
+const Bytes kIdrAu{0, 0, 0, 1, 0x65, 0x88, 1, 2}, kDeltaAu{0, 0, 0, 1, 0x41, 0x9a, 1, 2};
+}  // namespace
+
+class VoipVideo : public VoipCall {
+ protected:
+  std::optional<BinaryNode> sentVideo(const std::string& callId, int state, std::chrono::seconds t = kWait) {
+    return server.waitForNode(
+        [&](const BinaryNode& n) {
+          if (n.tag != "call" || binary::getAllChildren(n).empty()) return false;
+          const BinaryNode& a = actionOf(n);
+          return a.tag == "video" && binary::attrOr(a, "call-id") == callId &&
+                 binary::attrOr(a, "state") == std::to_string(state);
+        },
+        t);
+  }
+  std::vector<int> videoStatesSent(const std::string& callId) {
+    std::lock_guard<std::mutex> lk(server.mtx_);
+    std::vector<int> out;
+    for (const auto& n : server.received)
+      if (n.tag == "call" && !binary::getAllChildren(n).empty() && actionOf(n).tag == "video" &&
+          binary::attrOr(actionOf(n), "call-id") == callId)
+        out.push_back(std::stoi(binary::attrOr(actionOf(n), "state")));
+    return out;
+  }
+  void peerVideo(const std::string& from, const std::string& callId, int state, const std::string& id) {
+    server.deliver(fromPeer(from, id,
+                            node("video", {{"call-id", callId},
+                                           {"call-creator", from},
+                                           {"state", std::to_string(state)},
+                                           {"device_orientation", "1"}})));
+    ASSERT_TRUE(server.waitForNode([&](const BinaryNode& n) { return isAckFor(n, "call", id); }));
+  }
+  // An answered incoming audio call.
+  std::shared_ptr<voip::Call> answered(const std::string& callId) {
+    auto c = ring(callId);
+    if (c) c->answer();
+    return c;
+  }
+};
+
+TEST_F(VoipVideo, VideoOfferShape) {
+  start();
+  auto call = client->call(kPeerPn, true);
+  ASSERT_TRUE(call);
+  EXPECT_TRUE(call->video());
+  EXPECT_TRUE(call->sendingVideo());
+  auto stanza = sent("offer", call->id());
+  ASSERT_TRUE(stanza);
+  const BinaryNode& offer = actionOf(*stanza);
+  EXPECT_EQ(childTags(offer), (std::vector<std::string>{"audio", "audio", "video", "net", "capability", "enc", "encopt",
+                                                        "device-identity"}));
+  EXPECT_EQ(contentOf(binary::getChild(offer, "capability")), blob(voip::kCapabilityVideoOffer));
+}
+
+TEST_F(VoipVideo, AnswerVideoOffer) {
+  voip::CallClientOptions opts;
+  opts.acceptFallback = 60s;
+  start(opts);
+  OfferOpts o;
+  o.video = true;
+  auto call = ring("CALLVO", Bytes(32, 9), o);
+  ASSERT_TRUE(call);
+  EXPECT_TRUE(call->video());
+  auto pre = sent("preaccept", "CALLVO");
+  ASSERT_TRUE(pre);
+  EXPECT_EQ(childTags(actionOf(*pre)), (std::vector<std::string>{"audio", "video", "encopt", "capability"}));
+  EXPECT_EQ(contentOf(binary::getChild(actionOf(*pre), "capability")), blob(voip::kCapabilityOffer));
+  call->answer();
+  server.deliver(muteV2("CALLVO", false));
+  auto acc = sent("accept", "CALLVO");
+  ASSERT_TRUE(acc);
+  EXPECT_EQ(childTags(actionOf(*acc)), (std::vector<std::string>{"audio", "video", "net", "encopt"}));
+}
+
+TEST_F(VoipVideo, UpgradeRequestedByUsAcceptedByPeer) {
+  start();
+  auto call = answered("CALLU1");
+  ASSERT_TRUE(call);
+  std::atomic<int> keyframeAsks{0};
+  call->setOnKeyframeRequest([&] { ++keyframeAsks; });
+  call->startVideo();
+  auto req = sentVideo("CALLU1", voip::kVideoUpgradeRequestV2);
+  ASSERT_TRUE(req);
+  EXPECT_EQ(binary::attrOr(actionOf(*req), "dec"), "H264");
+  EXPECT_FALSE(call->sendingVideo());
+  call->sendVideo(kIdrAu, 66ms);
+  EXPECT_FALSE(call->takeVideo()) << "nothing goes out before the peer accepts";
+  peerVideo(kCallerLid, "CALLU1", voip::kVideoUpgradeAccept, "V-ACC");
+  EXPECT_TRUE(sentVideo("CALLU1", voip::kVideoEnabled));
+  EXPECT_TRUE(call->sendingVideo());
+  call->sendVideo(kDeltaAu, 66ms);
+  call->sendVideo(kIdrAu, 66ms);
+  auto first = call->takeVideo();
+  ASSERT_TRUE(first);
+  EXPECT_TRUE(first->idr) << "the first frame after the acceptance is a keyframe";
+  EXPECT_EQ(first->strideTicks, 5940u);
+  EXPECT_FALSE(call->takeVideo());
+  EXPECT_TRUE(eventually([&] { return keyframeAsks > 0; }));
+}
+
+TEST_F(VoipVideo, UpgradeRejectedByPeerStopsSending) {
+  start();
+  auto call = answered("CALLU2");
+  ASSERT_TRUE(call);
+  call->startVideo();
+  ASSERT_TRUE(sentVideo("CALLU2", voip::kVideoUpgradeRequestV2));
+  peerVideo(kCallerLid, "CALLU2", voip::kVideoUpgradeReject, "V-REJ");
+  EXPECT_FALSE(call->sendingVideo());
+  call->sendVideo(kIdrAu, 66ms);
+  EXPECT_FALSE(call->takeVideo());
+  call->startVideo();  // may ask again
+  EXPECT_TRUE(eventually([&] { return videoStatesSent("CALLU2") == std::vector<int>{11, 11}; }));
+}
+
+TEST_F(VoipVideo, PeerUpgradeAutoAcceptedWithoutListener) {
+  start();
+  auto call = answered("CALLU3");
+  ASSERT_TRUE(call);
+  peerVideo(kCallerLid, "CALLU3", voip::kVideoUpgradeRequestV2, "V-UP");
+  ASSERT_TRUE(sentVideo("CALLU3", voip::kVideoUpgradeAccept));
+  EXPECT_EQ(videoStatesSent("CALLU3"), (std::vector<int>{6, 4}));  // not sending yet, then accept
+  peerVideo(kCallerLid, "CALLU3", voip::kVideoEnabled, "V-ON");
+  EXPECT_TRUE(call->receivingVideo());
+  peerVideo(kCallerLid, "CALLU3", voip::kVideoStopped, "V-OFF");
+  EXPECT_FALSE(call->receivingVideo());
+}
+
+TEST_F(VoipVideo, PeerUpgradeWaitsForApp) {
+  start();
+  auto call = answered("CALLU4");
+  ASSERT_TRUE(call);
+  std::mutex m;
+  std::vector<voip::VideoState> states;
+  call->setOnVideoState([&](const voip::VideoState& v) {
+    std::lock_guard<std::mutex> lk(m);
+    states.push_back(v);
+  });
+  peerVideo(kCallerLid, "CALLU4", voip::kVideoUpgradeRequestV2, "V-UP1");
+  {
+    std::lock_guard<std::mutex> lk(m);
+    ASSERT_EQ(states.size(), 1u);
+    EXPECT_TRUE(states[0].upgradeRequested);
+    EXPECT_EQ(states[0].orientation, 1);
+  }
+  EXPECT_TRUE(videoStatesSent("CALLU4").empty());
+  call->acceptVideo();
+  EXPECT_TRUE(sentVideo("CALLU4", voip::kVideoUpgradeAccept));
+  peerVideo(kCallerLid, "CALLU4", voip::kVideoUpgradeRequest, "V-UP2");
+  call->rejectVideo();
+  EXPECT_TRUE(sentVideo("CALLU4", voip::kVideoUpgradeReject));
+  call->rejectVideo();  // nothing pending: nothing sent
+  std::this_thread::sleep_for(100ms);
+  EXPECT_EQ(videoStatesSent("CALLU4"), (std::vector<int>{6, 4, 5}));
+}
+
+TEST_F(VoipVideo, StopVideoAndOrientationOnAVideoCall) {
+  start();
+  auto call = client->call(kPeerPn, true);
+  ASSERT_TRUE(call);
+  call->setVideoOrientation(1);
+  auto o = sentVideo(call->id(), voip::kVideoEnabled);
+  ASSERT_TRUE(o);
+  EXPECT_EQ(binary::attrOr(actionOf(*o), "device_orientation"), "1");
+  call->stopVideo();
+  EXPECT_TRUE(sentVideo(call->id(), voip::kVideoStopped));
+  EXPECT_FALSE(call->sendingVideo());
+  call->sendVideo(kIdrAu, 66ms);
+  EXPECT_FALSE(call->takeVideo());
+  call->startVideo();  // a video call re-enables, no upgrade request
+  EXPECT_TRUE(eventually([&] { return videoStatesSent(call->id()) == std::vector<int>{1, 6, 1}; }));
+  EXPECT_TRUE(call->sendingVideo());
+}
+
+TEST_F(VoipVideo, StrangerVideoStateIgnored) {
+  start();
+  auto call = answered("CALLU5");
+  ASSERT_TRUE(call);
+  peerVideo("55550005555@lid", "CALLU5", voip::kVideoUpgradeRequestV2, "V-STR");  // still acked
+  peerVideo("55550005555@lid", "CALLU5", voip::kVideoEnabled, "V-STR2");
+  EXPECT_TRUE(videoStatesSent("CALLU5").empty());
+  EXPECT_FALSE(call->receivingVideo());
+}
+
+TEST_F(VoipVideo, VideoQueueOverflowRequiresKeyframe) {
+  start();
+  auto call = client->call(kPeerPn, true);
+  ASSERT_TRUE(call);
+  std::atomic<int> asks{0};
+  call->setOnKeyframeRequest([&] { ++asks; });
+  call->sendVideo(kIdrAu, 66ms);
+  ASSERT_TRUE(call->takeVideo());
+  for (int i = 0; i < 9; ++i) call->sendVideo(kDeltaAu, 66ms);  // one more than the queue holds
+  EXPECT_TRUE(eventually([&] { return asks == 1; }));
+  EXPECT_FALSE(call->takeVideo()) << "the stream is broken until a keyframe";
+  call->sendVideo(kDeltaAu, 66ms);
+  call->sendVideo(kIdrAu, 66ms);
+  auto next = call->takeVideo();
+  ASSERT_TRUE(next);
+  EXPECT_TRUE(next->idr);
+  call->requestKeyframe();  // a PLI from the peer
+  EXPECT_TRUE(eventually([&] { return asks == 2; }));
+  call->requestKeyframe();  // the same episode: asked already
+  std::this_thread::sleep_for(200ms);
+  EXPECT_EQ(asks.load(), 2);
 }
 
 }  // namespace

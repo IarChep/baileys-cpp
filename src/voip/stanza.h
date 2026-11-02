@@ -31,6 +31,10 @@ inline constexpr std::array<uint8_t, 7> kCapabilityOffer{0x01, 0x05, 0xf7, 0x09,
 inline constexpr std::array<uint8_t, 7> kCapabilityPreaccept{0x01, 0x05, 0xf7, 0x09, 0xe0, 0xbb, 0x07};
 inline constexpr std::array<uint8_t, 7> kCapabilityOpusOffer{0x01, 0x05, 0xf7, 0x09, 0xe0, 0x3b, 0x13};
 inline constexpr std::array<uint8_t, 7> kCapabilityOpusPreaccept{0x01, 0x05, 0xf7, 0x09, 0xe0, 0x3b, 0x07};
+// A video <offer>'s (whatsapp-rust CAPABILITY_VIDEO_OFFER: meowcaller's 0xfa variant left
+// Android callees with video that never rendered).
+inline constexpr std::array<uint8_t, 7> kCapabilityVideoOffer{0x01, 0x05, 0xf7, 0x09, 0xe0, 0xbb, 0x53};
+inline constexpr std::array<uint8_t, 7> kCapabilityOpusVideoOffer{0x01, 0x05, 0xf7, 0x09, 0xe0, 0x3b, 0x53};
 inline constexpr uint32_t kCapabilityIndexMlow = 31;
 // An Opus <accept> also tells the peer's decoder (Android keeps MLow otherwise).
 inline constexpr std::string_view kOpusAcceptVoipSettings =

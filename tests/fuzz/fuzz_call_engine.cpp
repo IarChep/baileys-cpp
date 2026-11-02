@@ -146,6 +146,10 @@ BinaryNode action(FuzzedDataProvider& in, const std::string& callId) {
   std::map<std::string, std::string> attrs{{"call-id", callId}, {"call-creator", pick(in, kJids)}};
   Kids kids;
   if (tag == "mute_v2") attrs["mute-state"] = in.ConsumeBool() ? "1" : "0";
+  if (tag == "video") {
+    attrs["state"] = std::to_string(in.ConsumeIntegralInRange(0, 12));
+    if (in.ConsumeBool()) attrs["device_orientation"] = in.ConsumeRandomLengthString(3);
+  }
   if (tag == "terminate" && in.ConsumeBool()) attrs["reason"] = in.ConsumeRandomLengthString(8);
   if (tag == "relaylatency")
     for (int i = in.ConsumeIntegralInRange(0, 2); i > 0; --i)
@@ -227,7 +231,23 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
           if (auto* c = someCall()) in.ConsumeBool() ? c->reject() : c->hangup();
           break;
         case 7:
-          if (auto* c = someCall()) c->setMuted(in.ConsumeBool());
+          if (auto* c = someCall()) {
+            static const Bytes kIdr{0, 0, 0, 1, 0x65, 0x88}, kDelta{0, 0, 0, 1, 0x41, 0x9a};
+            switch (in.ConsumeIntegralInRange(0, 8)) {
+              case 0: c->setMuted(in.ConsumeBool()); break;
+              case 1: c->startVideo(); break;
+              case 2: c->stopVideo(); break;
+              case 3: c->acceptVideo(); break;
+              case 4: c->rejectVideo(); break;
+              case 5: c->setVideoOrientation(in.ConsumeIntegralInRange(-2, 6)); break;
+              case 6:
+                c->sendVideo(in.ConsumeBool() ? kIdr : kDelta,
+                             std::chrono::microseconds(in.ConsumeIntegral<int32_t>()));
+                break;
+              case 7: (void)c->takeVideo(); break;
+              default: c->requestKeyframe(); break;
+            }
+          }
           break;
         case 8: {
           if (!started.empty() && in.ConsumeBool()) {

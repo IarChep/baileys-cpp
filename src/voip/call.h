@@ -15,6 +15,7 @@
 // negotiation follow whatsapp-rust src/voip/facade.rs @ 0d1373a8 (João Lucas de
 // Oliveira Lopes, MIT).
 #include <chrono>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -39,6 +40,25 @@ struct AudioSource {
 struct AudioSink {
   virtual ~AudioSink() = default;
   virtual void write(std::span<const float, kAudioFrameSamples> pcm) = 0;
+};
+
+// Video is H.264 Annex B access units both ways: the application encodes and decodes.
+struct VideoFrame {
+  std::span<const uint8_t> annexB;
+  uint32_t rtpTimestamp = 0;  // 90 kHz
+  int rotation = 0;           // clockwise quarter turns to display it upright
+  bool keyframe = false;      // holds an IDR
+};
+struct VideoSink {
+  virtual ~VideoSink() = default;
+  virtual void write(const VideoFrame& frame) = 0;  // on the media thread
+};
+// The peer's side of the video, after one of its <video> stanzas.
+struct VideoState {
+  bool peerSending = false;       // its video is on
+  bool upgradeRequested = false;  // it asks to turn this audio call into video: acceptVideo() / rejectVideo()
+  int orientation = 0;            // its device orientation, 0..3
+  int raw = 0;                    // the wire state (stanza.h kVideo*)
 };
 
 class Call;
@@ -129,6 +149,35 @@ class Call {
   void setOnEnd(std::function<void(const std::string& reason)> fn);
   void setOnPeerMute(std::function<void(bool muted)> fn);
 
+  // ---- video (H.264 Annex B both ways; see VideoFrame) ----
+  // One encoded access unit and how long it shows; any thread, never blocks. Dropped while
+  // we are not sending; after startVideo(), a peer's acceptance, a lost packet at the peer or
+  // a full queue, only an IDR goes out next (onKeyframeRequest asks the encoder for one).
+  void sendVideo(std::span<const uint8_t> annexB, std::chrono::microseconds duration);
+  void setVideoSink(std::shared_ptr<VideoSink> sink);
+  [[nodiscard]] std::shared_ptr<VideoSink> videoSink() const;
+  void startVideo();   // a video call: (re)enable sending; an audio call: ask the peer to upgrade
+  void stopVideo();
+  void acceptVideo();  // the peer's upgrade request: receive its video (sending is startVideo())
+  void rejectVideo();
+  void setVideoOrientation(int quarterTurns);  // 0..3, our device's
+  [[nodiscard]] bool sendingVideo() const;
+  [[nodiscard]] bool receivingVideo() const;
+  // Without a listener an upgrade request is accepted automatically.
+  void setOnVideoState(std::function<void(const VideoState&)> fn);
+  void setOnKeyframeRequest(std::function<void()> fn);
+
+  // ---- the media thread's side ----
+  struct QueuedVideo {
+    Bytes annexB;
+    uint32_t strideTicks = 0;
+    bool idr = false;
+  };
+  [[nodiscard]] std::optional<QueuedVideo> takeVideo();  // the next access unit to send, if any
+  [[nodiscard]] int videoOrientation() const;
+  void requestKeyframe();  // the peer lost video: send an IDR next
+  void peerVideoSeen();    // a video access unit arrived
+
   Call(std::weak_ptr<CallEngine> engine, std::string id, std::string peer, bool incoming, bool video);
 
  private:
@@ -153,6 +202,18 @@ class Call {
   std::function<void(const std::string&)> onEnd_;
   std::function<void(bool)> onPeerMute_;
   std::string endReason_;
+  // video
+  // Only an IDR goes out next; `ask` gets the keyframe listener when the encoder should hear
+  // of it (always when `fresh`, else once until an IDR went out).
+  void gateOnKeyframeLocked(std::function<void()>& ask, bool fresh);
+  bool localVideo_ = false, videoGate_ = false, remoteVideo_ = false, peerUpgrade_ = false;
+  bool videoSession_ = false;  // video was negotiated: startVideo() re-enables instead of asking
+  bool keyframeGate_ = true, keyframeAsked_ = false;
+  int orientation_ = 0;
+  std::deque<QueuedVideo> videoQueue_;
+  std::shared_ptr<VideoSink> videoSink_;
+  std::function<void(const VideoState&)> onVideoState_;
+  std::function<void()> onKeyframeRequest_;
 };
 
 class CallClient {
