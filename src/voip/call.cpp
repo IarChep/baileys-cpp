@@ -271,9 +271,7 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
       if (c.phase_ == CallPhase::Ended) return;
       switch (state) {
         case kVideoUpgradeRequest:
-        case kVideoUpgradeRequestV2:
-          c.peerUpgrade_ = true;
-          break;
+        case kVideoUpgradeRequestV2: c.peerUpgrade_ = true; break;
         case kVideoEnabled:
           c.remoteVideo_ = c.videoSession_ = true;
           if (c.localVideo_ && c.videoGate_) {  // its "on" answers our request too
@@ -282,11 +280,11 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
           }
           break;
         case kVideoDisabled:
-        case kVideoStopped:
-          c.remoteVideo_ = false;
-          break;
+        case kVideoStopped: c.remoteVideo_ = false; break;
         case kVideoUpgradeAccept:
-          c.localVideo_ = c.videoSession_ = true;
+          // only an answer to our own request: a peer never turns our camera on (meowcaller did)
+          if (!c.localVideo_ || !c.videoGate_) break;
+          c.videoSession_ = true;
           c.videoGate_ = false;
           c.gateOnKeyframeLocked(ask, true);
           announce = true;
@@ -299,8 +297,7 @@ class CallEngine : public std::enable_shared_from_this<CallEngine> {
             c.videoQueue_.clear();
           }
           break;
-        default:
-          break;
+        default: break;
       }
       vs = {c.remoteVideo_, state == kVideoUpgradeRequest || state == kVideoUpgradeRequestV2, orientation, state};
       fn = c.onVideoState_;

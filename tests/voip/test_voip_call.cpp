@@ -942,4 +942,16 @@ TEST_F(VoipVideo, VideoQueueOverflowRequiresKeyframe) {
   EXPECT_EQ(asks.load(), 2);
 }
 
+TEST_F(VoipVideo, UnsolicitedAcceptDoesNotTurnOurVideoOn) {
+  start();
+  auto call = answered("CALLU6");
+  ASSERT_TRUE(call);
+  peerVideo(kCallerLid, "CALLU6", voip::kVideoUpgradeAccept, "V-ACC6");
+  EXPECT_FALSE(call->sendingVideo());
+  call->sendVideo(kIdrAu, 66ms);
+  EXPECT_FALSE(call->takeVideo());
+  std::this_thread::sleep_for(100ms);
+  EXPECT_TRUE(videoStatesSent("CALLU6").empty());
+}
+
 }  // namespace
