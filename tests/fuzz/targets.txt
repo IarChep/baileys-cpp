@@ -17,3 +17,4 @@ rtp_unprotect src/voip/rtp src/voip/keys
 rtcp src/voip/rtcp
 stun src/voip/stun
 call_stanza src/voip/stanza src/binary/decode
+h264 src/voip/h264

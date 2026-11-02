@@ -21,5 +21,6 @@ baileys_add_fuzz_target(rtp_unprotect SOURCES fuzz_rtp_unprotect.cpp LIBS bailey
 baileys_add_fuzz_target(rtcp SOURCES fuzz_rtcp.cpp LIBS baileys-cpp)
 baileys_add_fuzz_target(stun SOURCES fuzz_stun.cpp LIBS baileys-cpp)
 baileys_add_fuzz_target(call_stanza SOURCES fuzz_call_stanza.cpp LIBS baileys-cpp)
+baileys_add_fuzz_target(h264 SOURCES fuzz_h264.cpp LIBS baileys-cpp)
 
 baileys_sanitizer_test_env()

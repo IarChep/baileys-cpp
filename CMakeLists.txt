@@ -147,10 +147,10 @@ set(BAILEYS_SOURCES
   # VoIP calls (meowcaller / whatsapp-rust port): key schedule, media, signaling
   src/voip/keys.cpp src/voip/rtp.cpp src/voip/rtcp.cpp src/voip/stun.cpp src/voip/stanza.cpp src/voip/codec.cpp
   src/voip/dtls.cpp src/voip/relay.cpp src/voip/call.cpp src/voip/media.cpp
-  src/voip/audio_io.cpp)
+  src/voip/audio_io.cpp src/voip/h264.cpp)
 # Written for the integer sanitizers: intended wraps go through utils/wrapping.h.
 baileys_integer_sanitize_sources(src/voip/keys.cpp src/voip/rtp.cpp src/voip/rtcp.cpp src/voip/stun.cpp src/voip/stanza.cpp
-  src/voip/codec.cpp src/voip/media.cpp)
+  src/voip/codec.cpp src/voip/media.cpp src/voip/h264.cpp)
 
 if(BAILEYS_SHARED)
   add_library(baileys-cpp SHARED ${BAILEYS_SOURCES} $<TARGET_OBJECTS:wa_proto>)
