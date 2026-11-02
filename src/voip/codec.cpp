@@ -38,6 +38,7 @@ class MlowDecoder final : public AudioDecoder {
   }
 
  private:
+  void setRedundancy(bool on) noexcept override { dec_.setRedundancy(on ? 1 : 0); }
   mlow::Decoder dec_;
   std::array<float, mlow::kMaxPacketSamples> pcm_{};
 };
@@ -165,9 +166,7 @@ std::optional<OpusPacketShape> opusPacketShape(std::span<const uint8_t> payload)
   const Config cfg = decodeConfig(toc >> 3);
   uint8_t frames = 0;
   switch (toc & 3) {
-    case 0:
-      frames = 1;
-      break;
+    case 0: frames = 1; break;
     case 1:  // two equal frames
       if (rest.size() % 2 != 0) return std::nullopt;
       frames = 2;

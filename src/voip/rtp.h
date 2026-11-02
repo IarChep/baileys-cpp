@@ -21,6 +21,13 @@
 namespace wa::voip {
 
 inline constexpr uint8_t kPayloadTypeAudio = 120;  // MLow and Opus alike; the codec is negotiated
+// What else a WhatsApp peer sends audio on (whatsapp-rust is_whatsapp_opus_rtp_payload):
+// RFC 7587 Opus on a 48 kHz clock, MLow with redundancy ("mlow-red-1"), MLow on its own type.
+inline constexpr uint8_t kPayloadTypeOpus48k = 111, kPayloadTypeMlowRed = 121, kPayloadTypeMlowSeparate = 122;
+[[nodiscard]] constexpr bool isAudioPayloadType(uint8_t pt) noexcept {
+  return pt == kPayloadTypeAudio || pt == kPayloadTypeOpus48k || pt == kPayloadTypeMlowRed ||
+         pt == kPayloadTypeMlowSeparate;
+}
 inline constexpr uint16_t kWhatsappExtProfile = 0xdebe;
 inline constexpr uint32_t kDtxExtensionWord = 0x30010000;
 

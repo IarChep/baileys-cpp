@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <future>
@@ -23,8 +24,10 @@
 #include "utils/generics.h"
 #include "voip/audio_io.h"
 #include "voip/call.h"
+#include "voip/codec.h"
 #include "voip/media.h"
 #include "voip/relay.h"
+#include "voip/rtp.h"
 #include "voip/stun.h"
 
 using namespace wa;
@@ -174,7 +177,13 @@ class FakeRelay {
   std::atomic<bool> silent{false}, ready{false};
   std::atomic<int> sendBindingRequest{-1};  // client index
   std::atomic<int> forwardedFrom[2]{};
-  std::atomic<int> dropVideoPacket{-1};  // index among client 0's video packets
+  std::atomic<int> dropVideoPacket{-1};
+  std::mutex injectMtx;
+  std::deque<Bytes> injected;  // sent to client 0 as if from the peer
+  void inject(Bytes m) {
+    std::lock_guard<std::mutex> lk(injectMtx);
+    injected.push_back(std::move(m));
+  }  // index among client 0's video packets
   int videoFromFirst = 0;
   std::array<uint8_t, 12> bindingTx{9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 1, 2};
   std::mutex orderMtx;
@@ -194,6 +203,14 @@ class FakeRelay {
     while (!st.stop_requested()) {
       for (size_t i = 0; i < channels_.size(); ++i) {
         if (!channels_[i]) continue;
+        if (i == 0) {
+          std::deque<Bytes> out;
+          {
+            std::lock_guard<std::mutex> lk(injectMtx);
+            out.swap(injected);
+          }
+          for (const auto& m : out) channels_[0]->send(m);
+        }
         if (sendBindingRequest == static_cast<int>(i)) {
           sendBindingRequest = -1;
           channels_[i]->send(encodeStun(kStunBindingRequest, bindingTx, {}, kRelayKey, true));
@@ -721,4 +738,59 @@ TEST(VoipTsan, SendVideoAndSwapVideoSinkDuringCall) {
     if (i % 100 == 0) std::this_thread::sleep_for(5ms);
   }
   sender.request_stop();
+}
+
+// What phones send audio on besides 120 (seen live: a call recorded no sound at all):
+// MLow on its own type 122 and RFC 7587 Opus on 111 with its 48 kHz clock. App-data
+// packets (119) far ahead in sequence must not disturb the audio's replay window.
+TEST(VoipMedia, PeerAudioOnOtherPayloadTypesIsPlayed) {
+  for (const uint8_t pt : {kPayloadTypeMlowSeparate, kPayloadTypeOpus48k}) {
+    const AudioCodec codec = pt == kPayloadTypeOpus48k ? AudioCodec::Opus : AudioCodec::Mlow;
+    auto encoder = makeAudioEncoder(codec);
+    if (!encoder) GTEST_SKIP() << "no libopus";
+    FakeRelay relay(1);
+    relay.start();
+    Collector heard;
+    auto call = engineLessCall(kX);
+    call->setSink(heard.sink());
+    auto media = startRelayMedia(params(kY, kX, relay.ports[0], call));
+    const auto end = std::chrono::steady_clock::now() + 10s;
+    while (!relay.ready && std::chrono::steady_clock::now() < end) std::this_thread::sleep_for(10ms);
+    ASSERT_TRUE(relay.ready);
+    MediaPipeline peer(Bytes(32, 0x42), kX, kY, 0x01020304, 0);
+    Sine tone(440);
+    const uint32_t step = pt == kPayloadTypeOpus48k ? 2880 : 960;
+    for (uint16_t i = 0; i < 40; ++i) {
+      std::array<float, kAudioFrameSamples> f;
+      tone.read(f);
+      std::array<int16_t, kAudioFrameSamples> pcm;
+      std::ranges::transform(f, pcm.begin(), [](float x) { return static_cast<int16_t>(x * 32767); });
+      std::array<uint8_t, kMaxAudioPayload> out;
+      const size_t n = encoder->encode(pcm, out);
+      ASSERT_GT(n, 0u);
+      const RtpHeader h{.marker = i == 0,
+                        .payloadType = pt,
+                        .seq = static_cast<uint16_t>(i + 1),
+                        .timestamp = i * step,
+                        .ssrc = 0x01020304,
+                        .extProfile = kWhatsappExtProfile,
+                        .extData = {}};
+      relay.inject(peer.protectRtp(h, std::span(out).first(n)));
+      if (i % 10 == 0) {  // app data, seq far ahead, same keys
+        const RtpHeader a{.payloadType = 119,
+                          .seq = static_cast<uint16_t>(30000 + i),
+                          .ssrc = 0x05060708,
+                          .extProfile = kWhatsappExtProfile,
+                          .extData = {}};
+        relay.inject(peer.protectRtp(a, Bytes{1, 2, 3}));
+      }
+      std::this_thread::sleep_for(5ms);
+    }
+    const auto end2 = std::chrono::steady_clock::now() + 5s;
+    while (heard.frames < 30 && std::chrono::steady_clock::now() < end2) std::this_thread::sleep_for(10ms);
+    media.reset();
+    relay.stop();
+    EXPECT_GE(heard.frames.load(), 30) << "payload type " << int(pt);
+    EXPECT_GE(toneCorrelation(heard.pcm, 440), 0.8) << "payload type " << int(pt);
+  }
 }

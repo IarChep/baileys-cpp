@@ -13,7 +13,7 @@
 namespace wa::voip {
 
 inline constexpr int kAudioSampleRate = 16000;
-inline constexpr size_t kAudioFrameSamples = 960;      // 60 ms, the RTP step of a WhatsApp call
+inline constexpr size_t kAudioFrameSamples = 960;       // 60 ms, the RTP step of a WhatsApp call
 inline constexpr size_t kMaxAudioPacketSamples = 1920;  // 120 ms, the ceiling of both formats
 inline constexpr size_t kMaxAudioPayload = 1275;        // RFC 6716's packet ceiling (MLow: 513)
 
@@ -38,6 +38,8 @@ class AudioDecoder {
   // One payload into out (>= kMaxAudioPacketSamples): the sample count. An empty or
   // undecodable payload is a lost packet and is concealed.
   virtual size_t decode(std::span<const uint8_t> payload, std::span<int16_t> out) noexcept = 0;
+  // MLow's redundancy payload type (121, "mlow-red-1") frames its packets differently.
+  virtual void setRedundancy(bool /*on*/) noexcept {}
 };
 
 // nullptr for Opus in a build without libopus (BAILEYS_WITH_OPUS=OFF).

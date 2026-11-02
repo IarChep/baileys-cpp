@@ -9,6 +9,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 
@@ -216,39 +217,56 @@ class MediaLoop {
     // route before unprotect: both streams share the keys, and each keeps its own ROC and replay window
     const auto clear = parseRtpHeader(packet);
     if (!clear) return;
-    if (clear->payloadType == kPayloadTypeH264) return onVideo(packet);
+    const uint8_t pt = clear->payloadType;
+    if (seenPayloadTypes_.insert(pt).second)  // once per type and call: what the peer actually sends
+      log::info("voip: call " + p_.callId + ": inbound RTP payload type " + std::to_string(pt) +
+                (pt == kPayloadTypeH264   ? " (video)"
+                 : isAudioPayloadType(pt) ? " (audio)"
+                                          : " (ignored)"));
+    if (pt == kPayloadTypeH264) return onVideo(packet);
+    if (!isAudioPayloadType(pt)) return;  // app data (119), ...: not ported, and kept off the audio ROC
     auto media = pipe_->unprotect(packet);
-    if (!media) return;  // forged, replayed or keyed for another device
+    if (!media) {  // forged, replayed or keyed for another device
+      if (!audioAuthFailureLogged_) log::warn("voip: call " + p_.callId + ": inbound audio failed authentication");
+      audioAuthFailureLogged_ = true;
+      return;
+    }
     const auto& [header, payload] = *media;
-    if (header.payloadType != kPayloadTypeAudio) return;  // video / app data: not ported
-    reception_.observe(header.ssrc, header.seq, header.timestamp, wallMs(), kAudioSampleRate);
+    // Opus on 111 counts its timestamps at 48 kHz; everything below runs on the call's 16 kHz
+    const bool opus48k = pt == kPayloadTypeOpus48k;
+    const uint32_t timestamp = opus48k ? header.timestamp / 3 : header.timestamp;
+    reception_.observe(header.ssrc, header.seq, header.timestamp, wallMs(),
+                       opus48k ? 48000 : static_cast<uint32_t>(kAudioSampleRate));
 
     std::optional<uint32_t> span;
     if (lastSsrc_ != header.ssrc) {
       probe_.streamRestarted();
-    } else if (const uint32_t d = utils::wrappingSub(header.timestamp, lastTimestamp_); d != 0 && d < 0x80000000u) {
+    } else if (const uint32_t d = utils::wrappingSub(timestamp, lastTimestamp_); d != 0 && d < 0x80000000u) {
       span = d;
     }
     if (!lastSsrc_ || lastSsrc_ != header.ssrc || span) {
       lastSsrc_ = header.ssrc;
-      lastTimestamp_ = header.timestamp;
+      lastTimestamp_ = timestamp;
     }
     const auto call = p_.call.lock();
     AudioCodec codec = probed_.value_or(call ? call->codec() : AudioCodec::Mlow);
-    // Desktop clients outside the MLow rollout send Opus on an MLow call
-    if (auto switched = probe_.observe(payload, codec, span, kAudioSampleRate, kAudioFrameSamples))
-      codec = *(probed_ = switched);
+    if (opus48k) {
+      codec = AudioCodec::Opus;  // RFC 7587 Opus by its payload type
+    } else if (auto switched = probe_.observe(payload, codec, span, kAudioSampleRate, kAudioFrameSamples)) {
+      codec = *(probed_ = switched);  // Desktop clients outside the MLow rollout send Opus on an MLow call
+    }
     if (!decoder_ || decoderCodec_ != codec) {
       decoder_ = makeAudioDecoder(codec);
       decoderCodec_ = codec;
     }
     if (!decoder_) return;
+    decoder_->setRedundancy(pt == kPayloadTypeMlowRed);
     std::array<int16_t, kMaxAudioPacketSamples> pcm;
     const size_t n = decoder_->decode(payload, pcm);
     std::array<float, kMaxAudioPacketSamples> samples;
     std::ranges::transform(std::span(pcm).first(n), samples.begin(), [](int16_t s) { return s / 32768.0f; });
     const auto sink = call ? call->sink() : nullptr;
-    playout_.push(header.timestamp, std::span(samples).first(n), sink.get());
+    playout_.push(timestamp, std::span(samples).first(n), sink.get());
     if (!active_) {
       active_ = true;
       if (p_.onActive) p_.onActive();
@@ -307,6 +325,8 @@ class MediaLoop {
   H264Depacketizer depacketizer_;
   std::optional<Clock::time_point> lastPli_;
   bool videoSent_ = false;
+  std::set<uint8_t> seenPayloadTypes_;
+  bool audioAuthFailureLogged_ = false;
   std::array<uint8_t, kCnameLen> cname_{};
   ReceptionStats reception_;
   std::unique_ptr<AudioEncoder> encoder_;
