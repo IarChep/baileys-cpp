@@ -6,6 +6,7 @@
 // (MediaPipeline) @ c48c3e2 (Rajeh Taher, MIT), ports of whatsapp-rust
 // wacore/src/voip/{rtp,e2e_srtp,session}.rs (João Lucas de Oliveira Lopes, MIT).
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <optional>
@@ -60,6 +61,42 @@ class RtpStream {
 };
 
 // Rollover counter of a monotonic sender: bumps on the 0xffff -> 0 wrap.
+// ---- video (port of whatsapp-rust wacore/src/voip/rtp.rs @ 0d1373a8)
+
+inline constexpr uint8_t kPayloadTypeH264 = 97;
+inline constexpr uint32_t kVideoClockRate = 90000;
+inline constexpr uint8_t kVideoFrameInfoIdr = 0x08;  // media frame info: keyframe; low 2 bits: rotation
+
+// The four one-byte-header elements WhatsApp's video sender puts in its 0xdebe
+// extension: ids 3 (frame info), 5 (initial bandwidth), 6 (ms from capture to
+// send), 9 (transport sequence).
+struct VideoRtpExtension {
+  uint8_t mediaFrameInfo = 0;
+  uint16_t initialBandwidth = 0;
+  int16_t shortOffset = 0;
+  uint16_t transportSequence = 0;
+};
+[[nodiscard]] Bytes encodeVideoExtension(const VideoRtpExtension& e);  // 12 bytes, for RtpHeader::extData
+// That exact layout under the 0xdebe profile, else nullopt (audio's DTX word, other senders).
+[[nodiscard]] std::optional<VideoRtpExtension> parseVideoExtension(const RtpHeader& header);
+[[nodiscard]] constexpr int videoRotation(uint8_t mediaFrameInfo) noexcept { return mediaFrameInfo & 3; }
+// A frame's duration as 90 kHz ticks; 0 (unknown) is 15 fps.
+[[nodiscard]] uint32_t videoStrideTicks(std::chrono::microseconds frameDuration) noexcept;
+
+// Send-side sequencer of the video SSRC: seq from 1, transport sequence from 0; every
+// packet of an access unit shares its timestamp, the last one carries the marker and
+// moves the timestamp on by strideTicks.
+class VideoRtpStream {
+ public:
+  explicit VideoRtpStream(uint32_t ssrc) noexcept : ssrc_(ssrc) {}
+  [[nodiscard]] RtpHeader next(bool lastInAu, uint8_t mediaFrameInfo, uint32_t strideTicks);
+
+ private:
+  uint32_t ssrc_;
+  uint16_t seq_ = 1, transportSeq_ = 0;
+  uint32_t timestamp_ = 0;
+};
+
 class SendRoc {
  public:
   uint32_t advance(uint16_t seq) noexcept;

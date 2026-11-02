@@ -2,9 +2,11 @@
 // (tests/voip/vectors/rtp_kats.json, see SOURCE.md there).
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "common.h"
 #include "json.h"
@@ -195,4 +197,64 @@ TEST(VoipRtp, RekeyStartsAFreshReplayWindow) {
   a.rekeyRecv(kCallKey, other);
   MediaPipeline device7(kCallKey, other, kSelf, 0x33333333, 960);
   EXPECT_TRUE(a.unprotect(device7.protectAudio(Bytes(40, 0x77)))) << "seq 1 of a new device is not a replay";
+}
+
+// ---------------------------------------------------------------- video
+
+TEST(VoipRtp, AndroidVideoHeaderMatchesKat) {
+  const RtpHeader h{
+      .marker = true,
+      .payloadType = kPayloadTypeH264,
+      .seq = 1,
+      .timestamp = 0x0001bdc8,
+      .ssrc = 0x49c5fb8c,
+      .extProfile = kWhatsappExtProfile,
+      .extData = encodeVideoExtension(
+          {.mediaFrameInfo = 0x09, .initialBandwidth = 0, .shortOffset = 29, .transportSequence = 0x0c3f})};
+  const std::string want = kat("rtp", "androidVideoHeader28");
+  EXPECT_EQ(toHex(encodeRtpHeader(h)), want);
+  const auto parsed = parseRtpHeader(fromHex(want));
+  ASSERT_TRUE(parsed);
+  const auto ext = parseVideoExtension(*parsed);
+  ASSERT_TRUE(ext);
+  EXPECT_EQ(ext->mediaFrameInfo, 0x09);
+  EXPECT_EQ(ext->shortOffset, 29);
+  EXPECT_EQ(ext->transportSequence, 0x0c3f);
+  EXPECT_EQ(videoRotation(ext->mediaFrameInfo), 1);
+  EXPECT_TRUE(ext->mediaFrameInfo & kVideoFrameInfoIdr);
+  RtpHeader audio = *parsed;
+  audio.extData = {0x30, 0x01, 0x00, 0x00};  // the DTX word: not a video extension
+  EXPECT_FALSE(parseVideoExtension(audio));
+}
+
+TEST(VoipRtp, VideoStreamSequencing) {
+  VideoRtpStream s(0xabcdef01);
+  std::vector<RtpHeader> idr;
+  for (int i = 0; i < 3; ++i) idr.push_back(s.next(i == 2, kVideoFrameInfoIdr, 6000));
+  for (int i = 0; i < 3; ++i) {
+    EXPECT_EQ(idr[i].payloadType, kPayloadTypeH264);
+    EXPECT_EQ(idr[i].ssrc, 0xabcdef01u);
+    EXPECT_EQ(idr[i].seq, i + 1);
+    EXPECT_EQ(idr[i].timestamp, 0u);
+    EXPECT_EQ(idr[i].marker, i == 2);
+    EXPECT_EQ(parseVideoExtension(idr[i])->transportSequence, i);
+    EXPECT_EQ(parseVideoExtension(idr[i])->mediaFrameInfo, kVideoFrameInfoIdr);
+  }
+  const RtpHeader delta = s.next(true, 0, 3000);
+  EXPECT_EQ(delta.timestamp, 6000u);
+  EXPECT_EQ(s.next(true, 0, 3000).timestamp, 9000u);
+  EXPECT_EQ(videoStrideTicks(std::chrono::microseconds(66'667)), 6000u);
+  EXPECT_EQ(videoStrideTicks(std::chrono::microseconds(0)), 6000u);  // unknown: 15 fps
+  EXPECT_EQ(videoStrideTicks(std::chrono::microseconds(33'333)), 3000u);
+}
+
+TEST(VoipRtp, VideoRoundTripThroughPipeline) {
+  MediaPipeline a(kCallKey, kSelf, kPeer, 0x11111111, 0), b(kCallKey, kPeer, kSelf, 0x22222222, 0);
+  VideoRtpStream s(0x11111111);
+  const Bytes payload{0x65, 1, 2, 3, 4, 5};
+  const auto got = b.unprotect(a.protectRtp(s.next(true, kVideoFrameInfoIdr | 2, 6000), payload));
+  ASSERT_TRUE(got);
+  EXPECT_EQ(got->second, payload);
+  EXPECT_EQ(got->first.payloadType, kPayloadTypeH264);
+  EXPECT_EQ(videoRotation(parseVideoExtension(got->first)->mediaFrameInfo), 2);
 }

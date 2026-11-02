@@ -159,6 +159,52 @@ Bytes MediaPipeline::protectAudio(std::span<const uint8_t> payload) {
   return protectLocked(stream_.next(payload, false), payload);
 }
 
+Bytes encodeVideoExtension(const VideoRtpExtension& e) {
+  const auto bw = e.initialBandwidth, off = static_cast<uint16_t>(e.shortOffset), ts = e.transportSequence;
+  return {0x30,
+          e.mediaFrameInfo,
+          0x51,
+          static_cast<uint8_t>(bw >> 8),
+          static_cast<uint8_t>(bw),
+          0x61,
+          static_cast<uint8_t>(off >> 8),
+          static_cast<uint8_t>(off),
+          0x91,
+          static_cast<uint8_t>(ts >> 8),
+          static_cast<uint8_t>(ts),
+          0};
+}
+
+std::optional<VideoRtpExtension> parseVideoExtension(const RtpHeader& h) {
+  const Bytes& x = h.extData;
+  if (h.extProfile != kWhatsappExtProfile || x.size() != 12 || x[0] != 0x30 || x[2] != 0x51 || x[5] != 0x61 ||
+      x[8] != 0x91 || x[11] != 0)
+    return std::nullopt;
+  return VideoRtpExtension{x[1], static_cast<uint16_t>(x[3] << 8 | x[4]),
+                           static_cast<int16_t>(static_cast<uint16_t>(x[6] << 8 | x[7])),
+                           static_cast<uint16_t>(x[9] << 8 | x[10])};
+}
+
+uint32_t videoStrideTicks(std::chrono::microseconds d) noexcept {
+  if (d.count() <= 0) return kVideoClockRate / 15;
+  const auto ticks = (d.count() * kVideoClockRate + 500'000) / 1'000'000;
+  return ticks <= 0 ? kVideoClockRate / 15 : static_cast<uint32_t>(std::min<int64_t>(ticks, kVideoClockRate * 10));
+}
+
+RtpHeader VideoRtpStream::next(bool lastInAu, uint8_t mediaFrameInfo, uint32_t strideTicks) {
+  RtpHeader h{.marker = lastInAu,
+              .payloadType = kPayloadTypeH264,
+              .seq = seq_,
+              .timestamp = timestamp_,
+              .ssrc = ssrc_,
+              .extProfile = kWhatsappExtProfile,
+              .extData = encodeVideoExtension({.mediaFrameInfo = mediaFrameInfo, .transportSequence = transportSeq_})};
+  seq_ = utils::wrappingAdd(seq_, uint16_t{1});
+  transportSeq_ = utils::wrappingAdd(transportSeq_, uint16_t{1});
+  if (lastInAu) timestamp_ = utils::wrappingAdd(timestamp_, strideTicks);
+  return h;
+}
+
 Bytes MediaPipeline::protectRtp(const RtpHeader& header, std::span<const uint8_t> payload) {
   std::lock_guard lk(sendMtx_);
   return protectLocked(header, payload);
