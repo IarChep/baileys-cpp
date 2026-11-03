@@ -1,6 +1,6 @@
 # baileys-cpp
 
-A C++20 port of [Baileys](https://github.com/WhiskeySockets/Baileys), the
+A C++23 port of [Baileys](https://github.com/WhiskeySockets/Baileys), the
 TypeScript WhatsApp Web library: the same socket API (`makeWASocket()`), the
 same events, and a Baileys-compatible auth folder.
 
@@ -106,7 +106,7 @@ optional, faster backend for the curve math (`BAILEYS_WITH_SODIUM`).
 
 ## Building
 
-Prerequisites: CMake ≥ 3.20, a C++20 compiler (GCC 13 / Clang 17+), Ninja
+Prerequisites: CMake ≥ 3.20, a C++23 compiler (GCC 13 / Clang 17+), Ninja
 (optional), `libprotobuf-dev protobuf-compiler`, zlib. abseil is picked up
 automatically when your protobuf version needs it.
 
@@ -172,6 +172,7 @@ reconnect with backoff, Ctrl+C to quit.
 | `chat_tools` | App-state chat changes: archive, pin, mute, read/unread, block, labels |
 | `business_catalog` | Business profile, catalog and collections; add a product to your own catalog |
 | `profile` | Your name, about, picture, privacy settings; another user's picture |
+| `call_bot` | Voice and video calls: `answer FILE.wav` picks up, plays the file and records the caller; `dial NUMBER FILE.wav` calls out; `--video FILE.h264\|-` streams H.264 (a file or a camera through ffmpeg) and records the peer's video; `--opus` for standard Opus |
 
 ```bash
 ./build/examples/demo                          # QR code; auth saved in auth_info/
@@ -326,7 +327,7 @@ per H.264/MPEG-4 decode inside `avdec_*`, with plain `gst-launch-1.0` too.
 
 ### Socket backends
 
-Every OS call the library makes for networking (name resolution, TCP sockets,
+Every OS call the library makes for networking (name resolution, TCP and UDP sockets,
 readiness waits, the wake pair that interrupts the WebSocket's wait) goes
 through `src/net/sockets.h`. Nothing else in the library includes a platform
 socket header. A backend is one `.cpp` file that defines those functions, and
@@ -369,6 +370,100 @@ symbian-platform 0.3 has neither yet. The backend is checked against that
 SDK's headers and import libraries for ARMv5T and ARMv6, but has not run on a
 device. `tests/test_sockets.cpp` uses BSD sockets for its peers, so it does
 not build there.
+
+## Calls (VoIP)
+
+1:1 voice and video calls are part of the socket, like messages and groups: turn them on
+in the config, learn of them through `sock->ev`, act on them with socket methods by call
+id. Off by default — then a `<call>` is handled exactly like in Baileys (`CallUpdate`,
+`rejectCall`).
+
+```cpp
+#include "baileys.h"
+
+cfg.calls.enabled = true;
+auto sock = wa::makeWASocket(cfg, auth.state());
+sock->ev.on<wa::CallUpdate>([&](const wa::CallUpdate& u) {  // Baileys' 'call' event
+  for (const auto& c : u.calls) {
+    if (c.status != "offer") continue;
+    try {
+      sock->setCallAudio(c.id, wa::voip::wavSource("hello.wav"),  // 16 kHz mono 16-bit
+                         wa::voip::wavRecorder("caller.wav"));
+      sock->acceptCall(c.id);
+    } catch (const wa::WaError& e) { std::cerr << e.what() << "\n"; }  // e.g. the caller hung up
+  }
+});
+sock->ev.on<wa::voip::CallStateChanged>([](const wa::voip::CallStateChanged& s) {
+  if (s.phase == wa::voip::CallPhase::Ended) { /* s.reason: hangup, rejected, relay_timeout, server:439, ... */ }
+});
+std::string id = sock->offerCall("+15551234567", {.video = false});  // or a PN JID / LID
+sock->terminateCall(id);
+```
+
+Every call method throws `wa::WaError` like the rest of the socket: 404 when no live call has that id (unknown
+or already ended), 409 when it does not apply in the call's phase (accepting an outgoing
+call), 412 when calls are disabled. Events, all on `sock->ev` with the call id:
+`CallStateChanged` (Calling, Ringing, Connecting, Active, Ended + reason),
+`CallPeerMuted`, `CallVideoState`, `CallKeyframeRequest`; an incoming call is
+`CallUpdate` with status `"offer"`. When the connection drops, every live call ends with
+reason `connection_closed`.
+
+The one thing the library does on its own is the **preaccept**: every incoming offer is
+answered at once with `<preaccept>`, as a phone does when it starts ringing. It tells
+the caller our device rings ("Calling" turns into "Ringing"), keeps the offer alive,
+starts the relay election early (media connects at once on accept) and announces our
+codecs. It does not answer the call: declined calls are preaccepted too. Accepting,
+rejecting, hanging up and video are the application's decisions.
+
+- **Signaling** over the existing connection: offer (call key Signal-encrypted per
+  peer device), preaccept, accept on the caller's first `mute_v2` (3 s fallback),
+  relay latency answers, re-keying when another device answers, terminate/reject,
+  typed acks for `<video>`. Only the call's peer, our own devices or the server
+  can steer a call.
+- **Media**: one thread per call. UDP → DTLS 1.2 (mbedTLS) → SCTP (`src/sctp`) →
+  pre-negotiated data channel 0 to a WhatsApp relay; STUN allocate + ping every
+  second; 60 ms frames as E2E-SRTP with WhatsApp's WARP tag; SRTCP sender reports.
+- **Codec**: MLow (Meta's CELP codec, bit-exact with whatsapp-rust's port of WA Web's
+  build) when both sides announce it, else standard Opus;
+  `cfg.calls.codecPolicy = AudioCodecPolicy::OpusOnly` forces Opus. Opus
+  arriving on an MLow call (WhatsApp Desktop) is detected and decoded as Opus.
+- **Video** (1:1): H.264 in and out — the library never touches a camera or a codec.
+  `offerCall(target, {.video = true})` places a video call; an incoming one has
+  `isVideo` in its `CallUpdate`; `startCallVideo(id)` turns an audio call into video (the
+  peer accepts). A `CallVideoState` with `upgradeRequested` is the peer asking:
+  `acceptCallVideo(id)` / `rejectCallVideo(id)` — nothing is accepted on its own. Hand
+  encoded access units to `sendCallVideo(id, annexB, frameDuration)` from any thread
+  (bounded queue, never blocks audio); `CallKeyframeRequest` is when your encoder should
+  send an IDR (after a loss at the peer, or when the queue overflowed). Incoming pictures
+  reach `setCallVideoSink(id, sink)` as complete Annex B access units with their
+  rotation; a picture broken by loss is never handed out, a keyframe is requested
+  instead. `annexBRecorder(path)` saves them as a raw `.h264` file
+  (`ffmpeg -f h264 -i peer.h264 -c copy peer.mp4`).
+  A camera, any OS: `ffmpeg -f v4l2 -i /dev/video0 -pix_fmt yuv420p -c:v libx264 -profile:v
+  baseline -tune zerolatency -g 30 -bsf:v h264_mp4toannexb -f h264 - | call_bot answer
+  hello.wav --video - --fps 30` (`-f avfoundation` / `-f dshow` elsewhere); cut such a
+  stream into access units with `voip::AccessUnitSplitter`.
+- Events are emitted on the socket's worker (media ones are moved there too);
+  `AudioSource`, `AudioSink` and `VideoSink` are called on the media thread.
+- Not yet: group calls, screen sharing, reactions. Status: the whole stack runs against
+  in-test relays and a fake server, and `examples/call_bot` held live voice and video
+  calls with a phone (2026-11-02).
+
+The port follows [purpshell/meowcaller](https://github.com/purpshell/meowcaller)
+@ `c48c3e2` (Rajeh Taher; MIT), itself a port of the VoIP stack of
+[oxidezap/whatsapp-rust](https://github.com/oxidezap/whatsapp-rust) (João Lucas de
+Oliveira Lopes, Carmine Paolino and contributors; MIT), which MLow, codec
+negotiation and the answer's shape follow directly; video-slot details from
+[JotaDev66/WaCalls](https://github.com/JotaDev66/WaCalls) (MIT), the protocol work
+of the [WhatsApp Calls Research Group](https://wacrg.org). Their notices are in
+[`src/voip/LICENSE-THIRD-PARTY`](src/voip/LICENSE-THIRD-PARTY); MLow's math notices
+in [`src/voip/mlow/`](src/voip/mlow) (`LICENSE-optimized-routines`, `LICENSE-core-math`).
+The SCTP tests use [usrsctp](https://github.com/sctplab/usrsctp) and the
+[ETSI SCTP conformance suite](https://github.com/nplab/ETSI-SCTP-Conformance-Testsuite)
+as references (not linked into the library). MLow's tables come from WhatsApp Web's
+WASM build: as meowcaller's
+[DISCLAIMER](https://github.com/purpshell/meowcaller/blob/main/DISCLAIMER.md) says, this
+is for research and interoperability with your own accounts.
 
 ## Tests
 
@@ -467,6 +562,9 @@ src/utils/    message pipeline (Baileys Utils/*): decode/decrypt, processMessage
               patches), history sync, event buffer, business, link previews,
               image/video thumbnails, audio duration/waveform, CacheStore
 src/wam/      WAM analytics encoding (event table generated from Baileys)
+src/voip/     1:1 calls: signaling engine (call.h), media loop, E2E-SRTP/WARP, RTP/RTCP,
+              STUN, DTLS, relay link, MLow (mlow/) and Opus codecs, WAV I/O
+src/sctp/     SCTP + WebRTC data channels (RFC 9260, 8831/8832), the relay link's transport
 src/baileys.h umbrella header of the public API
 examples/     programs built on the library (see Examples); common/ holds the
               shared login/reconnect loop
@@ -497,6 +595,17 @@ tests/        unit tests, E2E tests against a fake server, Baileys interop vecto
   `run-clang-tidy -p build 'src/.*\.cpp$'` (uses the build's
   `compile_commands.json`). `src/` is clean; so is a
   `-DBAILEYS_WERROR=ON` build with GCC and Clang.
+- **Runtime checks.** `tools/check.sh quick` builds and tests with GCC
+  (hardened Debug: `_GLIBCXX_ASSERTIONS`, pattern-initialised locals,
+  `-Werror`), Clang ASan + UBSan (+ integer sanitizers for code written for
+  them) with the libFuzzer targets, and Clang TSan, then fuzzes the targets
+  the branch touches for 60 s each; `tools/check.sh full` adds MSan,
+  valgrind, 30 min per fuzz target, corpus coverage and a hardened Release
+  build. The modes are plain CMake options too: `-DBAILEYS_SANITIZE=address,undefined`
+  (or `thread`, `memory`), `-DBAILEYS_FUZZ=ON` (Clang). Fuzz targets, corpora
+  and regressions: [tests/fuzz/README.md](tests/fuzz/README.md). Intended
+  unsigned wrap-around is spelled `wa::utils::wrappingAdd/Sub/Mul`
+  ([src/utils/wrapping.h](src/utils/wrapping.h)).
 - **Idioms.** Resource owners are non-copyable (rule of five), results that must
   not be dropped are `[[nodiscard]]`, byte views are `std::span<const uint8_t>`,
   number parsing goes through `wa::parseInt`/`parseUint` (`std::from_chars`,

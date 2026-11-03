@@ -13,6 +13,8 @@ namespace wa::crypto {
 [[nodiscard]] Bytes md5(const Bytes& data);
 [[nodiscard]] Bytes hmacSha256(const Bytes& key, const Bytes& data);
 [[nodiscard]] Bytes hmacSha512(const Bytes& key, const Bytes& data);
+// HMAC-SHA1 over the concatenation of `parts` (VoIP: WARP tags, STUN MESSAGE-INTEGRITY).
+[[nodiscard]] Bytes hmacSha1(std::span<const uint8_t> key, std::initializer_list<std::span<const uint8_t>> parts);
 [[nodiscard]] Bytes hkdf(const Bytes& ikm, size_t length, const Bytes& salt, const Bytes& info);
 // AES-256-GCM; 16-byte tag appended to ciphertext (matches Baileys aesEncryptGCM)
 [[nodiscard]] Bytes aesGcmEncrypt(const Bytes& plaintext, const Bytes& key, const Bytes& iv, const Bytes& aad);
@@ -20,7 +22,8 @@ namespace wa::crypto {
 // AES-256-CBC with PKCS#7 padding (Node's 'aes-256-cbc' default; Signal messages)
 [[nodiscard]] Bytes aesCbcEncrypt(const Bytes& plaintext, const Bytes& key, const Bytes& iv);
 [[nodiscard]] Bytes aesCbcDecrypt(const Bytes& ciphertext, const Bytes& key, const Bytes& iv);
-// AES-256-CTR (encrypt == decrypt; Baileys aesEncryptCTR / aesDecryptCTR)
+// AES-CTR with a 128-bit big-endian counter (encrypt == decrypt): AES-256 for a
+// 32-byte key (Baileys aesEncryptCTR / aesDecryptCTR), AES-128 for a 16-byte one (SRTP)
 [[nodiscard]] Bytes aesCtr(const Bytes& data, const Bytes& key, const Bytes& iv);
 // PBKDF2-HMAC-SHA256
 [[nodiscard]] Bytes pbkdf2Sha256(const Bytes& password, const Bytes& salt, uint32_t iterations, size_t length);

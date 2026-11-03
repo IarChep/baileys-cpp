@@ -14,6 +14,9 @@
 #include <ws2tcpip.h>
 // after winsock2.h, which keeps windows.h from pulling in the old winsock.h
 #include <windows.h>
+#ifndef SIO_UDP_CONNRESET  // mstcpip.h; not in every MinGW
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
 
 #include <cstring>
 #include <mutex>
@@ -48,6 +51,22 @@ Address fromSockaddr(const sockaddr* sa) {
     a.port = ntohs(s4->sin_port);
   }
   return a;
+}
+
+int toSockaddr(const Address& to, sockaddr_storage& ss) {
+  ss = {};
+  if (to.family == Family::V6) {
+    auto* s6 = reinterpret_cast<sockaddr_in6*>(&ss);
+    s6->sin6_family = AF_INET6;
+    std::memcpy(&s6->sin6_addr, to.ip, 16);
+    s6->sin6_port = htons(to.port);
+    return sizeof *s6;
+  }
+  auto* s4 = reinterpret_cast<sockaddr_in*>(&ss);
+  s4->sin_family = AF_INET;
+  std::memcpy(&s4->sin_addr, to.ip, 4);
+  s4->sin_port = htons(to.port);
+  return sizeof *s4;
 }
 
 sockaddr_in loopback(uint16_t port) {
@@ -137,21 +156,8 @@ Fd open(Family family) noexcept {
 }
 
 int connect(Fd fd, const Address& to) noexcept {
-  sockaddr_storage ss{};
-  int len;
-  if (to.family == Family::V6) {
-    auto* s6 = reinterpret_cast<sockaddr_in6*>(&ss);
-    s6->sin6_family = AF_INET6;
-    std::memcpy(&s6->sin6_addr, to.ip, 16);
-    s6->sin6_port = htons(to.port);
-    len = sizeof *s6;
-  } else {
-    auto* s4 = reinterpret_cast<sockaddr_in*>(&ss);
-    s4->sin_family = AF_INET;
-    std::memcpy(&s4->sin_addr, to.ip, 4);
-    s4->sin_port = htons(to.port);
-    len = sizeof *s4;
-  }
+  sockaddr_storage ss;
+  const int len = toSockaddr(to, ss);
   return ::connect(raw(fd), reinterpret_cast<const sockaddr*>(&ss), len) == 0 ? 0 : ::WSAGetLastError();
 }
 
@@ -165,6 +171,36 @@ long recv(Fd fd, void* buf, size_t len) noexcept {
 
 long send(Fd fd, const void* buf, size_t len) noexcept {
   return ::send(raw(fd), static_cast<const char*>(buf), static_cast<int>(len), 0);  // no SIGPIPE on Windows
+}
+
+Fd openUdp(Family family) noexcept {
+  startup();
+  const SOCKET s = ::WSASocketW(familyOf(family), SOCK_DGRAM, IPPROTO_UDP, nullptr, 0,
+                                WSA_FLAG_OVERLAPPED | WSA_FLAG_NO_HANDLE_INHERIT);
+  if (s == INVALID_SOCKET) return -1;
+  nonBlocking(s);
+  // Otherwise an ICMP port-unreachable for an earlier sendto() fails the next
+  // recvfrom() with WSAECONNRESET, which POSIX never reports on an unconnected socket.
+  BOOL off = FALSE;
+  DWORD unused = 0;
+  ::WSAIoctl(s, SIO_UDP_CONNRESET, &off, sizeof off, nullptr, 0, &unused, nullptr, nullptr);
+  return fdOf(s);
+}
+
+long sendTo(Fd fd, const void* buf, size_t len, const Address& to) noexcept {
+  sockaddr_storage ss;
+  const int sl = toSockaddr(to, ss);
+  return ::sendto(raw(fd), static_cast<const char*>(buf), static_cast<int>(len), 0,
+                  reinterpret_cast<const sockaddr*>(&ss), sl);
+}
+
+long recvFrom(Fd fd, void* buf, size_t len, Address* from) noexcept {
+  sockaddr_storage ss{};
+  int sl = sizeof ss;
+  const long n =
+      ::recvfrom(raw(fd), static_cast<char*>(buf), static_cast<int>(len), 0, reinterpret_cast<sockaddr*>(&ss), &sl);
+  if (n >= 0 && from) *from = fromSockaddr(reinterpret_cast<const sockaddr*>(&ss));
+  return n;
 }
 
 int socketError(Fd fd) noexcept {

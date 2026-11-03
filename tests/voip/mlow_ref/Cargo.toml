@@ -1,0 +1,12 @@
+# The reference for src/voip/mlow: whatsapp-rust's MLow codec, driven over stdin/stdout by the
+# C++ tests (tests/voip/mlow/rust_ref.h). Built only with BAILEYS_MLOW_RUST_REFERENCE=ON.
+[package]
+name = "mlow_ref"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+wacore = { git = "https://github.com/oxidezap/whatsapp-rust.git", rev = "0d1373a8", default-features = false, features = ["voip-mlow"] }
+
+[workspace]

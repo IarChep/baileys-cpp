@@ -1,5 +1,19 @@
 # Built when BAILEYS_BUILD_TESTS=ON (default for a top-level build).
 
+# MSan needs every linked object instrumented; the system protobuf/zlib the
+# library links are not, so a memory-sanitizer build has only the tests that
+# avoid them (the canaries, and the MSan-safe sets added by later modules).
+if(BAILEYS_SANITIZE STREQUAL "memory")
+  add_executable(sanitizer_canaries sanitizer_canaries.cpp sanitizer_canary_integer.cpp)
+  add_test(NAME canary_uninit COMMAND sanitizer_canaries uninit)
+  set_tests_properties(canary_uninit PROPERTIES
+    PASS_REGULAR_EXPRESSION "MemorySanitizer: use-of-uninitialized-value" LABELS canary)
+  add_subdirectory(fuzz)
+  baileys_sanitizer_test_env()
+  return()
+endif()
+
+
 add_executable(test_sockets test_sockets.cpp)
 target_link_libraries(test_sockets PRIVATE baileys-cpp GTest::gtest_main)
 add_test(NAME sockets COMMAND test_sockets)
@@ -111,3 +125,96 @@ get_property(_baileys_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(_t IN LISTS _baileys_targets)
   baileys_set_warnings(${_t})
 endforeach()
+
+add_subdirectory(voip/mlow)
+
+# VoIP: key schedule, RTP/RTCP, STUN, call stanzas (src/voip), against the
+# meowcaller / whatsapp-rust vectors in voip/vectors.
+add_executable(test_voip_keys voip/test_voip_keys.cpp)
+target_link_libraries(test_voip_keys PRIVATE baileys-cpp GTest::gtest_main)
+target_compile_definitions(test_voip_keys PRIVATE WA_VOIP_VECTORS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/voip/vectors")
+baileys_integer_sanitize_sources(voip/test_voip_keys.cpp)
+add_test(NAME voip_keys COMMAND test_voip_keys)
+add_executable(test_voip_rtp voip/test_voip_rtp.cpp)
+target_link_libraries(test_voip_rtp PRIVATE baileys-cpp GTest::gtest_main)
+target_compile_definitions(test_voip_rtp PRIVATE WA_VOIP_VECTORS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/voip/vectors")
+baileys_integer_sanitize_sources(voip/test_voip_rtp.cpp)
+add_test(NAME voip_rtp COMMAND test_voip_rtp)
+add_executable(test_voip_rtcp voip/test_voip_rtcp.cpp)
+target_link_libraries(test_voip_rtcp PRIVATE baileys-cpp GTest::gtest_main)
+target_compile_definitions(test_voip_rtcp PRIVATE WA_VOIP_VECTORS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/voip/vectors")
+baileys_integer_sanitize_sources(voip/test_voip_rtcp.cpp)
+add_test(NAME voip_rtcp COMMAND test_voip_rtcp)
+add_executable(test_voip_stun voip/test_voip_stun.cpp)
+target_link_libraries(test_voip_stun PRIVATE baileys-cpp GTest::gtest_main)
+target_compile_definitions(test_voip_stun PRIVATE WA_VOIP_VECTORS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/voip/vectors")
+baileys_integer_sanitize_sources(voip/test_voip_stun.cpp)
+add_test(NAME voip_stun COMMAND test_voip_stun)
+add_executable(test_voip_stanza voip/test_voip_stanza.cpp)
+target_link_libraries(test_voip_stanza PRIVATE baileys-cpp GTest::gtest_main)
+baileys_integer_sanitize_sources(voip/test_voip_stanza.cpp)
+add_test(NAME voip_stanza COMMAND test_voip_stanza)
+add_executable(test_voip_codec voip/test_voip_codec.cpp)
+target_link_libraries(test_voip_codec PRIVATE baileys-cpp GTest::gtest_main)
+if(BAILEYS_WITH_OPUS)
+  target_compile_definitions(test_voip_codec PRIVATE BAILEYS_HAS_OPUS=1)
+endif()
+baileys_integer_sanitize_sources(voip/test_voip_codec.cpp)
+add_test(NAME voip_codec COMMAND test_voip_codec)
+add_executable(test_voip_relay voip/test_voip_relay.cpp)
+target_link_libraries(test_voip_relay PRIVATE baileys-cpp GTest::gtest_main)
+target_include_directories(test_voip_relay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})  # socket_compat.h
+add_test(NAME voip_relay COMMAND test_voip_relay)
+add_executable(test_voip_call voip/test_voip_call.cpp)
+target_link_libraries(test_voip_call PRIVATE baileys-cpp ixwebsocket GTest::gtest_main)  # fake server
+target_include_directories(test_voip_call PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME voip_call COMMAND test_voip_call)
+set_tests_properties(voip_call PROPERTIES TIMEOUT 120)
+add_executable(test_voip_h264 voip/test_voip_h264.cpp)
+target_link_libraries(test_voip_h264 PRIVATE baileys-cpp GTest::gtest_main)
+target_compile_definitions(test_voip_h264 PRIVATE WA_VOIP_VECTORS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/voip/vectors")
+baileys_integer_sanitize_sources(voip/test_voip_h264.cpp)
+add_test(NAME voip_h264 COMMAND test_voip_h264)
+add_executable(test_voip_media voip/test_voip_media.cpp)
+target_link_libraries(test_voip_media PRIVATE baileys-cpp GTest::gtest_main)
+target_include_directories(test_voip_media PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})  # socket_compat.h
+add_test(NAME voip_media COMMAND test_voip_media)
+set_tests_properties(voip_media PROPERTIES TIMEOUT 300)
+
+# ------------------------------------------------------- runtime safety
+add_executable(test_wrapping test_wrapping.cpp)
+target_link_libraries(test_wrapping PRIVATE baileys-cpp GTest::gtest_main)
+baileys_integer_sanitize_sources(test_wrapping.cpp)
+add_test(NAME wrapping COMMAND test_wrapping)
+
+# Sanitizer canaries (cmake/Sanitizers.cmake): each mode must catch its
+# planted bug, otherwise the instrumented build is not what it claims to be.
+if(BAILEYS_SANITIZE)
+  add_executable(sanitizer_canaries sanitizer_canaries.cpp sanitizer_canary_integer.cpp)
+  baileys_integer_sanitize_sources(sanitizer_canary_integer.cpp)
+  set(_canaries "")
+  if(BAILEYS_SANITIZE MATCHES "address")
+    list(APPEND _canaries "heap-overflow|AddressSanitizer: heap-buffer-overflow")
+  endif()
+  if(BAILEYS_SANITIZE MATCHES "undefined")
+    list(APPEND _canaries "signed-overflow|signed integer overflow"
+                          "float-cast|is outside the range of representable values")
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+      list(APPEND _canaries "unsigned-wrap|unsigned integer overflow")
+    endif()
+  endif()
+  if(BAILEYS_SANITIZE MATCHES "thread")
+    list(APPEND _canaries "race|ThreadSanitizer: data race")
+  endif()
+  foreach(_c IN LISTS _canaries)
+    string(REPLACE "|" ";" _parts "${_c}")
+    list(GET _parts 0 _mode)
+    list(GET _parts 1 _regex)
+    add_test(NAME canary_${_mode} COMMAND sanitizer_canaries ${_mode})
+    set_tests_properties(canary_${_mode} PROPERTIES PASS_REGULAR_EXPRESSION "${_regex}" LABELS canary)
+  endforeach()
+endif()
+
+add_subdirectory(fuzz)
+add_subdirectory(sctp)
+baileys_sanitizer_test_env()

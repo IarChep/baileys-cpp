@@ -14,6 +14,7 @@
 #include "types/message.h"
 #include "utils/cache_store.h"
 #include "utils/video_thumbnail.h"
+#include "voip/call.h"
 
 namespace wa::utils {
 class MediaCache;
@@ -165,6 +166,9 @@ struct Config {
   // (worker, timers, WebSocket I/O), instead of the process-wide
   // log::setSink. Levels still come from log::setLevel / WA_LOG_LEVEL.
   log::Sink logger;
+
+  // 1:1 calls (socket/calls.h): off by default, the socket then treats <call> like Baileys.
+  voip::CallOptions calls;
 };
 
 }  // namespace wa::auth

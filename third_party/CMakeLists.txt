@@ -64,6 +64,13 @@ set_target_properties(monocypher PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(stb STATIC stb_impl.c)
 target_include_directories(stb SYSTEM PUBLIC stb)
 set_target_properties(stb PROPERTIES POSITION_INDEPENDENT_CODE ON)
+# stb_image_write's JPEG bit writer keeps its bit buffer in an int and shifts
+# the consumed bits out the top (`bitBuf <<= 8`), which UBSan's shift-base
+# check reports; only the low 24 bits are ever used. Not our code (submodule):
+# that one check is off for this unit only.
+if(BAILEYS_SANITIZE STREQUAL "address,undefined")
+  target_compile_options(stb PRIVATE -fno-sanitize=shift-base)
+endif()
 
 # --- opus: decoder for voice-note waveforms (Ogg/Opus). Optional.
 if(BAILEYS_WITH_OPUS)

@@ -1,0 +1,3 @@
+# The toolchain whatsapp-rust pins at this revision.
+[toolchain]
+channel = "nightly-2026-06-16"

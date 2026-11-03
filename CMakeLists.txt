@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 project(baileys-cpp VERSION 0.1.0 LANGUAGES C CXX)
-set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)  # for editor/clangd IntelliSense
 
@@ -79,6 +79,10 @@ endfunction()
 # mbedTLS configuration additions (threading): must be the same in every
 # translation unit that sees mbedTLS structs, so it is set for all targets.
 add_compile_definitions(MBEDTLS_USER_CONFIG_FILE="${CMAKE_CURRENT_SOURCE_DIR}/third_party/mbedtls_user_config.h")
+# Sanitizer / fuzzing modes (tools/check.sh): set before third_party so the
+# in-tree dependencies are instrumented too.
+include(cmake/Sanitizers.cmake)
+include(cmake/Fuzzing.cmake)
 add_subdirectory(third_party)
 
 # ------------------------------------------------------------------ library
@@ -95,6 +99,19 @@ target_link_libraries(wa_proto PUBLIC protobuf::libprotobuf)
 # CMake's FindProtobuf version keeps the source subdir (-> build/proto/...).
 target_include_directories(wa_proto PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}>
   $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/proto>)
+
+# SCTP for WebRTC data channels (VoIP's relay link). Its own library: it needs
+# only mbedcrypto (no protobuf/zlib), so its tests run under MSan; linked into baileys-cpp.
+set(_baileys_sctp_src src/sctp/crc32c.cpp src/sctp/wire.cpp src/sctp/cookie.cpp src/sctp/association.cpp
+  src/sctp/tsn_tracker.cpp src/sctp/reassembly.cpp src/sctp/send_queue.cpp src/sctp/retransmit.cpp
+  src/sctp/datachannel.cpp src/sctp/adapters.cpp)
+add_library(baileys_sctp STATIC ${_baileys_sctp_src})
+target_include_directories(baileys_sctp PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>)
+set_target_properties(baileys_sctp PROPERTIES POSITION_INDEPENDENT_CODE ON)
+target_link_libraries(baileys_sctp PRIVATE mbedcrypto)  # cookie HMAC, CSPRNG
+baileys_set_warnings(baileys_sctp)
+baileys_integer_sanitize_sources(${_baileys_sctp_src})
+add_subdirectory(src/voip/mlow)
 
 set(BAILEYS_SOURCES
   # common: bytes/base64, JSON, logging, crypto primitives
@@ -126,7 +143,15 @@ set(BAILEYS_SOURCES
   src/socket/ws_client.cpp src/socket/socket.cpp src/socket/version.cpp src/socket/usync.cpp
   src/socket/chats.cpp src/socket/groups.cpp src/socket/newsletter.cpp src/socket/mex.cpp
   src/socket/messages_send.cpp src/socket/messages_recv.cpp src/socket/business.cpp
-  src/socket/communities.cpp)
+  src/socket/communities.cpp
+  src/socket/calls.cpp
+  # VoIP calls (meowcaller / whatsapp-rust port): key schedule, media, signaling
+  src/voip/keys.cpp src/voip/rtp.cpp src/voip/rtcp.cpp src/voip/stun.cpp src/voip/stanza.cpp src/voip/codec.cpp
+  src/voip/dtls.cpp src/voip/relay.cpp src/voip/call.cpp src/voip/media.cpp
+  src/voip/audio_io.cpp src/voip/h264.cpp)
+# Written for the integer sanitizers: intended wraps go through utils/wrapping.h.
+baileys_integer_sanitize_sources(src/voip/keys.cpp src/voip/rtp.cpp src/voip/rtcp.cpp src/voip/stun.cpp src/voip/stanza.cpp
+  src/voip/codec.cpp src/voip/media.cpp src/voip/h264.cpp)
 
 if(BAILEYS_SHARED)
   add_library(baileys-cpp SHARED ${BAILEYS_SOURCES} $<TARGET_OBJECTS:wa_proto>)
@@ -143,7 +168,7 @@ target_include_directories(baileys-cpp PUBLIC
   $<INSTALL_INTERFACE:include/baileys-cpp>)
 target_link_libraries(baileys-cpp
   PUBLIC protobuf::libprotobuf yyjson
-  PRIVATE mbedtls mbedx509 mbedcrypto monocypher ZLIB::ZLIB stb)
+  PRIVATE mbedtls mbedx509 mbedcrypto monocypher ZLIB::ZLIB stb baileys_sctp baileys_mlow)
 # Video thumbnails: Media Foundation on Windows, GStreamer when asked for.
 if(WIN32)
   target_sources(baileys-cpp PRIVATE src/utils/video_thumbnail_mf.cpp)
@@ -198,7 +223,7 @@ endif()
 
 if(BAILEYS_INSTALL)
   include(GNUInstallDirs)
-  install(TARGETS baileys-cpp
+  install(TARGETS baileys-cpp baileys_sctp baileys_mlow
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
@@ -219,6 +244,24 @@ if(BAILEYS_BUILD_BENCH)
     message(FATAL_ERROR "BAILEYS_BUILD_BENCH needs BAILEYS_BUILD_TESTS (IXWebSocket)")
   endif()
   add_subdirectory(bench)
+endif()
+
+# Reference SCTP stack for src/sctp's interop/differential tests and
+# benchmarks (never linked into the library): usrsctp, fetched at a pinned commit.
+option(BAILEYS_SCTP_REFERENCE_TESTS "Test and benchmark src/sctp against usrsctp (fetches it)" OFF)
+if(BAILEYS_SCTP_REFERENCE_TESTS)
+  include(FetchContent)
+  set(sctp_build_programs OFF CACHE BOOL "" FORCE)
+  set(sctp_werror OFF CACHE BOOL "" FORCE)
+  set(sctp_debug OFF CACHE BOOL "" FORCE)
+  set(sctp_inet OFF CACHE BOOL "" FORCE)
+  set(sctp_inet6 OFF CACHE BOOL "" FORCE)
+  set(sctp_build_shared_lib OFF CACHE BOOL "" FORCE)
+  FetchContent_Declare(usrsctp
+    GIT_REPOSITORY https://github.com/sctplab/usrsctp.git
+    GIT_TAG c625e21950600460cb5c6075616eb1622df2b06a  # 0.9.5.0+, 2026-10-07
+    EXCLUDE_FROM_ALL SYSTEM)
+  FetchContent_MakeAvailable(usrsctp)
 endif()
 
 if(BAILEYS_BUILD_TESTS)

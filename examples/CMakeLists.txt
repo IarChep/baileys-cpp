@@ -18,7 +18,8 @@ foreach(example
     channels          # newsletters: info/follow/messages/react/create
     chat_tools        # archive/pin/mute/read/block (app-state sync)
     business_catalog  # business profile, catalog pages, add a product
-    profile)          # name/about/picture/privacy
+    profile           # name/about/picture/privacy
+    call_bot)         # voice calls: answer or dial, play a WAV, record the peer
   add_executable(${example} ${example}.cpp)
   target_link_libraries(${example} PRIVATE example_common)
 endforeach()

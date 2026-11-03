@@ -1202,7 +1202,25 @@ void MessagesRecvSocket::handlePrivacyTokenNotification(const BinaryNode& n) {
 
 // ============================================================== <call>, <ack>
 
+void MessagesRecvSocket::setCallInterceptor(std::function<bool(const BinaryNode&)> interceptor) {
+  std::lock_guard<std::mutex> lk(callInterceptorMtx_);
+  callInterceptor_ = std::move(interceptor);
+}
+
 void MessagesRecvSocket::handleCall(const BinaryNode& n) {
+  std::function<bool(const BinaryNode&)> intercept;
+  {
+    std::lock_guard<std::mutex> lk(callInterceptorMtx_);
+    intercept = callInterceptor_;  // a copy: the interceptor may replace itself
+  }
+  bool acked = false;
+  if (intercept) {
+    try {
+      acked = intercept(n);
+    } catch (const std::exception& e) {
+      log::error(std::string("call interceptor: ") + e.what());
+    }
+  }
   try {
     const auto& kids = binary::getAllChildren(n);
     if (kids.empty()) throw WaError("Missing call info in call node");
@@ -1241,6 +1259,7 @@ void MessagesRecvSocket::handleCall(const BinaryNode& n) {
   } catch (const std::exception& e) {
     log::error(std::string("error in handling call: ") + e.what());
   }
+  if (acked) return;
   try {
     sendMessageAck(n);
   } catch (const std::exception& e) {

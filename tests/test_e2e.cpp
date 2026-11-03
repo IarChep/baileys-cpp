@@ -384,49 +384,6 @@ TEST(E2E, ReceivesMessagesReceiptsNotificationsAndCalls) {
 
 // ---------------------------------------------------------------- M2d: sending
 
-namespace {
-
-// A contact whose pre-key bundle the fake server hands out.
-struct BundlePeer : Peer {
-  BundlePeer() {
-    // signed pre-key only: every forced session refresh stays decryptable
-    keys.setOne(auth::KeyType::PreKey, "1", auth::encodeKeyPair(crypto::generateKeyPair()));
-  }
-  std::vector<BinaryNode> bundle() const {
-    auto be = [](uint32_t v, size_t n) { return binary::encodeBigEndian(v, n); };
-    return {
-        binary::node("registration", {}, be(creds.registrationId, 4)),
-        binary::node("type", {}, Bytes{5}),
-        binary::node("identity", {}, creds.signedIdentityKey.pub),
-        binary::node("skey", {},
-                     std::vector<BinaryNode>{binary::node("id", {}, be(creds.signedPreKey.keyId, 3)),
-                                             binary::node("value", {}, creds.signedPreKey.keyPair.pub),
-                                             binary::node("signature", {}, creds.signedPreKey.signature)}),
-    };
-  }
-  // Decrypts this peer's <to> entry of an outgoing <message>.
-  proto::Message open(const BinaryNode& stanza, const std::string& myJid, const std::string& fromJid) {
-    const BinaryNode* parts = binary::getChild(stanza, "participants");
-    EXPECT_TRUE(parts);
-    if (!parts) return {};
-    for (const BinaryNode* to : binary::getChildren(*parts, "to")) {
-      if (binary::attrOr(*to, "jid") != myJid) continue;
-      const BinaryNode* enc = binary::getChild(*to, "enc");
-      return decode(repo.decryptMessage(fromJid, binary::attrOr(*enc, "type"), std::get<Bytes>(enc->content)));
-    }
-    ADD_FAILURE() << "no <to jid=" << myJid << "> in " << binary::toString(stanza);
-    return {};
-  }
-  static proto::Message decode(const Bytes& padded) {
-    const Bytes plain = utils::unpadRandomMax16(padded);
-    proto::Message m;
-    EXPECT_TRUE(m.ParseFromArray(plain.data(), static_cast<int>(plain.size())));
-    return m;
-  }
-};
-
-}  // namespace
-
 TEST(E2E, SendsMessagesToContactsAndGroupsAndResendsOnRetry) {
   FakeWaServer server(Scenario::Normal);
   const auto folder = tempDir("wa_e2e_send");
