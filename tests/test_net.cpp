@@ -274,14 +274,14 @@ utils::HttpResult get(const std::string& url, utils::HttpOptions o = {}) {
 // ================================================================= URLs
 
 TEST(Net, ParsesUrls) {
-  net::Url u = net::parseUrl("wss://web.whatsapp.com/ws/chat?ED=x#frag");
+  net::Url u = net::parseUrl("wss://web.whatsapp.com/ws/chat?ED=x#frag").value();
   EXPECT_EQ(u.scheme, "wss");
   EXPECT_EQ(u.host, "web.whatsapp.com");
   EXPECT_EQ(u.port, 443);
   EXPECT_EQ(u.target, "/ws/chat?ED=x");
   EXPECT_EQ(net::hostHeader(u), "web.whatsapp.com");
 
-  u = net::parseUrl("SOCKS5H://us%40er:p%3Ass@[::1]:1081");
+  u = net::parseUrl("SOCKS5H://us%40er:p%3Ass@[::1]:1081").value();
   EXPECT_EQ(u.scheme, "socks5h");
   EXPECT_EQ(u.host, "::1");
   EXPECT_EQ(u.port, 1081);
@@ -290,16 +290,17 @@ TEST(Net, ParsesUrls) {
   EXPECT_EQ(u.target, "/");
   EXPECT_EQ(net::hostHeader(u), "[::1]:1081");
 
-  u = net::parseUrl("http://h:8080?q=1");
+  u = net::parseUrl("http://h:8080?q=1").value();
   EXPECT_EQ(u.port, 8080);
   EXPECT_EQ(u.target, "/?q=1");
   EXPECT_EQ(net::hostHeader(u), "h:8080");
-  EXPECT_EQ(net::parseUrl("socks4://proxy").port, 1080);
+  EXPECT_EQ(net::parseUrl("socks4://proxy").value().port, 1080);
 
-  EXPECT_THROW((void)net::parseUrl("no-scheme"), net::NetError);
-  EXPECT_THROW((void)net::parseUrl("http://:80/"), net::NetError);
-  EXPECT_THROW((void)net::parseUrl("http://h:99999/"), net::NetError);
-  EXPECT_THROW((void)net::parseUrl("ftp://h/"), net::NetError);  // no default port
+  for (const char* bad : {"no-scheme", "http://:80/", "http://h:99999/", "ftp://h/" /* no default port */}) {
+    auto r = net::parseUrl(bad);
+    ASSERT_FALSE(r) << bad;
+    EXPECT_EQ(r.error().statusCode, net::kNetBadInput) << bad;
+  }
 }
 
 // ================================================================= HTTP

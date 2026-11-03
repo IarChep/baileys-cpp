@@ -122,7 +122,7 @@ std::string errorText(int err) {
   return (s.empty() ? std::string("socket error") : s) + " (" + std::to_string(err) + ")";
 }
 
-std::vector<Address> resolve(const std::string& host, uint16_t port, Family family) {
+Result<std::vector<Address>> resolve(const std::string& host, uint16_t port, Family family) {
   startup();
   addrinfo hints{};
   hints.ai_family = familyOf(family);
@@ -133,7 +133,7 @@ std::vector<Address> resolve(const std::string& host, uint16_t port, Family fami
   for (const addrinfo* a = rc == 0 ? list : nullptr; a; a = a->ai_next)
     if (a->ai_family == AF_INET || a->ai_family == AF_INET6) out.push_back(fromSockaddr(a->ai_addr));
   if (list) ::freeaddrinfo(list);
-  if (out.empty()) throw NetError("cannot resolve " + host + ": " + (rc ? errorText(rc) : "no address"));
+  if (out.empty()) return netError("cannot resolve " + host + ": " + (rc ? errorText(rc) : "no address"));
   return out;
 }
 

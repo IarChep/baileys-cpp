@@ -44,13 +44,10 @@ TEST(Sockets, ConnectToClosedPortFailsFast) {
   // ~0.5 s apart, so "fast" is well under the 10 s deadline, not instant. On
   // NT 6.3 a WSAPoll-based wait would never see the refusal and time out.
   const auto t0 = std::chrono::steady_clock::now();
-  std::string what;
-  try {
-    (void)connect("127.0.0.1", port, false, ConnectOptions{}, deadlineIn(10000));
-  } catch (const NetError& e) {
-    what = e.what();
-  }
-  EXPECT_FALSE(what.empty());
+  auto refused = connect("127.0.0.1", port, false, ConnectOptions{}, deadlineIn(10000));
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().data, "net");
+  const std::string what = refused.error().what();
   EXPECT_EQ(what.find("timed out"), std::string::npos) << what;
   EXPECT_LT(std::chrono::steady_clock::now() - t0, std::chrono::seconds(5));
 }
@@ -71,13 +68,13 @@ TEST(Sockets, ParseIp) {
 }
 
 TEST(Sockets, Resolve) {
-  const auto addrs = sock::resolve("127.0.0.1", 443, sock::Family::Any);
+  const auto addrs = sock::resolve("127.0.0.1", 443, sock::Family::Any).value();
   ASSERT_FALSE(addrs.empty());
   EXPECT_EQ(addrs.front().family, sock::Family::V4);
   EXPECT_EQ(addrs.front().ip[0], 127);
   EXPECT_EQ(addrs.front().port, 443);
-  for (const auto& a : sock::resolve("localhost", 80, sock::Family::V4)) EXPECT_EQ(a.family, sock::Family::V4);
-  EXPECT_THROW((void)sock::resolve("no-such-host.invalid", 80, sock::Family::Any), NetError);
+  for (const auto& a : sock::resolve("localhost", 80, sock::Family::V4).value()) EXPECT_EQ(a.family, sock::Family::V4);
+  EXPECT_FALSE(sock::resolve("no-such-host.invalid", 80, sock::Family::Any));
 }
 
 TEST(Sockets, WakePairWakesPoll) {
@@ -100,21 +97,21 @@ TEST(Sockets, LoopbackRoundTrip) {
   uint16_t port = 0;
   const int l = listenPlain(port);
   ASSERT_GE(l, 0);
-  auto client = connect("127.0.0.1", port, false, ConnectOptions{}, deadlineIn(2000));
+  auto client = connect("127.0.0.1", port, false, ConnectOptions{}, deadlineIn(2000)).value();
   const int s = static_cast<int>(::accept(l, nullptr, nullptr));
   ASSERT_GE(s, 0);
   const uint8_t hello[] = {'h', 'i'};
-  writeAll(*client, hello, deadlineIn(2000));
+  ASSERT_TRUE(writeAll(*client, hello, deadlineIn(2000)));
   char buf[8] = {};
   EXPECT_EQ(nettest::recvSome(s, buf, sizeof buf), 2);
   EXPECT_EQ(std::string(buf, 2), "hi");
   // and back, through the backend's recv + poll
   EXPECT_EQ(nettest::sendSome(s, "ok", 2), 2);
   uint8_t in[8] = {};
-  EXPECT_EQ(readSome(*client, in, deadlineIn(2000)), 2u);
+  EXPECT_EQ(readSome(*client, in, deadlineIn(2000)).value(), 2u);
   EXPECT_EQ(std::string(reinterpret_cast<char*>(in), 2), "ok");
   nettest::closeSock(s);
-  EXPECT_EQ(readSome(*client, in, deadlineIn(2000)), 0u);  // end of stream
+  EXPECT_EQ(readSome(*client, in, deadlineIn(2000)).value(), 0u);  // end of stream
   nettest::closeSock(l);
 }
 

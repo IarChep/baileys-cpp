@@ -50,7 +50,7 @@ struct DtlsSession::State {
     mbedtls_x509_crt_init(&cert);
     mbedtls_pk_init(&key);
     try {
-      net::initPsaOnce();  // also builds mbedTLS's cipher-suite list, which races when lazy
+      orThrow(net::initPsaOnce());  // also builds mbedTLS's cipher-suite list, which races when lazy
     } catch (const std::exception&) {
       return;
     }

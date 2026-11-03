@@ -8,7 +8,7 @@
 //   posix   sockets_posix.cpp  - BSD sockets + poll() (Linux, Android, macOS, BSD)
 //   win32   sockets_win32.cpp  - Winsock 2 + select() (Windows NT 6.3+, WP8.1 too)
 //   <path>  your own .cpp, compiled into baileys-cpp in place of those: it can
-//           include "net/sockets.h" and "net/net.h" (for NetError)
+//           include "net/sockets.h" and "net/net.h" (for netError)
 // tests/test_sockets.cpp is what a backend has to pass.
 //
 // The contract, for every backend:
@@ -26,6 +26,8 @@
 #include <optional>
 #include <string>
 #include <vector>
+
+#include "wa_error.h"
 
 namespace wa::net::sock {
 
@@ -58,8 +60,8 @@ struct Address {
 };
 
 // The addresses of `host` (a name or a literal) for TCP, in the resolver's
-// order; `family` Any: both. Throws NetError when there are none.
-[[nodiscard]] std::vector<Address> resolve(const std::string& host, uint16_t port, Family family);
+// order; `family` Any: both. An error ("net") when there are none.
+[[nodiscard]] Result<std::vector<Address>> resolve(const std::string& host, uint16_t port, Family family);
 // `text` as an IPv4 or IPv6 literal ("10.0.0.1", "::1"); nullopt for a name.
 [[nodiscard]] std::optional<Address> parseIp(const std::string& text) noexcept;
 

@@ -266,16 +266,16 @@ std::string errorText(int err) {
 
 // ------------------------------------------------------------- addresses
 
-std::vector<Address> resolve(const std::string& host, uint16_t port, Family family) {
+Result<std::vector<Address>> resolve(const std::string& host, uint16_t port, Family family) {
   if (auto ip = parseIp(host)) {  // a literal needs no lookup
-    if (family != Family::Any && ip->family != family) throw NetError("cannot resolve " + host + ": wrong family");
+    if (family != Family::Any && ip->family != family) return netError("cannot resolve " + host + ": wrong family");
     ip->port = port;
     return {*ip};
   }
   TBuf<255> name;
-  if (!toDes(host, name)) throw NetError("cannot resolve " + host + ": name too long");
+  if (!toDes(host, name)) return netError("cannot resolve " + host + ": name too long");
   Net& n = net();
-  if (n.error != KErrNone) throw NetError("cannot resolve " + host + ": " + errorText(n.error));
+  if (n.error != KErrNone) return netError("cannot resolve " + host + ": " + errorText(n.error));
   RHostResolver resolver;
   TInt err;
   {
@@ -283,7 +283,7 @@ std::vector<Address> resolve(const std::string& host, uint16_t port, Family fami
     err = n.connection ? resolver.Open(n.server, KAfInet, KProtocolInetUdp, *n.connection)
                        : resolver.Open(n.server, KAfInet, KProtocolInetUdp);
   }
-  if (err != KErrNone) throw NetError("cannot resolve " + host + ": " + errorText(err));
+  if (err != KErrNone) return netError("cannot resolve " + host + ": " + errorText(err));
   std::vector<Address> out;
   TNameEntry result;
   TRequestStatus st;
@@ -296,7 +296,7 @@ std::vector<Address> resolve(const std::string& host, uint16_t port, Family fami
   }
   resolver.Close();
   // KErrNotFound ends the list; before any address it means "no such name".
-  if (out.empty()) throw NetError("cannot resolve " + host + ": " + errorText(err));
+  if (out.empty()) return netError("cannot resolve " + host + ": " + errorText(err));
   return out;
 }
 

@@ -42,10 +42,10 @@ uint16_t defaultPort(const std::string& scheme) {
 
 }  // namespace
 
-Url parseUrl(const std::string& url) {
+Result<Url> parseUrl(const std::string& url) {
   Url u;
   const size_t sep = url.find("://");
-  if (sep == std::string::npos || sep == 0) throw NetError("invalid URL (no scheme): " + url);
+  if (sep == std::string::npos || sep == 0) return netError("invalid URL (no scheme): " + url, kNetBadInput);
   u.scheme = lower(url.substr(0, sep));
   const size_t authStart = sep + 3;
   size_t authEnd = url.find_first_of("/?#", authStart);
@@ -61,10 +61,10 @@ Url parseUrl(const std::string& url) {
   std::string portStr;
   if (!authority.empty() && authority[0] == '[') {
     const size_t close = authority.find(']');
-    if (close == std::string::npos) throw NetError("invalid URL (IPv6 host): " + url);
+    if (close == std::string::npos) return netError("invalid URL (IPv6 host): " + url, kNetBadInput);
     u.host = authority.substr(1, close - 1);
     if (close + 1 < authority.size()) {
-      if (authority[close + 1] != ':') throw NetError("invalid URL (host): " + url);
+      if (authority[close + 1] != ':') return netError("invalid URL (host): " + url, kNetBadInput);
       portStr = authority.substr(close + 2);
     }
   } else {
@@ -72,17 +72,17 @@ Url parseUrl(const std::string& url) {
     u.host = authority.substr(0, colon);
     if (colon != std::string::npos) portStr = authority.substr(colon + 1);
   }
-  if (u.host.empty()) throw NetError("invalid URL (no host): " + url);
+  if (u.host.empty()) return netError("invalid URL (no host): " + url, kNetBadInput);
   if (!portStr.empty()) {
     const auto port = parseUint(portStr);
     if (!std::all_of(portStr.begin(), portStr.end(),
                      [](char c) { return std::isdigit(static_cast<unsigned char>(c)); }) ||
         !port || *port > 65535 || *port == 0)
-      throw NetError("invalid URL (port): " + url);
+      return netError("invalid URL (port): " + url, kNetBadInput);
     u.port = static_cast<uint16_t>(*port);
   } else {
     u.port = defaultPort(u.scheme);
-    if (!u.port) throw NetError("invalid URL (no port for scheme " + u.scheme + "): " + url);
+    if (!u.port) return netError("invalid URL (no port for scheme " + u.scheme + "): " + url, kNetBadInput);
   }
   std::string rest = url.substr(authEnd);
   if (const size_t hash = rest.find('#'); hash != std::string::npos) rest.resize(hash);
@@ -105,55 +105,52 @@ thread_local int tCancelFd = -1;
 CancelScope::CancelScope(int fd) noexcept : prev_(tCancelFd) { tCancelFd = fd; }
 CancelScope::~CancelScope() { tCancelFd = prev_; }
 
-bool waitFd(int fd, bool forWrite, Deadline deadline) {
+Result<bool> waitFd(int fd, bool forWrite, Deadline deadline) {
   for (;;) {
     const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count();
     if (left <= 0) return false;
     sock::PollFd p[2] = {{fd, forWrite ? sock::kWritable : sock::kReadable, 0}, {tCancelFd, sock::kReadable, 0}};
     const int rc = sock::poll(p, tCancelFd >= 0 ? 2 : 1, static_cast<int>(std::min<long long>(left, 1 << 30)));
     if (rc > 0) {
-      if (tCancelFd >= 0 && p[1].revents) throw NetError("cancelled");
+      if (tCancelFd >= 0 && p[1].revents) return netError("cancelled", kNetCancelled);
       return true;  // ready, or an error/hang-up the next call reports
     }
     if (rc < 0 && !sock::interrupted(sock::lastError()))
-      throw NetError("poll failed: " + sock::errorText(sock::lastError()));
+      return netError("poll failed: " + sock::errorText(sock::lastError()));
   }
 }
 
-size_t readSome(Stream& s, std::span<uint8_t> buf, Deadline deadline) {
+Result<bool> waitIo(Stream& s, Io status, Deadline deadline) {
+  if (status == Io::WantRead && s.hasPending()) return true;
+  return waitFd(s.fd(), status == Io::WantWrite, deadline);
+}
+
+Result<size_t> readSome(Stream& s, std::span<uint8_t> buf, Deadline deadline) {
   for (;;) {
-    const IoResult r = s.read(buf);
-    switch (r.status) {
-      case Io::Ok: return r.n;
-      case Io::Eof: return 0;
-      case Io::WantRead:
-        if (!s.hasPending() && !waitFd(s.fd(), false, deadline)) throw NetError("read timed out");
-        break;
-      case Io::WantWrite:
-        if (!waitFd(s.fd(), true, deadline)) throw NetError("read timed out");
-        break;
-    }
+    WA_TRY(r, s.read(buf));
+    if (r.status == Io::Ok) return r.n;
+    if (r.status == Io::Eof) return size_t{0};
+    WA_TRY(ready, waitIo(s, r.status, deadline));
+    if (!ready) return netError("read timed out", kNetTimeout);
   }
 }
 
-void writeAll(Stream& s, std::span<const uint8_t> data, Deadline deadline) {
+Result<void> writeAll(Stream& s, std::span<const uint8_t> data, Deadline deadline) {
   size_t off = 0;
   while (off < data.size()) {
-    const IoResult r = s.write(data.subspan(off));
-    switch (r.status) {
-      case Io::Ok: off += r.n; break;
-      case Io::Eof: throw NetError("connection closed while writing");
-      case Io::WantWrite:
-        if (!waitFd(s.fd(), true, deadline)) throw NetError("write timed out");
-        break;
-      case Io::WantRead:
-        if (!s.hasPending() && !waitFd(s.fd(), false, deadline)) throw NetError("write timed out");
-        break;
+    WA_TRY(r, s.write(data.subspan(off)));
+    if (r.status == Io::Ok) {
+      off += r.n;
+      continue;
     }
+    if (r.status == Io::Eof) return netError("connection closed while writing", kNetClosed);
+    WA_TRY(ready, waitIo(s, r.status, deadline));
+    if (!ready) return netError("write timed out", kNetTimeout);
   }
+  return {};
 }
 
-std::string resolveTlsCaFile(const std::string& configured) {
+Result<std::string> resolveTlsCaFile(const std::string& configured) {
   if (!configured.empty()) return configured;
   static const char* kBundles[] = {
       "/etc/ssl/certs/ca-certificates.crt",                 // Debian/Ubuntu/Alpine/Arch
@@ -165,7 +162,7 @@ std::string resolveTlsCaFile(const std::string& configured) {
   for (const char* path : kBundles) {
     if (std::filesystem::exists(path)) return path;
   }
-  throw NetError("no TLS CA bundle found: set Config::tlsCaFile to a PEM file or PEM text");
+  return netError("no TLS CA bundle found: set Config::tlsCaFile to a PEM file or PEM text", kNetBadInput);
 }
 
 // ------------------------------------------------------------------- TCP
@@ -179,26 +176,26 @@ class TcpStream final : public Stream {
   TcpStream(const TcpStream&) = delete;
   TcpStream& operator=(const TcpStream&) = delete;
 
-  IoResult read(std::span<uint8_t> buf) override {
+  Result<IoResult> read(std::span<uint8_t> buf) override {
     for (;;) {
       const long n = sock::recv(fd_, buf.data(), buf.size());
-      if (n > 0) return {static_cast<size_t>(n), Io::Ok};
-      if (n == 0) return {0, Io::Eof};
+      if (n > 0) return IoResult{static_cast<size_t>(n), Io::Ok};
+      if (n == 0) return IoResult{0, Io::Eof};
       const int err = sock::lastError();
       if (sock::interrupted(err)) continue;
-      if (sock::wouldBlock(err)) return {0, Io::WantRead};
-      throw NetError("recv failed: " + sock::errorText(err));
+      if (sock::wouldBlock(err)) return IoResult{0, Io::WantRead};
+      return netError("recv failed: " + sock::errorText(err), kNetClosed);
     }
   }
 
-  IoResult write(std::span<const uint8_t> data) override {
+  Result<IoResult> write(std::span<const uint8_t> data) override {
     for (;;) {
       const long n = sock::send(fd_, data.data(), data.size());
-      if (n >= 0) return {static_cast<size_t>(n), Io::Ok};
+      if (n >= 0) return IoResult{static_cast<size_t>(n), Io::Ok};
       const int err = sock::lastError();
       if (sock::interrupted(err)) continue;
-      if (sock::wouldBlock(err)) return {0, Io::WantWrite};
-      throw NetError("send failed: " + sock::errorText(err));
+      if (sock::wouldBlock(err)) return IoResult{0, Io::WantWrite};
+      return netError("send failed: " + sock::errorText(err), kNetClosed);
     }
   }
 
@@ -208,9 +205,10 @@ class TcpStream final : public Stream {
   int fd_;
 };
 
-std::unique_ptr<Stream> tcpConnect(const std::string& host, uint16_t port, Deadline deadline) {
+Result<std::unique_ptr<Stream>> tcpConnect(const std::string& host, uint16_t port, Deadline deadline) {
   std::string lastError = "no address";
-  for (const sock::Address& a : sock::resolve(host, port, sock::Family::Any)) {
+  WA_TRY(addresses, sock::resolve(host, port, sock::Family::Any));
+  for (const sock::Address& a : addresses) {
     const sock::Fd fd = sock::open(a.family);
     if (fd < 0) {
       lastError = sock::errorText(sock::lastError());
@@ -218,31 +216,34 @@ std::unique_ptr<Stream> tcpConnect(const std::string& host, uint16_t port, Deadl
     }
     int err = sock::connect(fd, a);
     if (sock::connectPending(err)) {
-      if (!waitFd(fd, true, deadline)) {
+      auto ready = waitFd(fd, true, deadline);
+      if (!ready || !*ready) {
         sock::close(fd);
-        throw NetError("connecting to " + host + ":" + std::to_string(port) + " timed out");
+        if (!ready) return std::unexpected(ready.error());
+        return netError("connecting to " + host + ":" + std::to_string(port) + " timed out", kNetTimeout);
       }
       err = sock::socketError(fd);
     }
     if (err == 0) {
       sock::setNoDelay(fd);
-      return std::make_unique<TcpStream>(fd);
+      return std::unique_ptr<Stream>(std::make_unique<TcpStream>(fd));
     }
     lastError = sock::errorText(err);
     sock::close(fd);
   }
-  throw NetError("cannot connect to " + host + ":" + std::to_string(port) + ": " + lastError);
+  return netError("cannot connect to " + host + ":" + std::to_string(port) + ": " + lastError);
 }
 
 // ---------------------------------------------------------------- proxies
 
-void readExact(Stream& s, uint8_t* buf, size_t len, Deadline deadline) {
+Result<void> readExact(Stream& s, uint8_t* buf, size_t len, Deadline deadline) {
   size_t off = 0;
   while (off < len) {
-    const size_t n = readSome(s, {buf + off, len - off}, deadline);
-    if (n == 0) throw NetError("proxy closed the connection");
+    WA_TRY(n, readSome(s, {buf + off, len - off}, deadline));
+    if (n == 0) return netError("proxy closed the connection", kNetClosed);
     off += n;
   }
+  return {};
 }
 
 std::string authority(const std::string& host, uint16_t port) {
@@ -250,7 +251,7 @@ std::string authority(const std::string& host, uint16_t port) {
 }
 
 // HTTP CONNECT tunnel (what Node's https-proxy-agent does).
-void httpConnect(Stream& s, const Url& proxy, const std::string& host, uint16_t port, Deadline deadline) {
+Result<void> httpConnect(Stream& s, const Url& proxy, const std::string& host, uint16_t port, Deadline deadline) {
   const std::string target = authority(host, port);
   std::string req = "CONNECT " + target + " HTTP/1.1\r\nHost: " + target + "\r\n";
   if (!proxy.user.empty() || !proxy.password.empty()) {
@@ -258,41 +259,42 @@ void httpConnect(Stream& s, const Url& proxy, const std::string& host, uint16_t 
     req += "Proxy-Authorization: Basic " + base64Encode(Bytes(cred.begin(), cred.end())) + "\r\n";
   }
   req += "\r\n";
-  writeAll(s, req, deadline);
+  WA_TRY_VOID(writeAll(s, req, deadline));
   // The reply has no body; read it byte by byte so nothing of the tunnel is consumed.
   std::string head;
   while (head.size() < 4 || head.compare(head.size() - 4, 4, "\r\n\r\n") != 0) {
-    if (head.size() > 16 * 1024) throw NetError("proxy reply too long");
+    if (head.size() > 16 * 1024) return netError("proxy reply too long");
     uint8_t c;
-    readExact(s, &c, 1, deadline);
+    WA_TRY_VOID(readExact(s, &c, 1, deadline));
     head += static_cast<char>(c);
   }
   const std::string statusLine = head.substr(0, head.find("\r\n"));
   const size_t sp = statusLine.find(' ');
   const int code = sp == std::string::npos ? 0 : std::atoi(statusLine.c_str() + sp + 1);
-  if (code < 200 || code >= 300) throw NetError("proxy refused CONNECT " + target + ": " + statusLine);
+  if (code < 200 || code >= 300) return netError("proxy refused CONNECT " + target + ": " + statusLine);
+  return {};
 }
 
-void socks5Connect(Stream& s, const Url& proxy, const std::string& host, uint16_t port, bool remoteDns,
+Result<void> socks5Connect(Stream& s, const Url& proxy, const std::string& host, uint16_t port, bool remoteDns,
                    Deadline deadline) {
   const bool auth = !proxy.user.empty() || !proxy.password.empty();
   const std::vector<uint8_t> hello = auth ? std::vector<uint8_t>{5, 2, 0, 2} : std::vector<uint8_t>{5, 1, 0};
-  writeAll(s, hello, deadline);
+  WA_TRY_VOID(writeAll(s, hello, deadline));
   uint8_t choice[2];
-  readExact(s, choice, 2, deadline);
-  if (choice[0] != 5) throw NetError("not a SOCKS5 proxy");
+  WA_TRY_VOID(readExact(s, choice, 2, deadline));
+  if (choice[0] != 5) return netError("not a SOCKS5 proxy");
   if (choice[1] == 2) {  // RFC 1929 username/password
-    if (proxy.user.size() > 255 || proxy.password.size() > 255) throw NetError("SOCKS5 credentials too long");
+    if (proxy.user.size() > 255 || proxy.password.size() > 255) return netError("SOCKS5 credentials too long", kNetBadInput);
     std::vector<uint8_t> req{1, static_cast<uint8_t>(proxy.user.size())};
     req.insert(req.end(), proxy.user.begin(), proxy.user.end());
     req.push_back(static_cast<uint8_t>(proxy.password.size()));
     req.insert(req.end(), proxy.password.begin(), proxy.password.end());
-    writeAll(s, req, deadline);
+    WA_TRY_VOID(writeAll(s, req, deadline));
     uint8_t res[2];
-    readExact(s, res, 2, deadline);
-    if (res[1] != 0) throw NetError("SOCKS5 proxy rejected the credentials");
+    WA_TRY_VOID(readExact(s, res, 2, deadline));
+    if (res[1] != 0) return netError("SOCKS5 proxy rejected the credentials");
   } else if (choice[1] != 0) {
-    throw NetError(auth ? "SOCKS5 proxy accepts none of our auth methods" : "SOCKS5 proxy requires authentication");
+    return netError(auth ? "SOCKS5 proxy accepts none of our auth methods" : "SOCKS5 proxy requires authentication");
   }
 
   std::vector<uint8_t> req{5, 1, 0};
@@ -303,45 +305,45 @@ void socks5Connect(Stream& s, const Url& proxy, const std::string& host, uint16_
   if (const auto ip = sock::parseIp(host)) {
     pushAddress(*ip);
   } else if (remoteDns) {
-    if (host.size() > 255) throw NetError("host name too long for SOCKS5");
+    if (host.size() > 255) return netError("host name too long for SOCKS5", kNetBadInput);
     req.push_back(3);
     req.push_back(static_cast<uint8_t>(host.size()));
     req.insert(req.end(), host.begin(), host.end());
   } else {
-    const auto addrs = sock::resolve(host, port, sock::Family::Any);
+    WA_TRY(addrs, sock::resolve(host, port, sock::Family::Any));
     const auto v4 = std::find_if(addrs.begin(), addrs.end(),  // IPv4 first: more proxies support it
                                  [](const sock::Address& a) { return a.family == sock::Family::V4; });
     pushAddress(v4 != addrs.end() ? *v4 : addrs.front());
   }
   req.push_back(static_cast<uint8_t>(port >> 8));
   req.push_back(static_cast<uint8_t>(port & 0xff));
-  writeAll(s, req, deadline);
+  WA_TRY_VOID(writeAll(s, req, deadline));
 
   uint8_t res[4];
-  readExact(s, res, 4, deadline);
-  if (res[0] != 5) throw NetError("bad SOCKS5 reply");
+  WA_TRY_VOID(readExact(s, res, 4, deadline));
+  if (res[0] != 5) return netError("bad SOCKS5 reply");
   if (res[1] != 0) {
     static const char* kReasons[] = {"succeeded",           "general failure",       "not allowed by ruleset",
                                      "network unreachable", "host unreachable",      "connection refused",
                                      "TTL expired",         "command not supported", "address type not supported"};
     const std::string why = res[1] < 9 ? kReasons[res[1]] : "error " + std::to_string(res[1]);
-    throw NetError("SOCKS5 proxy could not connect to " + authority(host, port) + ": " + why);
+    return netError("SOCKS5 proxy could not connect to " + authority(host, port) + ": " + why);
   }
   size_t skip = 0;  // bound address + port
   if (res[3] == 1) skip = 4 + 2;
   else if (res[3] == 4) skip = 16 + 2;
   else if (res[3] == 3) {
     uint8_t n;
-    readExact(s, &n, 1, deadline);
+    WA_TRY_VOID(readExact(s, &n, 1, deadline));
     skip = n + 2u;
   } else {
-    throw NetError("bad SOCKS5 reply address type");
+    return netError("bad SOCKS5 reply address type");
   }
   std::vector<uint8_t> rest(skip);
-  readExact(s, rest.data(), rest.size(), deadline);
+  return readExact(s, rest.data(), rest.size(), deadline);
 }
 
-void socks4Connect(Stream& s, const Url& proxy, const std::string& host, uint16_t port, bool socks4a,
+Result<void> socks4Connect(Stream& s, const Url& proxy, const std::string& host, uint16_t port, bool socks4a,
                    Deadline deadline) {
   std::vector<uint8_t> req{4, 1, static_cast<uint8_t>(port >> 8), static_cast<uint8_t>(port & 0xff)};
   sock::Address v4{};
@@ -352,7 +354,8 @@ void socks4Connect(Stream& s, const Url& proxy, const std::string& host, uint16_
     sendHost = true;
     v4.ip[3] = 1;  // 4a: 0.0.0.1, "resolve the name below"
   } else {
-    v4 = sock::resolve(host, port, sock::Family::V4).front();
+    WA_TRY(addrs, sock::resolve(host, port, sock::Family::V4));
+    v4 = addrs.front();
   }
   req.insert(req.end(), v4.ip, v4.ip + 4);
   req.insert(req.end(), proxy.user.begin(), proxy.user.end());
@@ -361,41 +364,48 @@ void socks4Connect(Stream& s, const Url& proxy, const std::string& host, uint16_
     req.insert(req.end(), host.begin(), host.end());
     req.push_back(0);
   }
-  writeAll(s, req, deadline);
+  WA_TRY_VOID(writeAll(s, req, deadline));
   uint8_t res[8];
-  readExact(s, res, 8, deadline);
+  WA_TRY_VOID(readExact(s, res, 8, deadline));
   if (res[1] != 0x5a)
-    throw NetError("SOCKS4 proxy could not connect to " + authority(host, port) + " (code " + std::to_string(res[1]) +
-                   ")");
+    return netError("SOCKS4 proxy could not connect to " + authority(host, port) + " (code " +
+                    std::to_string(res[1]) + ")");
+  return {};
 }
 
 }  // namespace
 
-std::unique_ptr<Stream> connect(const std::string& host, uint16_t port, bool tls, const ConnectOptions& opts,
-                                Deadline deadline) {
+Result<std::unique_ptr<Stream>> connect(const std::string& host, uint16_t port, bool tls, const ConnectOptions& opts,
+                                        Deadline deadline) {
   std::unique_ptr<Stream> s;
   if (opts.proxy.empty()) {
-    s = tcpConnect(host, port, deadline);
+    WA_TRY(direct, tcpConnect(host, port, deadline));
+    s = std::move(direct);
   } else {
-    const Url proxy = parseUrl(opts.proxy);
+    WA_TRY(proxy, parseUrl(opts.proxy));
     static const char* kSchemes[] = {"http", "https", "socks", "socks5", "socks5h", "socks4", "socks4a"};
     if (std::find(std::begin(kSchemes), std::end(kSchemes), proxy.scheme) == std::end(kSchemes))
-      throw NetError("unsupported proxy scheme: " + proxy.scheme);
-    s = tcpConnect(proxy.host, proxy.port, deadline);
+      return netError("unsupported proxy scheme: " + proxy.scheme, kNetBadInput);
+    WA_TRY(tunnel, tcpConnect(proxy.host, proxy.port, deadline));
+    s = std::move(tunnel);
     if (proxy.scheme == "http") {
-      httpConnect(*s, proxy, host, port, deadline);
+      WA_TRY_VOID(httpConnect(*s, proxy, host, port, deadline));
     } else if (proxy.scheme == "https") {
-      s = startTls(std::move(s), proxy.host, resolveTlsCaFile(opts.tlsCaFile), deadline);
-      httpConnect(*s, proxy, host, port, deadline);
+      WA_TRY(ca, resolveTlsCaFile(opts.tlsCaFile));
+      WA_TRY(secured, startTls(std::move(s), proxy.host, ca, deadline));
+      s = std::move(secured);
+      WA_TRY_VOID(httpConnect(*s, proxy, host, port, deadline));
     } else if (proxy.scheme == "socks5" || proxy.scheme == "socks5h" || proxy.scheme == "socks") {
-      socks5Connect(*s, proxy, host, port, proxy.scheme != "socks5", deadline);
-    } else if (proxy.scheme == "socks4" || proxy.scheme == "socks4a") {
-      socks4Connect(*s, proxy, host, port, proxy.scheme == "socks4a", deadline);
-    } else {
-      throw NetError("unsupported proxy scheme: " + proxy.scheme);
+      WA_TRY_VOID(socks5Connect(*s, proxy, host, port, proxy.scheme != "socks5", deadline));
+    } else {  // socks4, socks4a
+      WA_TRY_VOID(socks4Connect(*s, proxy, host, port, proxy.scheme == "socks4a", deadline));
     }
   }
-  if (tls) s = startTls(std::move(s), host, resolveTlsCaFile(opts.tlsCaFile), deadline);
+  if (tls) {
+    WA_TRY(ca, resolveTlsCaFile(opts.tlsCaFile));
+    WA_TRY(secured, startTls(std::move(s), host, ca, deadline));
+    s = std::move(secured);
+  }
   return s;
 }
 

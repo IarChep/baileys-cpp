@@ -36,7 +36,7 @@ class Reader {
   // false at end of stream
   bool fill() {
     uint8_t tmp[16 * 1024];
-    const size_t n = net::readSome(s_, tmp, net::deadlineIn(timeoutMs_));
+    const size_t n = orThrow(net::readSome(s_, tmp, net::deadlineIn(timeoutMs_)));
     if (n == 0) return false;
     buf_.append(reinterpret_cast<const char*>(tmp), n);
     return true;
@@ -49,8 +49,8 @@ class Reader {
         compact();
         return l;
       }
-      if (buf_.size() - pos_ > 64 * 1024) throw net::NetError("HTTP header line too long");
-      if (!fill()) throw net::NetError("connection closed in the HTTP response head");
+      if (buf_.size() - pos_ > 64 * 1024) throw WaError("HTTP header line too long", net::kNetFailed, "net");
+      if (!fill()) throw WaError("connection closed in the HTTP response head", net::kNetFailed, "net");
     }
   }
   // Up to `max` bytes (at least 1); empty at end of stream.
@@ -98,7 +98,7 @@ class Inflater {
       z_.next_out = reinterpret_cast<Bytef*>(tmp);
       z_.avail_out = sizeof tmp;
       const int rc = inflate(&z_, Z_NO_FLUSH);
-      if (rc != Z_OK && rc != Z_STREAM_END && rc != Z_BUF_ERROR) throw net::NetError("bad compressed HTTP body");
+      if (rc != Z_OK && rc != Z_STREAM_END && rc != Z_BUF_ERROR) throw WaError("bad compressed HTTP body", net::kNetFailed, "net");
       out.append(tmp, sizeof tmp - z_.avail_out);
       if (rc == Z_STREAM_END) done_ = true;
       if (rc == Z_BUF_ERROR) break;
@@ -169,7 +169,7 @@ bool isRedirect(int status) {
 
 }  // namespace
 
-std::string resolveTlsCaFile(const std::string& configured) { return net::resolveTlsCaFile(configured); }
+std::string resolveTlsCaFile(const std::string& configured) { return orThrow(net::resolveTlsCaFile(configured)); }
 
 HttpResult httpRequest(const std::string& method, const std::string& url, const std::string& body,
                        const HttpOptions& opts, const std::function<void(const std::string&)>& onChunk) {
@@ -178,15 +178,15 @@ HttpResult httpRequest(const std::string& method, const std::string& url, const 
   const int timeoutMs = opts.timeoutSecs * 1000;
   try {
     for (int redirects = 0;; ++redirects) {
-      const net::Url u = net::parseUrl(curUrl);
-      if (u.scheme != "http" && u.scheme != "https") throw net::NetError("unsupported URL scheme: " + u.scheme);
+      const net::Url u = orThrow(net::parseUrl(curUrl));
+      if (u.scheme != "http" && u.scheme != "https") throw WaError("unsupported URL scheme: " + u.scheme, net::kNetFailed, "net");
       net::ConnectOptions co;
       co.proxy = opts.proxy;
       co.tlsCaFile = opts.tlsCaFile;
       const std::string poolKey = u.scheme + "://" + net::hostHeader(u) + "|" + opts.proxy + "|" + opts.tlsCaFile;
       std::unique_ptr<net::Stream> s = opts.keepAlive ? takeIdle(poolKey) : nullptr;
       const bool reused = s != nullptr;
-      if (!s) s = net::connect(u.host, u.port, u.scheme == "https", co, net::deadlineIn(timeoutMs));
+      if (!s) s = orThrow(net::connect(u.host, u.port, u.scheme == "https", co, net::deadlineIn(timeoutMs)));
 
       std::string req = curMethod + " " + u.target + " HTTP/1.1\r\n";
       std::map<std::string, std::string> lowerNames;
@@ -210,11 +210,11 @@ HttpResult httpRequest(const std::string& method, const std::string& url, const 
       std::unique_ptr<Reader> reader;
       std::string firstLine;
       auto send = [&] {
-        net::writeAll(*s, req, net::deadlineIn(timeoutMs));
+        orThrow(net::writeAll(*s, req, net::deadlineIn(timeoutMs)));
         const std::string_view all(curBody);
         for (size_t at = 0; at < all.size();) {  // in pieces: each has its own deadline and reports progress
           const size_t n = std::min<size_t>(64 * 1024, all.size() - at);
-          net::writeAll(*s, all.substr(at, n), net::deadlineIn(timeoutMs));
+          orThrow(net::writeAll(*s, all.substr(at, n), net::deadlineIn(timeoutMs)));
           at += n;
           if (opts.onSent) opts.onSent(at, all.size());
         }
@@ -223,11 +223,11 @@ HttpResult httpRequest(const std::string& method, const std::string& url, const 
       };
       try {
         send();
-      } catch (const net::NetError&) {
+      } catch (const WaError& e) {
         // A reused connection the server closed meanwhile: once more on a new
         // one, when repeating the request is harmless.
-        if (!reused || (curMethod != "GET" && curMethod != "HEAD")) throw;
-        s = net::connect(u.host, u.port, u.scheme == "https", co, net::deadlineIn(timeoutMs));
+        if (e.data != "net" || !reused || (curMethod != "GET" && curMethod != "HEAD")) throw;
+        s = orThrow(net::connect(u.host, u.port, u.scheme == "https", co, net::deadlineIn(timeoutMs)));
         send();
       }
       Reader& r = *reader;
@@ -243,7 +243,7 @@ HttpResult httpRequest(const std::string& method, const std::string& url, const 
         firstResponse = false;
         const size_t sp = statusLine.find(' ');
         if (statusLine.rfind("HTTP/", 0) != 0 || sp == std::string::npos)
-          throw net::NetError("bad HTTP status line: " + statusLine.substr(0, 80));
+          throw WaError("bad HTTP status line: " + statusLine.substr(0, 80), net::kNetFailed, "net");
         status = std::atoi(statusLine.c_str() + sp + 1);
         for (std::string l = r.line(); !l.empty(); l = r.line()) {
           const size_t colon = l.find(':');
@@ -256,7 +256,7 @@ HttpResult httpRequest(const std::string& method, const std::string& url, const 
       } while (status >= 100 && status < 200);
 
       if (opts.followRedirects && isRedirect(status) && lowerHeaders.count("location")) {
-        if (redirects >= 10) throw net::NetError("too many redirects");
+        if (redirects >= 10) throw WaError("too many redirects", net::kNetFailed, "net");
         curUrl = resolveLocation(u, lowerHeaders["location"]);
         if (status == 303 || ((status == 301 || status == 302) && curMethod == "POST")) {
           curMethod = "GET";
@@ -289,7 +289,7 @@ HttpResult httpRequest(const std::string& method, const std::string& url, const 
         for (;;) {
           const std::string sizeLine = r.line();
           const auto chunk = parseUint(std::string_view(sizeLine).substr(0, sizeLine.find(';')), 16);
-          if (!chunk) throw net::NetError("bad chunk size: " + sizeLine.substr(0, 40));
+          if (!chunk) throw WaError("bad chunk size: " + sizeLine.substr(0, 40), net::kNetFailed, "net");
           const size_t size = *chunk;
           if (size == 0) {
             while (!r.line().empty()) {  // trailers
@@ -299,19 +299,19 @@ HttpResult httpRequest(const std::string& method, const std::string& url, const 
           size_t left = size;
           while (left > 0) {
             const std::string piece = r.some(left);
-            if (piece.empty()) throw net::NetError("connection closed in a chunked body");
+            if (piece.empty()) throw WaError("connection closed in a chunked body", net::kNetFailed, "net");
             left -= piece.size();
             deliver(piece);
           }
-          if (!r.line().empty()) throw net::NetError("bad chunked encoding");
+          if (!r.line().empty()) throw WaError("bad chunked encoding", net::kNetFailed, "net");
         }
       } else if (lowerHeaders.count("content-length")) {
         const auto length = parseUint(lowerHeaders["content-length"]);
-        if (!length) throw net::NetError("bad Content-Length: " + lowerHeaders["content-length"]);
+        if (!length) throw WaError("bad Content-Length: " + lowerHeaders["content-length"], net::kNetFailed, "net");
         size_t left = *length;
         while (left > 0) {
           const std::string piece = r.some(std::min<size_t>(left, 64 * 1024));
-          if (piece.empty()) throw net::NetError("connection closed before the end of the body");
+          if (piece.empty()) throw WaError("connection closed before the end of the body", net::kNetFailed, "net");
           left -= piece.size();
           deliver(piece);
         }

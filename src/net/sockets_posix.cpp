@@ -66,7 +66,7 @@ bool wouldBlock(int err) noexcept { return err == EAGAIN || err == EWOULDBLOCK; 
 bool connectPending(int err) noexcept { return err == EINPROGRESS; }
 std::string errorText(int err) { return std::strerror(err); }
 
-std::vector<Address> resolve(const std::string& host, uint16_t port, Family family) {
+Result<std::vector<Address>> resolve(const std::string& host, uint16_t port, Family family) {
   addrinfo hints{};
   hints.ai_family = familyOf(family);
   hints.ai_socktype = SOCK_STREAM;
@@ -76,7 +76,7 @@ std::vector<Address> resolve(const std::string& host, uint16_t port, Family fami
   for (const addrinfo* a = rc == 0 ? list : nullptr; a; a = a->ai_next)
     if (a->ai_family == AF_INET || a->ai_family == AF_INET6) out.push_back(fromSockaddr(a->ai_addr));
   if (list) ::freeaddrinfo(list);
-  if (out.empty()) throw NetError("cannot resolve " + host + ": " + (rc ? gai_strerror(rc) : "no address"));
+  if (out.empty()) return netError("cannot resolve " + host + ": " + (rc ? gai_strerror(rc) : "no address"));
   return out;
 }
 

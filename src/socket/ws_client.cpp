@@ -130,18 +130,18 @@ Bytes upgrade(net::Stream& s, const net::Url& u, const WsOptions& opts, net::Dea
   if (!opts.origin.empty()) req += "Origin: " + opts.origin + "\r\n";
   for (const auto& [k, v] : opts.headers) req += k + ": " + v + "\r\n";
   req += "\r\n";
-  net::writeAll(s, req, deadline);
+  orThrow(net::writeAll(s, req, deadline));
 
   std::string head;
   uint8_t buf[4096];
   size_t end;
   for (;;) {
-    const size_t n = net::readSome(s, buf, deadline);
-    if (n == 0) throw net::NetError("connection closed during the WebSocket handshake");
+    const size_t n = orThrow(net::readSome(s, buf, deadline));
+    if (n == 0) throw WaError("connection closed during the WebSocket handshake", net::kNetFailed, "net");
     head.append(reinterpret_cast<const char*>(buf), n);
     end = head.find("\r\n\r\n");
     if (end != std::string::npos) break;
-    if (head.size() > 64 * 1024) throw net::NetError("WebSocket handshake response too long");
+    if (head.size() > 64 * 1024) throw WaError("WebSocket handshake response too long", net::kNetFailed, "net");
   }
   Bytes rest(head.begin() + static_cast<long>(end) + 4, head.end());
   head.resize(end);
@@ -149,7 +149,7 @@ Bytes upgrade(net::Stream& s, const net::Url& u, const WsOptions& opts, net::Dea
   const std::string statusLine = head.substr(0, head.find("\r\n"));
   const size_t sp = statusLine.find(' ');
   const int status = sp == std::string::npos ? 0 : std::atoi(statusLine.c_str() + sp + 1);
-  if (status != 101) throw net::NetError("Unexpected server response: " + statusLine);
+  if (status != 101) throw WaError("Unexpected server response: " + statusLine, net::kNetFailed, "net");
   std::map<std::string, std::string> headers;
   size_t pos = head.find("\r\n");
   while (pos != std::string::npos && pos + 2 < head.size()) {
@@ -160,21 +160,21 @@ Bytes upgrade(net::Stream& s, const net::Url& u, const WsOptions& opts, net::Dea
     pos = next;
   }
   // RFC 6455 4.1: the client checks all of these
-  if (lower(headers["upgrade"]) != "websocket") throw net::NetError("WebSocket handshake: bad Upgrade header");
+  if (lower(headers["upgrade"]) != "websocket") throw WaError("WebSocket handshake: bad Upgrade header", net::kNetFailed, "net");
   if (lower(headers["connection"]).find("upgrade") == std::string::npos)
-    throw net::NetError("WebSocket handshake: bad Connection header");
+    throw WaError("WebSocket handshake: bad Connection header", net::kNetFailed, "net");
   if (headers["sec-websocket-accept"] != acceptKey(key))
-    throw net::NetError("WebSocket handshake: bad Sec-WebSocket-Accept");
+    throw WaError("WebSocket handshake: bad Sec-WebSocket-Accept", net::kNetFailed, "net");
   if (!headers["sec-websocket-extensions"].empty())  // none offered
-    throw net::NetError("WebSocket handshake: unrequested extension " + headers["sec-websocket-extensions"]);
+    throw WaError("WebSocket handshake: unrequested extension " + headers["sec-websocket-extensions"], net::kNetFailed, "net");
   if (!headers["sec-websocket-protocol"].empty())  // none offered
-    throw net::NetError("WebSocket handshake: unrequested subprotocol " + headers["sec-websocket-protocol"]);
+    throw WaError("WebSocket handshake: unrequested subprotocol " + headers["sec-websocket-protocol"], net::kNetFailed, "net");
   return rest;
 }
 
 }  // namespace
 
-std::string resolveTlsCaFile(const std::string& configured) { return net::resolveTlsCaFile(configured); }
+std::string resolveTlsCaFile(const std::string& configured) { return orThrow(net::resolveTlsCaFile(configured)); }
 
 WsClient::WsClient(std::string url, WsOptions opts) : url_(std::move(url)), opts_(std::move(opts)) {
   if (!net::sock::wakePair(wakeRead_, wakeWrite_)) throw std::runtime_error("cannot make the wake pair");
@@ -235,14 +235,14 @@ void WsClient::run() {
     {
       // close() during connect/handshake aborts it right away
       net::CancelScope cancel(wakeRead_);
-      if (stop_) throw net::NetError("closed before connecting");
-      const net::Url u = net::parseUrl(url_);
-      if (u.scheme != "ws" && u.scheme != "wss") throw net::NetError("not a WebSocket URL: " + url_);
+      if (stop_) throw WaError("closed before connecting", net::kNetFailed, "net");
+      const net::Url u = orThrow(net::parseUrl(url_));
+      if (u.scheme != "ws" && u.scheme != "wss") throw WaError("not a WebSocket URL: " + url_, net::kNetFailed, "net");
       const net::Deadline deadline = net::deadlineIn(opts_.connectTimeoutMs);
       net::ConnectOptions co;
       co.proxy = opts_.proxy;
       co.tlsCaFile = opts_.tlsCaFile;
-      stream = net::connect(u.host, u.port, u.scheme == "wss", co, deadline);
+      stream = orThrow(net::connect(u.host, u.port, u.scheme == "wss", co, deadline));
       rx = upgrade(*stream, u, opts_, deadline);
     }
     const ScopeExit detach([this] {  // send() stops touching the stream when it goes away
@@ -279,7 +279,7 @@ void WsClient::run() {
 
 net::Io WsClient::flushLocked(net::Stream& s) {
   while (outOff_ < out_.size()) {
-    const net::IoResult r = s.write({reinterpret_cast<const uint8_t*>(out_.data()) + outOff_, out_.size() - outOff_});
+    const net::IoResult r = orThrow(s.write({reinterpret_cast<const uint8_t*>(out_.data()) + outOff_, out_.size() - outOff_}));
     if (r.status != net::Io::Ok) return r.status;
     outOff_ += r.n;
   }
@@ -446,7 +446,7 @@ void WsClient::loop(net::Stream& s, Bytes rx) {
           moreToRead = true;
           break;
         }
-        const net::IoResult r = s.read(buf);
+        const net::IoResult r = orThrow(s.read(buf));
         if (r.status == net::Io::Ok) {
           const size_t before = out_.size();
           rx.insert(rx.end(), buf, buf + r.n);
@@ -480,7 +480,7 @@ void WsClient::loop(net::Stream& s, Bytes rx) {
           0, std::chrono::duration_cast<std::chrono::milliseconds>(closeDeadline - net::Clock::now()).count()));
     net::sock::PollFd fds[2] = {{s.fd(), events, 0}, {wakeRead_, net::sock::kReadable, 0}};
     const int rc = net::sock::poll(fds, 2, timeout);
-    if (rc < 0 && !net::sock::interrupted(net::sock::lastError())) throw net::NetError("poll failed");
+    if (rc < 0 && !net::sock::interrupted(net::sock::lastError())) throw WaError("poll failed", net::kNetFailed, "net");
     if (rc > 0 && fds[1].revents) net::sock::wakeDrain(wakeRead_);
   }
 }

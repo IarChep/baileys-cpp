@@ -352,7 +352,7 @@ cmake -B build -DBAILEYS_NET_BACKEND=platform/sockets_lwip.cpp   # relative to t
 ```
 
 The file is compiled into `baileys-cpp` itself, so it can include
-`"net/sockets.h"` and `"net/net.h"` (for `NetError`, which `resolve()` throws).
+`"net/sockets.h"` and `"net/net.h"` (for `netError`: `resolve()` returns a `wa::Result` and fails with it).
 
 **Symbian.** The backend waits on ESOCK's own select ioctl and an `RTimer`,
 and gives back any signal that is not its own, so it can be called from a
