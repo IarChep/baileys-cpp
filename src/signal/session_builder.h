@@ -33,7 +33,7 @@ class SessionBuilder {
   // Starts an outgoing session from the peer's bundle and stores it.
   // Unlike libsignal-node (which skips it), the signed-prekey signature is
   // verified, as X3DH requires; WhatsApp bundles are always signed.
-  [[nodiscard]] Result<void> initOutgoing(const PreKeyBundle& device);
+  Result<void> initOutgoing(const PreKeyBundle& device);
 
   // Adds the session described by an incoming PreKeySignalMessage to `record`.
   // Returns the one-time prekey id it consumed (0 = none), or nullopt when the
@@ -42,7 +42,7 @@ class SessionBuilder {
                                                              const proto::PreKeySignalMessage& message);
 
   // Exposed for SessionCipher's ratchet steps and for tests.
-  [[nodiscard]] static Result<void> calculateSendingRatchet(SessionEntry& session, const Bytes& remoteKey);
+  static Result<void> calculateSendingRatchet(SessionEntry& session, const Bytes& remoteKey);
 
  private:
   Result<SessionEntry> initSession(bool isInitiator, const std::optional<KeyPair>& ourEphemeralKey,

@@ -20,8 +20,27 @@ struct WaError : std::runtime_error {
   std::string data;  // optional context (the error node as text, or a kind tag such as "net")
 };
 
+// Result<void> is the one Result a caller may drop: an action that only reports
+// success or failure can be fired and forgotten. libstdc++ marks std::expected
+// itself [[nodiscard]], so the void case is a plain subclass without the mark;
+// Results carrying a value stay [[nodiscard]].
+class VoidResult : public std::expected<void, WaError> {
+ public:
+  using std::expected<void, WaError>::expected;
+  VoidResult() = default;
+  VoidResult(std::expected<void, WaError> r) : std::expected<void, WaError>(std::move(r)) {}
+};
+
 template <class T>
-using Result = std::expected<T, WaError>;
+struct ResultOf {
+  using type = std::expected<T, WaError>;
+};
+template <>
+struct ResultOf<void> {
+  using type = VoidResult;
+};
+template <class T>
+using Result = typename ResultOf<T>::type;
 
 // return wa::fail("why", 404);
 [[nodiscard]] inline std::unexpected<WaError> fail(const std::string& message, int code = 500, std::string data = {}) {
@@ -31,9 +50,12 @@ using Result = std::expected<T, WaError>;
 // ponytail: transitional bridge for callers not converted yet (API unification plan, Part B);
 // deleted with the last of them.
 template <class T>
-T orThrow(Result<T> r) {
+T orThrow(std::expected<T, WaError> r) {
   if (!r) throw std::move(r).error();
   if constexpr (!std::is_void_v<T>) return *std::move(r);
+}
+inline void orThrow(VoidResult r) {
+  if (!r) throw std::move(r).error();
 }
 
 }  // namespace wa

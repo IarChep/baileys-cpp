@@ -23,8 +23,8 @@ class SessionCipher {
   [[nodiscard]] Result<EncryptResult> encrypt(const Bytes& data);
   [[nodiscard]] Result<Bytes> decryptWhisperMessage(const Bytes& data);
   [[nodiscard]] Result<Bytes> decryptPreKeyWhisperMessage(const Bytes& data);
-  bool hasOpenSession();
-  void closeOpenSession();
+  [[nodiscard]] Result<bool> hasOpenSession();
+  Result<void> closeOpenSession();
 
   std::string toString() const { return "<SessionCipher(" + addr_.toString() + ")>"; }
 
@@ -34,8 +34,8 @@ class SessionCipher {
     Bytes plaintext;
   };
 
-  std::optional<SessionRecord> getRecord() { return storage_.loadSession(addr_.toString()); }
-  void storeRecord(SessionRecord& record);
+  Result<std::optional<SessionRecord>> getRecord() { return storage_.loadSession(addr_.toString()); }
+  Result<void> storeRecord(SessionRecord& record);
   Result<Decrypted> decryptWithSessions(const Bytes& data, const std::vector<SessionEntry*>& sessions);
   Result<Bytes> doDecryptWhisperMessage(const Bytes& messageBuffer, SessionEntry* session);
   static Result<void> fillMessageKeys(Chain& chain, int64_t counter);

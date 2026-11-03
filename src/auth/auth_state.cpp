@@ -2,14 +2,15 @@
 
 namespace wa::auth {
 
-MultiFileAuthState::MultiFileAuthState(std::filesystem::path folder, FileKeyStoreOptions keyStore)
-    : folder_(std::move(folder)) {
-  auto keys = std::make_shared<FileKeyStore>(folder_, keyStore);  // creates the folder
-  std::optional<AuthCreds> creds = loadCreds((folder_ / "creds.json").string());
-  state_.creds = creds ? std::move(*creds) : initAuthCreds();
-  state_.keys = std::move(keys);
+Result<MultiFileAuthState> MultiFileAuthState::open(std::filesystem::path folder, FileKeyStoreOptions keyStore) {
+  MultiFileAuthState out(std::move(folder));
+  WA_TRY(keys, FileKeyStore::open(out.folder_, keyStore));  // creates the folder
+  WA_TRY(creds, loadCreds((out.folder_ / "creds.json").string()));
+  out.state_.creds = creds ? std::move(*creds) : initAuthCreds();
+  out.state_.keys = std::move(keys);
+  return out;
 }
 
-void MultiFileAuthState::saveCreds() { auth::saveCreds((folder_ / "creds.json").string(), state_.creds); }
+Result<void> MultiFileAuthState::saveCreds() { return auth::saveCreds((folder_ / "creds.json").string(), state_.creds); }
 
 }  // namespace wa::auth

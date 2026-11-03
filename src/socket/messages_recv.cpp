@@ -182,7 +182,7 @@ void MessagesRecvSocket::sendRetryRequest(const BinaryNode& n, bool forceInclude
       shouldRecreateSession = decision.recreate;
       if (shouldRecreateSession) {
         log::debug("recreating session for retry: " + fromJid + " (" + decision.reason + ")");
-        keys().setOne(auth::KeyType::Session, sessionId, std::nullopt);
+        orThrow(keys().setOne(auth::KeyType::Session, sessionId, std::nullopt));
         forceIncludeKeys = true;
       }
     } catch (const std::exception& e) {
@@ -211,7 +211,7 @@ void MessagesRecvSocket::sendRetryRequest(const BinaryNode& n, bool forceInclude
     return auth::encodeSignedDeviceIdentity(account, true);
   }();
 
-  keys().transaction(
+  orThrow(keys().transaction(
       [&]() {
         BinaryNode receipt = node("receipt", {{"id", msgId}, {"type", "retry"}, {"to", fromJid}});
         std::vector<BinaryNode> content{
@@ -228,7 +228,7 @@ void MessagesRecvSocket::sendRetryRequest(const BinaryNode& n, bool forceInclude
         if (retryCount > 1 || forceIncludeKeys || shouldRecreateSession) {
           auth::AuthState state{c, keysPtr()};
           auth::PreKeyUpdate update{};
-          const auto preKeys = auth::getNextPreKeys(state, 1, update);
+          const auto preKeys = orThrow(auth::getNextPreKeys(state, 1, update));
           const auto& [keyId, key] = *preKeys.begin();
           content.push_back(node("keys", {},
                                  std::vector<BinaryNode>{
@@ -247,7 +247,7 @@ void MessagesRecvSocket::sendRetryRequest(const BinaryNode& n, bool forceInclude
         sendNode(receipt);
         log::info("sent retry receipt for " + msgId + " (count " + std::to_string(retryCount) + ")");
       },
-      c.me->id);
+      c.me->id));
 }
 
 std::string MessagesRecvSocket::fetchMessageHistory(int count, const WAMessageKey& oldestMsgKey,
@@ -347,23 +347,23 @@ void MessagesRecvSocket::sendMessagesAgain(const WAMessageKey& key, const std::v
   }
   if (!injectedFromBundle) {
     if (auto regId = binary::getChildUInt(receiptNode, "registration", 4)) {
-      auto info = signalRepository().getSessionInfo(participant);
+      auto info = orThrow(signalRepository().getSessionInfo(participant));
       if (info && info->registrationId != 0 && info->registrationId != *regId) {
         log::info("reg id mismatch on retry without bundle, deleting session " + participant);
-        keys().setOne(auth::KeyType::Session, sessionId, std::nullopt);
+        orThrow(keys().setOne(auth::KeyType::Session, sessionId, std::nullopt));
       }
     }
   }
 
   constexpr int kBaseKeyCheckRetry = 2;
   if (!msgId.empty() && mgr) {
-    if (auto info = signalRepository().getSessionInfo(participant)) {
+    if (auto info = orThrow(signalRepository().getSessionInfo(participant))) {
       if (retryCount == kBaseKeyCheckRetry) {
         mgr->saveBaseKey(sessionId, msgId, info->baseKey);
       } else if (retryCount > kBaseKeyCheckRetry) {
         if (mgr->hasSameBaseKey(sessionId, msgId, info->baseKey)) {
           log::warn("base key collision on retry, forcing fresh session for " + participant);
-          keys().setOne(auth::KeyType::Session, sessionId, std::nullopt);
+          orThrow(keys().setOne(auth::KeyType::Session, sessionId, std::nullopt));
         }
         mgr->deleteBaseKey(sessionId, msgId);
       }
@@ -374,14 +374,14 @@ void MessagesRecvSocket::sendMessagesAgain(const WAMessageKey& key, const std::v
     try {
       const bool hasSession = signalRepository().validateSession(participant).exists;
       if (mgr->shouldRecreateSession(participant, hasSession).recreate)
-        keys().setOne(auth::KeyType::Session, sessionId, std::nullopt);
+        orThrow(keys().setOne(auth::KeyType::Session, sessionId, std::nullopt));
     } catch (const std::exception& e) {
       log::warn(std::string("failed to check session recreation for outgoing retry: ") + e.what());
     }
   }
 
   if (!injectedFromBundle) assertSessions({participant}, true);
-  if (isJidGroup(remoteJid)) keys().setOne(auth::KeyType::SenderKeyMemory, remoteJid, std::nullopt);
+  if (isJidGroup(remoteJid)) orThrow(keys().setOne(auth::KeyType::SenderKeyMemory, remoteJid, std::nullopt));
 
   for (size_t i = 0; i < msgs.size(); i++) {
     if (ids[i].empty()) continue;
@@ -455,13 +455,13 @@ void MessagesRecvSocket::handleMessage(const BinaryNode& n) {
     if (!alt.empty()) {
       const std::string primaryJid = !msg.key.participant.empty() ? msg.key.participant : msg.key.remoteJid;
       if (jidDecode(alt).server == "lid") {
-        if (!repo.lidMapping().getPNForLID(alt)) {
-          repo.lidMapping().storeLIDPNMappings({{primaryJid, alt}});
-          repo.migrateSession(primaryJid, alt);
+        if (!orThrow(repo.lidMapping().getPNForLID(alt))) {
+          orThrow(repo.lidMapping().storeLIDPNMappings({{primaryJid, alt}}));
+          orThrow(repo.migrateSession(primaryJid, alt));
         }
       } else {
-        repo.lidMapping().storeLIDPNMappings({{alt, primaryJid}});
-        repo.migrateSession(alt, primaryJid);
+        orThrow(repo.lidMapping().storeLIDPNMappings({{alt, primaryJid}}));
+        orThrow(repo.migrateSession(alt, primaryJid));
       }
     }
 
@@ -921,7 +921,7 @@ void MessagesRecvSocket::handleDevicesNotification(const BinaryNode& n) {
     if (tag == "remove") {
       std::vector<std::string> jids;
       for (const auto& e : entries) jids.push_back(e.jid);
-      signalRepository().deleteSession(jids);
+      orThrow(signalRepository().deleteSession(jids));
     }
     std::vector<JidWithDevice> existing = userDevicesCache().get(u).value_or(std::vector<JidWithDevice>{});
     if (existing.empty()) continue;  // no baseline yet: USync will fetch the full list
@@ -1150,7 +1150,7 @@ void MessagesRecvSocket::handleLegacyMexNewsletterNotification(const BinaryNode&
           mappings.push_back({pn, lid});
         }
       });
-      signalRepository().lidMapping().storeLIDPNMappings(mappings);
+      orThrow(signalRepository().lidMapping().storeLIDPNMappings(mappings));
     }
   } else {
     log::info("unhandled mex newsletter notification " + operation);
@@ -1181,7 +1181,7 @@ void MessagesRecvSocket::flushTcTokenIndex() {
     std::lock_guard<std::mutex> lk(miscMtx_);
     jids.assign(tcTokenKnownJids_.begin(), tcTokenKnownJids_.end());
   }
-  keys().setOne(auth::KeyType::TcToken, utils::kTcTokenIndexKey, utils::buildMergedTcTokenIndexWrite(keys(), jids));
+  orThrow(keys().setOne(auth::KeyType::TcToken, utils::kTcTokenIndexKey, utils::buildMergedTcTokenIndexWrite(keys(), jids)));
 }
 
 void MessagesRecvSocket::handlePrivacyTokenNotification(const BinaryNode& n) {

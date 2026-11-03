@@ -52,7 +52,7 @@ TcTokenEntry decodeTcToken(std::string_view text) {
 }
 
 std::vector<std::string> readTcTokenIndex(auth::SignalKeyStore& keys) {
-  auto v = keys.getOne(auth::KeyType::TcToken, kTcTokenIndexKey);
+  auto v = orThrow(keys.getOne(auth::KeyType::TcToken, kTcTokenIndexKey));
   if (!v) return {};
   try {
     const Bytes token = decodeTcToken(*v).token;
@@ -103,14 +103,14 @@ bool shouldSendNewTcToken(std::optional<int64_t> senderTimestamp) {
 
 std::string resolveTcTokenJid(const std::string& jid, signal::LIDMappingStore& lids) {
   if (isLidUser(jid)) return jid;
-  auto lid = lids.getLIDForPN(jid);
+  auto lid = orThrow(lids.getLIDForPN(jid));
   return lid && !lid->empty() ? *lid : jid;
 }
 
 std::string resolveIssuanceJid(const std::string& jid, bool issueToLid, signal::LIDMappingStore& lids) {
   if (issueToLid) return resolveTcTokenJid(jid, lids);
   if (!isLidUser(jid)) return jid;
-  auto pn = lids.getPNForLID(jid);
+  auto pn = orThrow(lids.getPNForLID(jid));
   return pn && !pn->empty() ? *pn : jid;
 }
 
@@ -123,14 +123,14 @@ std::optional<std::vector<BinaryNode>> buildTcTokenFromJid(const std::string& ji
   };
   try {
     const std::string storageJid = resolveTcTokenJid(jid, lids);
-    auto raw = keys.getOne(auth::KeyType::TcToken, storageJid);
+    auto raw = orThrow(keys.getOne(auth::KeyType::TcToken, storageJid));
     std::optional<TcTokenEntry> entry;
     if (raw) entry = decodeTcToken(*raw);
     if (!entry || entry->token.empty() || !entry->timestamp || isTcTokenExpired(entry->timestamp)) {
       if (entry) {
         std::optional<std::string> cleared;
         if (entry->senderTimestamp) cleared = encodeTcToken({{}, std::nullopt, entry->senderTimestamp});
-        keys.setOne(auth::KeyType::TcToken, storageJid, cleared);
+        orThrow(keys.setOne(auth::KeyType::TcToken, storageJid, cleared));
       }
       return result();
     }
@@ -153,7 +153,7 @@ void storeTcTokensFromIqResult(const BinaryNode& result, const std::string& fall
     if (!isRegularUser(rawJid)) continue;
     const std::string storageJid = resolveTcTokenJid(rawJid, lids);
     std::optional<TcTokenEntry> existing;
-    if (auto raw = keys.getOne(auth::KeyType::TcToken, storageJid)) existing = decodeTcToken(*raw);
+    if (auto raw = orThrow(keys.getOne(auth::KeyType::TcToken, storageJid))) existing = decodeTcToken(*raw);
 
     const int64_t existingTs = existing && existing->timestamp ? parseInt(*existing->timestamp).value_or(0) : 0;
     const int64_t incomingTs = parseInt(attrOr(*t, "t", "0")).value_or(0);
@@ -163,7 +163,7 @@ void storeTcTokensFromIqResult(const BinaryNode& result, const std::string& fall
     TcTokenEntry e = existing.value_or(TcTokenEntry{});
     e.token = *content;
     e.timestamp = attrOr(*t, "t");
-    keys.setOne(auth::KeyType::TcToken, storageJid, encodeTcToken(e));
+    orThrow(keys.setOne(auth::KeyType::TcToken, storageJid, encodeTcToken(e)));
     if (onNewJidStored) onNewJidStored(storageJid);
   }
 }

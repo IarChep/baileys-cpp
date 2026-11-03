@@ -27,13 +27,14 @@ class LIDMappingStore {
   LIDMappingStore(auth::TransactionalKeyStore& keys, PnToLidFn pnToLid = {})
       : keys_(keys), pnToLid_(std::move(pnToLid)) {}
 
-  void storeLIDPNMappings(const std::vector<LIDMapping>& pairs);
+  // Each fails when the key store does (a stored value that is not a JSON string included).
+  Result<void> storeLIDPNMappings(const std::vector<LIDMapping>& pairs);
 
-  std::optional<std::string> getLIDForPN(const std::string& pn);
+  [[nodiscard]] Result<std::optional<std::string>> getLIDForPN(const std::string& pn);
   // Device-specific LIDs for PN JIDs (the PN's device is carried over).
-  std::vector<LIDMapping> getLIDsForPNs(const std::vector<std::string>& pns);
-  std::optional<std::string> getPNForLID(const std::string& lid);
-  std::vector<LIDMapping> getPNsForLIDs(const std::vector<std::string>& lids);
+  [[nodiscard]] Result<std::vector<LIDMapping>> getLIDsForPNs(const std::vector<std::string>& pns);
+  [[nodiscard]] Result<std::optional<std::string>> getPNForLID(const std::string& lid);
+  [[nodiscard]] Result<std::vector<LIDMapping>> getPNsForLIDs(const std::vector<std::string>& lids);
 
   void close();
 

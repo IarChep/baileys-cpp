@@ -32,7 +32,7 @@ struct KeyPair {
 [[nodiscard]] std::vector<Bytes> deriveSecrets(const Bytes& input, const Bytes& salt, const Bytes& info,
                                                int chunks = 3);
 // An error "Bad MAC" ("signal") unless mac == HMAC(key, data)[0..length).
-[[nodiscard]] Result<void> verifyMAC(const Bytes& data, const Bytes& key, const Bytes& mac, size_t length);
+Result<void> verifyMAC(const Bytes& data, const Bytes& key, const Bytes& mac, size_t length);
 
 [[nodiscard]] Bytes toBytes(std::string_view s);
 

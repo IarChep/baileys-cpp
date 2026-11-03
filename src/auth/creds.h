@@ -6,6 +6,7 @@
 
 #include "common.h"
 #include "crypto/curve.h"
+#include "wa_error.h"
 
 // Types/Auth.ts AuthenticationCreds. creds.json uses Baileys' own JSON shape
 // (BufferJSON buffers), so it is interchangeable with useMultiFileAuthState.
@@ -71,11 +72,13 @@ struct AuthCreds {
 
 // JSON (de)serialization. fromJson also reads the M1-era format (plain base64
 // strings, serialized `account`, string `identifier`).
-[[nodiscard]] std::string credsToJson(const AuthCreds& creds);
-[[nodiscard]] AuthCreds credsFromJson(std::string_view text);
+// Malformed JSON (read, or in a raw *Json field when writing) is an error 400.
+[[nodiscard]] Result<std::string> credsToJson(const AuthCreds& creds);
+[[nodiscard]] Result<AuthCreds> credsFromJson(std::string_view text);
 
-// creds.json convenience (atomic write, mode 0600). loadCreds: nullopt if missing.
-[[nodiscard]] std::optional<AuthCreds> loadCreds(const std::string& path);
-void saveCreds(const std::string& path, const AuthCreds& creds);
+// creds.json convenience (atomic write, mode 0600). loadCreds: nullopt if missing,
+// an error if present but unreadable as creds.
+[[nodiscard]] Result<std::optional<AuthCreds>> loadCreds(const std::string& path);
+Result<void> saveCreds(const std::string& path, const AuthCreds& creds);
 
 }  // namespace wa::auth

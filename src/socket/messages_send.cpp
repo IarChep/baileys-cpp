@@ -194,7 +194,7 @@ std::vector<DeviceWithJid> MessagesSendSocket::getUSyncDevices(const std::vector
   for (const auto& item : result->list)
     if (item.lid && !item.lid->empty()) lidResults.push_back({item.id, *item.lid});
   if (!lidResults.empty()) {
-    signalRepository().lidMapping().storeLIDPNMappings(lidResults);
+    orThrow(signalRepository().lidMapping().storeLIDPNMappings(lidResults));
     try {
       std::vector<std::string> lids;
       for (const auto& m : lidResults) lids.push_back(m.lid);
@@ -229,7 +229,7 @@ std::vector<DeviceWithJid> MessagesSendSocket::getUSyncDevices(const std::vector
     for (const auto& [u, devices] : deviceMap) {
       std::vector<std::string> ids;
       for (const auto& d : devices) ids.push_back(std::to_string(d.device));
-      if (!ids.empty()) keys().setOne(auth::KeyType::DeviceList, u, auth::encodeStringArray(ids));
+      if (!ids.empty()) orThrow(keys().setOne(auth::KeyType::DeviceList, u, auth::encodeStringArray(ids)));
     }
   } catch (const std::exception& e) {
     log::warn(std::string("failed to store user device lists: ") + e.what());
@@ -253,7 +253,7 @@ bool MessagesSendSocket::assertSessions(const std::vector<std::string>& jids, bo
     if (isLidUser(j) || isHostedLidUser(j)) wireJids.push_back(j);
   for (const auto& j : requiringFetch)
     if (isPnUser(j) || isHostedPnUser(j)) pns.push_back(j);
-  for (const auto& m : signalRepository().lidMapping().getLIDsForPNs(pns)) wireJids.push_back(m.lid);
+  for (const auto& m : orThrow(signalRepository().lidMapping().getLIDsForPNs(pns))) wireJids.push_back(m.lid);
 
   std::vector<BinaryNode> users;
   for (const auto& j : wireJids) {
@@ -352,7 +352,7 @@ std::string MessagesSendSocket::relayMessage(const std::string& jid, const proto
     devices.push_back(d);
   }
 
-  keys().transaction(
+  orThrow(keys().transaction(
       [&]() {
         const std::string mediaType = utils::getMediaType(message);
         if (!mediaType.empty()) extraAttrs["mediatype"] = mediaType;
@@ -377,7 +377,7 @@ std::string MessagesSendSocket::relayMessage(const std::string& jid, const proto
           if (!groupData && !isStatus) groupData = groupMetadata(jid);
           std::map<std::string, bool> senderKeyMap;
           if (!opts.participant && !isStatus)
-            senderKeyMap = decodeSenderKeyMemory(keys().getOne(auth::KeyType::SenderKeyMemory, jid));
+            senderKeyMap = decodeSenderKeyMemory(orThrow(keys().getOne(auth::KeyType::SenderKeyMemory, jid)));
 
           std::vector<std::string> participantsList;
           if (groupData)
@@ -423,7 +423,7 @@ std::string MessagesSendSocket::relayMessage(const std::string& jid, const proto
           BinaryNode skmsg{"enc", {{"v", "2"}, {"type", "skmsg"}}, genc.ciphertext};
           for (const auto& [k, v] : extraAttrs) skmsg.attrs[k] = v;
           content.push_back(std::move(skmsg));
-          keys().setOne(auth::KeyType::SenderKeyMemory, jid, encodeSenderKeyMemory(senderKeyMap));
+          orThrow(keys().setOne(auth::KeyType::SenderKeyMemory, jid, encodeSenderKeyMemory(senderKeyMap)));
         } else {
           const std::string ownId = isLid && !meLid.empty() ? meLid : meId;
           const std::string ownUser = jidDecode(ownId).user;
@@ -486,8 +486,8 @@ std::string MessagesSendSocket::relayMessage(const std::string& jid, const proto
           proto::Message toSend = message;
           if (isGroupOrStatus) {
             std::string groupSenderIdentity;
-            if (!meLid.empty() && signalRepository().hasSenderKey(destinationJid, meLid)) groupSenderIdentity = meLid;
-            else if (signalRepository().hasSenderKey(destinationJid, meId)) groupSenderIdentity = meId;
+            if (!meLid.empty() && orThrow(signalRepository().hasSenderKey(destinationJid, meLid))) groupSenderIdentity = meLid;
+            else if (orThrow(signalRepository().hasSenderKey(destinationJid, meId))) groupSenderIdentity = meId;
             if (!groupSenderIdentity.empty()) {
               try {
                 const Bytes skdm =
@@ -575,7 +575,7 @@ std::string MessagesSendSocket::relayMessage(const std::string& jid, const proto
         std::optional<utils::TcTokenEntry> existing;
         if (is1on1Send) {
           tcTokenJid = utils::resolveTcTokenJid(destinationJid, signalRepository().lidMapping());
-          if (auto raw = keys().getOne(auth::KeyType::TcToken, tcTokenJid)) {
+          if (auto raw = orThrow(keys().getOne(auth::KeyType::TcToken, tcTokenJid))) {
             try {
               existing = utils::decodeTcToken(*raw);
             } catch (const std::exception& e) {
@@ -589,7 +589,7 @@ std::string MessagesSendSocket::relayMessage(const std::string& jid, const proto
           std::optional<std::string> cleared;
           if (existing->senderTimestamp) cleared = utils::encodeTcToken({{}, std::nullopt, existing->senderTimestamp});
           try {
-            keys().setOne(auth::KeyType::TcToken, tcTokenJid, cleared);
+            orThrow(keys().setOne(auth::KeyType::TcToken, tcTokenJid, cleared));
           } catch (const std::exception& e) {
             log::debug("expired tc-token of " + tcTokenJid + " not cleared: " + e.what());
           }
@@ -615,7 +615,7 @@ std::string MessagesSendSocket::relayMessage(const std::string& jid, const proto
         if (messageRetryManager_ && !opts.participant)
           messageRetryManager_->addRecentMessage(destinationJid, msgId, message);
       },
-      meId);
+      meId));
   return msgId;
 }
 
@@ -627,11 +627,11 @@ void MessagesSendSocket::issueTcTokenAfterSend(const std::string& destinationJid
     const BinaryNode result = issuePrivacyTokens({issueJid}, issueTimestamp);
     utils::storeTcTokensFromIqResult(result, tcTokenJid, keys(), signalRepository().lidMapping());
     utils::TcTokenEntry entry;
-    if (auto raw = keys().getOne(auth::KeyType::TcToken, tcTokenJid)) entry = utils::decodeTcToken(*raw);
+    if (auto raw = orThrow(keys().getOne(auth::KeyType::TcToken, tcTokenJid))) entry = utils::decodeTcToken(*raw);
     entry.senderTimestamp = issueTimestamp;
-    keys().setOne(auth::KeyType::TcToken, tcTokenJid, utils::encodeTcToken(entry));
-    keys().setOne(auth::KeyType::TcToken, utils::kTcTokenIndexKey,
-                  utils::buildMergedTcTokenIndexWrite(keys(), {tcTokenJid}));
+    orThrow(keys().setOne(auth::KeyType::TcToken, tcTokenJid, utils::encodeTcToken(entry)));
+    orThrow(keys().setOne(auth::KeyType::TcToken, utils::kTcTokenIndexKey,
+                  utils::buildMergedTcTokenIndexWrite(keys(), {tcTokenJid})));
   } catch (const std::exception& e) {
     log::debug("fire-and-forget tctoken issuance failed for " + destinationJid + ": " + e.what());
   }

@@ -83,8 +83,8 @@ class CancelScope {
 // Blocking helpers over a Stream. readSome returns 0 at end of stream; a timeout is
 // kNetTimeout.
 [[nodiscard]] Result<size_t> readSome(Stream& s, std::span<uint8_t> buf, Deadline deadline);
-[[nodiscard]] Result<void> writeAll(Stream& s, std::span<const uint8_t> data, Deadline deadline);
-[[nodiscard]] inline Result<void> writeAll(Stream& s, std::string_view data, Deadline deadline) {
+Result<void> writeAll(Stream& s, std::span<const uint8_t> data, Deadline deadline);
+inline Result<void> writeAll(Stream& s, std::string_view data, Deadline deadline) {
   return writeAll(s, {reinterpret_cast<const uint8_t*>(data.data()), data.size()}, deadline);
 }
 
@@ -95,7 +95,7 @@ class CancelScope {
 [[nodiscard]] Result<std::string> resolveTlsCaFile(const std::string& configured);
 // mbedTLS's process-wide setup before any (D)TLS session: PSA crypto, and the
 // cipher-suite list it otherwise builds lazily without a lock.
-[[nodiscard]] Result<void> initPsaOnce();
+Result<void> initPsaOnce();
 
 struct ConnectOptions {
   // Proxy URL, empty for a direct connection:

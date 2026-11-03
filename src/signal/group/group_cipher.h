@@ -22,7 +22,7 @@ class SenderKeyStore {
  public:
   virtual ~SenderKeyStore() = default;
   virtual Result<SenderKeyRecord> loadSenderKey(const SenderKeyName& name) = 0;
-  virtual void storeSenderKey(const SenderKeyName& name, const SenderKeyRecord& record) = 0;
+  virtual Result<void> storeSenderKey(const SenderKeyName& name, const SenderKeyRecord& record) = 0;
 };
 
 // version(0x33) || proto SenderKeyMessage || XEdDSA signature(64)
@@ -38,7 +38,7 @@ class SenderKeyMessage {
   uint32_t getIteration() const { return iteration_; }
   const Bytes& getCipherText() const { return ciphertext_; }
   int getMessageVersion() const { return messageVersion_; }
-  [[nodiscard]] Result<void> verifySignature(const Bytes& signatureKey) const;  // "Invalid signature!"
+  Result<void> verifySignature(const Bytes& signatureKey) const;  // "Invalid signature!"
   const Bytes& serialize() const { return serialized_; }
   static constexpr int getType() { return 4; }
 
@@ -84,7 +84,7 @@ class GroupSessionBuilder {
  public:
   explicit GroupSessionBuilder(SenderKeyStore& store) : store_(store) {}
   // Installs a sender's key from their distribution message.
-  [[nodiscard]] Result<void> process(const SenderKeyName& name, const SenderKeyDistributionMessage& message);
+  Result<void> process(const SenderKeyName& name, const SenderKeyDistributionMessage& message);
   // Creates our own sender key for the group if needed; returns the SKDM to send.
   [[nodiscard]] Result<SenderKeyDistributionMessage> create(const SenderKeyName& name);
 

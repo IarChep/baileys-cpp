@@ -56,7 +56,7 @@ class SignalRepository::Storage : public SignalStorage, public SenderKeyStore {
   Storage(SignalRepository& repo) : repo_(repo) {}
 
   // PN signal address -> LID signal address when a mapping is known.
-  std::string resolveLIDSignalAddress(const std::string& id) {
+  Result<std::string> resolveLIDSignalAddress(const std::string& id) {
     auto dot = id.find('.');
     if (dot == std::string::npos) return id;
     const std::string deviceId = id.substr(0, dot);
@@ -71,7 +71,8 @@ class SignalRepository::Storage : public SignalStorage, public SenderKeyStore {
     if (domainType == binary::kLid || domainType == binary::kHostedLid) return id;
     const std::string pnJid = user + (device != "0" ? ":" + device : "") + "@" +
                               (domainType == binary::kHosted ? "hosted" : "s.whatsapp.net");
-    if (auto lid = repo_.lidMapping_.getLIDForPN(pnJid))
+    WA_TRY(lid, repo_.lidMapping_.getLIDForPN(pnJid));
+    if (lid)
       if (auto addr = jidToSignalProtocolAddress(*lid)) return addr->toString();
     return id;
   }
@@ -85,30 +86,29 @@ class SignalRepository::Storage : public SignalStorage, public SenderKeyStore {
   bool isTrustedIdentity(const std::string&, const Bytes&) override {
     return true;  // TOFU (same as WhatsApp Web); changes are handled by saveIdentity
   }
-  std::optional<SessionRecord> loadSession(const std::string& address) override {
-    // An unreadable record is no session (libsignal).
-    try {
-      const std::string wire = resolveLIDSignalAddress(address);
-      if (auto text = repo_.keys_.getOne(auth::KeyType::Session, wire)) {
-        if (auto record = SessionRecord::deserialize(*text)) return *std::move(record);
-        else log::debug("loadSession " + address + ": " + record.error().what());
-      }
-    } catch (const std::exception& e) {  // the key store (until it returns Result)
-      log::debug("loadSession " + address + ": " + e.what());
-    }
-    return std::nullopt;
-  }
-  void storeSession(const std::string& address, const SessionRecord& record) override {
-    repo_.keys_.setOne(auth::KeyType::Session, resolveLIDSignalAddress(address), record.serialize());
-  }
-  std::optional<KeyPair> loadPreKey(uint32_t keyId) override {
-    auto text = repo_.keys_.getOne(auth::KeyType::PreKey, std::to_string(keyId));
+  Result<std::optional<SessionRecord>> loadSession(const std::string& address) override {
+    WA_TRY(wire, resolveLIDSignalAddress(address));
+    WA_TRY(text, repo_.keys_.getOne(auth::KeyType::Session, wire));
     if (!text) return std::nullopt;
-    crypto::KeyPair kp = auth::decodeKeyPair(*text);
+    auto record = SessionRecord::deserialize(*text);
+    if (!record) {  // an unreadable record is no session (libsignal)
+      log::debug("loadSession " + address + ": " + record.error().what());
+      return std::nullopt;
+    }
+    return *std::move(record);
+  }
+  Result<void> storeSession(const std::string& address, const SessionRecord& record) override {
+    WA_TRY(wire, resolveLIDSignalAddress(address));
+    return repo_.keys_.setOne(auth::KeyType::Session, wire, record.serialize());
+  }
+  Result<std::optional<KeyPair>> loadPreKey(uint32_t keyId) override {
+    WA_TRY(text, repo_.keys_.getOne(auth::KeyType::PreKey, std::to_string(keyId)));
+    if (!text) return std::nullopt;
+    WA_TRY(kp, auth::decodeKeyPair(*text));
     return KeyPair{kp.pub, kp.priv};  // 32-byte pub, exactly as Baileys hands it over
   }
-  void removePreKey(uint32_t keyId) override {
-    repo_.keys_.setOne(auth::KeyType::PreKey, std::to_string(keyId), std::nullopt);
+  Result<void> removePreKey(uint32_t keyId) override {
+    return repo_.keys_.setOne(auth::KeyType::PreKey, std::to_string(keyId), std::nullopt);
   }
   std::optional<KeyPair> loadSignedPreKey(uint32_t) override {
     const auto c = repo_.creds_();  // Baileys ignores the id: current key only
@@ -116,41 +116,36 @@ class SignalRepository::Storage : public SignalStorage, public SenderKeyStore {
   }
 
   // ---- identity keys (TOFU) ----
-  bool saveIdentity(const std::string& id, const Bytes& identityKey) {
-    const std::string wire = resolveLIDSignalAddress(id);
-    auto existing = repo_.keys_.getOne(auth::KeyType::IdentityKey, wire);
+  Result<bool> saveIdentity(const std::string& id, const Bytes& identityKey) {
+    WA_TRY(wire, resolveLIDSignalAddress(id));
+    WA_TRY(existing, repo_.keys_.getOne(auth::KeyType::IdentityKey, wire));
     const std::string encoded = auth::encodeBuffer(identityKey);
-    if (existing && auth::decodeBuffer(*existing) != identityKey) {
+    if (existing && auth::decodeBuffer(*existing) != identityKey) {  // unreadable counts as changed
       // Identity changed: drop the session so it gets re-established.
       auth::KeyDataSet d;
       d[auth::KeyType::Session][wire] = std::nullopt;
       d[auth::KeyType::IdentityKey][wire] = encoded;
-      repo_.keys_.set(d);
+      WA_TRY_VOID(repo_.keys_.set(d));
       return true;
     }
     if (!existing) {
-      repo_.keys_.setOne(auth::KeyType::IdentityKey, wire, encoded);
+      WA_TRY_VOID(repo_.keys_.setOne(auth::KeyType::IdentityKey, wire, encoded));
       return true;
     }
     return false;
   }
-  std::optional<Bytes> loadIdentityKey(const std::string& id) {
-    auto v = repo_.keys_.getOne(auth::KeyType::IdentityKey, resolveLIDSignalAddress(id));
-    if (!v) return std::nullopt;
-    return auth::decodeBuffer(*v);
-  }
 
   // ---- SenderKeyStore ----
   Result<SenderKeyRecord> loadSenderKey(const SenderKeyName& name) override {
-    if (auto v = repo_.keys_.getOne(auth::KeyType::SenderKey, name.toString())) {
-      Bytes json = auth::decodeBuffer(*v);  // Buffer(JSON text)
-      return SenderKeyRecord::deserialize(std::string(json.begin(), json.end()));
-    }
-    return SenderKeyRecord();
+    WA_TRY(v, repo_.keys_.getOne(auth::KeyType::SenderKey, name.toString()));
+    if (!v) return SenderKeyRecord();
+    WA_TRY(json, auth::decodeBuffer(*v));  // Buffer(JSON text)
+    return SenderKeyRecord::deserialize(std::string(json.begin(), json.end()));
   }
-  void storeSenderKey(const SenderKeyName& name, const SenderKeyRecord& record) override {
+  Result<void> storeSenderKey(const SenderKeyName& name, const SenderKeyRecord& record) override {
     const std::string json = record.serialize();
-    repo_.keys_.setOne(auth::KeyType::SenderKey, name.toString(), auth::encodeBuffer(Bytes(json.begin(), json.end())));
+    return repo_.keys_.setOne(auth::KeyType::SenderKey, name.toString(),
+                              auth::encodeBuffer(Bytes(json.begin(), json.end())));
   }
 
  private:
@@ -177,7 +172,8 @@ Result<Bytes> SignalRepository::decryptMessage(const std::string& jid, const std
                                                const Bytes& ciphertext) {
   WA_TRY(addr, jidToSignalProtocolAddress(jid));
   if (type == "pkmsg") {
-    if (auto identityKey = extractIdentityFromPkmsg(ciphertext)) storage_->saveIdentity(addr.toString(), *identityKey);
+    if (auto identityKey = extractIdentityFromPkmsg(ciphertext))
+      WA_TRY_VOID(storage_->saveIdentity(addr.toString(), *identityKey));
   }
   return keys_.transaction(
       [&]() -> Result<Bytes> {
@@ -202,7 +198,8 @@ Result<SignalRepository::Encrypted> SignalRepository::encryptMessage(const std::
 Result<std::pair<SenderKeyName, SenderKeyDistributionMessage>> SignalRepository::ensureSenderKeyAndCreateSkdm(
     const std::string& group, const std::string& meId) {
   WA_TRY(name, jidToSignalSenderKeyName(group, meId));
-  if (!keys_.getOne(auth::KeyType::SenderKey, name.toString())) storage_->storeSenderKey(name, SenderKeyRecord());
+  WA_TRY(existing, keys_.getOne(auth::KeyType::SenderKey, name.toString()));
+  if (!existing) WA_TRY_VOID(storage_->storeSenderKey(name, SenderKeyRecord()));
   WA_TRY(skdm, GroupSessionBuilder(*storage_).create(name));
   return std::pair{std::move(name), std::move(skdm)};
 }
@@ -233,7 +230,8 @@ Result<void> SignalRepository::processSenderKeyDistributionMessage(const std::st
   WA_TRY(skdm, SenderKeyDistributionMessage::parse(skdmBytes));
   return keys_.transaction(
       [&]() -> Result<void> {
-        if (!keys_.getOne(auth::KeyType::SenderKey, name.toString())) storage_->storeSenderKey(name, SenderKeyRecord());
+        WA_TRY(existing, keys_.getOne(auth::KeyType::SenderKey, name.toString()));
+        if (!existing) WA_TRY_VOID(storage_->storeSenderKey(name, SenderKeyRecord()));
         return GroupSessionBuilder(*storage_).process(name, skdm);
       },
       groupId);
@@ -248,9 +246,11 @@ Result<Bytes> SignalRepository::getSenderKeyDistributionMessage(const std::strin
       group);
 }
 
-bool SignalRepository::hasSenderKey(const std::string& group, const std::string& meId) {
+Result<bool> SignalRepository::hasSenderKey(const std::string& group, const std::string& meId) {
   auto name = jidToSignalSenderKeyName(group, meId);
-  return name && keys_.getOne(auth::KeyType::SenderKey, name->toString()).has_value();
+  if (!name) return false;
+  WA_TRY(stored, keys_.getOne(auth::KeyType::SenderKey, name->toString()));
+  return stored.has_value();
 }
 
 Result<void> SignalRepository::injectE2ESession(const std::string& jid, const PreKeyBundle& session) {
@@ -258,10 +258,10 @@ Result<void> SignalRepository::injectE2ESession(const std::string& jid, const Pr
   return keys_.transaction([&]() { return SessionBuilder(*storage_, addr).initOutgoing(session); }, jid);
 }
 
-std::optional<SignalRepository::SessionInfo> SignalRepository::getSessionInfo(const std::string& jid) {
+Result<std::optional<SignalRepository::SessionInfo>> SignalRepository::getSessionInfo(const std::string& jid) {
   auto addr = jidToSignalProtocolAddress(jid);
   if (!addr) return std::nullopt;
-  std::optional<SessionRecord> record = storage_->loadSession(addr->toString());
+  WA_TRY(record, storage_->loadSession(addr->toString()));
   if (!record) return std::nullopt;
   SessionEntry* open = record->getOpenSession();
   if (!open || open->indexInfo.baseKey.empty() || !open->registrationId) return std::nullopt;
@@ -269,36 +269,35 @@ std::optional<SignalRepository::SessionInfo> SignalRepository::getSessionInfo(co
 }
 
 SignalRepository::Validation SignalRepository::validateSession(const std::string& jid) {
-  try {
-    auto addr = jidToSignalProtocolAddress(jid);
-    if (!addr) return {false, "validation error"};
-    std::optional<SessionRecord> record = storage_->loadSession(addr->toString());
-    if (!record) return {false, "no session"};
-    if (!record->haveOpenSession()) return {false, "no open session"};
-    return {true, ""};
-  } catch (...) {
-    return {false, "validation error"};
-  }
+  auto addr = jidToSignalProtocolAddress(jid);
+  if (!addr) return {false, "validation error"};
+  auto record = storage_->loadSession(addr->toString());
+  if (!record) return {false, "validation error"};  // the key store failed
+  if (!*record) return {false, "no session"};
+  if (!(*record)->haveOpenSession()) return {false, "no open session"};
+  return {true, ""};
 }
 
-void SignalRepository::deleteSession(const std::vector<std::string>& jids) {
-  if (jids.empty()) return;
+Result<void> SignalRepository::deleteSession(const std::vector<std::string>& jids) {
+  if (jids.empty()) return {};
   auth::KeyDataSet updates;
   for (const std::string& jid : jids)
     if (auto addr = jidToSignalProtocolAddress(jid)) updates[auth::KeyType::Session][addr->toString()] = std::nullopt;
-  if (updates.empty()) return;
-  keys_.transaction([&]() { keys_.set(updates); }, "delete-" + std::to_string(jids.size()) + "-sessions");
+  if (updates.empty()) return {};
+  return keys_.transaction([&]() { return keys_.set(updates); },
+                           "delete-" + std::to_string(jids.size()) + "-sessions");
 }
 
-SignalRepository::Migration SignalRepository::migrateSession(const std::string& fromJid, const std::string& toJid) {
-  if (fromJid.empty() || (!binary::isLidUser(toJid) && !binary::isHostedLidUser(toJid))) return {};
-  if (!binary::isPnUser(fromJid) && !binary::isHostedPnUser(fromJid)) return {0, 0, 1};
+Result<SignalRepository::Migration> SignalRepository::migrateSession(const std::string& fromJid,
+                                                                     const std::string& toJid) {
+  if (fromJid.empty() || (!binary::isLidUser(toJid) && !binary::isHostedLidUser(toJid))) return Migration{};
+  if (!binary::isPnUser(fromJid) && !binary::isHostedPnUser(fromJid)) return Migration{0, 0, 1};
 
   const binary::FullJid from = jidDecode(fromJid);
   const std::string& user = from.user;
-  auto listText = keys_.getOne(auth::KeyType::DeviceList, user);
-  if (!listText) return {};
-  std::vector<std::string> userDevices = auth::decodeStringArray(*listText);
+  WA_TRY(listText, keys_.getOne(auth::KeyType::DeviceList, user));
+  if (!listText) return Migration{};
+  WA_TRY(userDevices, auth::decodeStringArray(*listText));
   const std::string fromDevice = std::to_string(from.device);
   if (std::find(userDevices.begin(), userDevices.end(), fromDevice) == userDevices.end())
     userDevices.push_back(fromDevice);
@@ -310,7 +309,8 @@ SignalRepository::Migration SignalRepository::migrateSession(const std::string& 
       if (!migratedSessionCache_.count(user + "." + device)) sessionKeys.push_back(user + "." + device);
   }
   std::vector<std::string> deviceJids;
-  for (const auto& [sessionKey, data] : keys_.get(auth::KeyType::Session, sessionKeys)) {
+  WA_TRY(existingSessions, keys_.get(auth::KeyType::Session, sessionKeys));
+  for (const auto& [sessionKey, data] : existingSessions) {
     const auto dot = sessionKey.find('.');
     if (dot == std::string::npos) continue;
     const auto device = parseInt(sessionKey.substr(dot + 1));
@@ -323,7 +323,7 @@ SignalRepository::Migration SignalRepository::migrateSession(const std::string& 
   }
 
   return keys_.transaction(
-      [&]() {
+      [&]() -> Result<Migration> {
         struct Op {
           std::string pnUser;
           int deviceId;
@@ -339,7 +339,7 @@ SignalRepository::Migration SignalRepository::migrateSession(const std::string& 
         }
         std::vector<std::string> pnAddrs;
         for (const Op& op : ops) pnAddrs.push_back(op.fromAddr);
-        auth::KeyValues pnSessions = keys_.get(auth::KeyType::Session, pnAddrs);
+        WA_TRY(pnSessions, keys_.get(auth::KeyType::Session, pnAddrs));
 
         auth::KeyDataSet updates;
         int migrated = 0;
@@ -354,7 +354,7 @@ SignalRepository::Migration SignalRepository::migrateSession(const std::string& 
           }
         }
         if (!updates.empty()) {
-          keys_.set(updates);
+          WA_TRY_VOID(keys_.set(updates));
           std::lock_guard<std::mutex> lk(migratedMtx_);
           const auto& sessions = updates[auth::KeyType::Session];
           for (const Op& op : ops) {

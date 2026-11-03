@@ -21,19 +21,23 @@
 
 namespace wa::auth {
 
+namespace {
+std::unexpected<WaError> ioError(const std::string& message) { return fail(message, 500, "io"); }
+}  // namespace
+
 // ------------------------------------------------------------ SignalKeyStore
 
-std::optional<std::string> SignalKeyStore::getOne(const std::string& type, const std::string& id) {
-  KeyValues v = get(type, {id});
+Result<std::optional<std::string>> SignalKeyStore::getOne(const std::string& type, const std::string& id) {
+  WA_TRY(v, get(type, {id}));
   auto it = v.find(id);
   if (it == v.end()) return std::nullopt;
-  return it->second;
+  return std::move(it->second);
 }
 
-void SignalKeyStore::setOne(const std::string& type, const std::string& id, std::optional<std::string> value) {
+Result<void> SignalKeyStore::setOne(const std::string& type, const std::string& id, std::optional<std::string> value) {
   KeyDataSet d;
   d[type][id] = std::move(value);
-  set(d);
+  return set(d);
 }
 
 // ------------------------------------------------------------ MemoryKeyStore
@@ -43,7 +47,7 @@ void SignalKeyStore::setOne(const std::string& type, const std::string& id, std:
 CacheableKeyStore::CacheableKeyStore(std::shared_ptr<SignalKeyStore> inner, std::chrono::milliseconds ttl)
     : inner_(std::move(inner)), cache_(ttl) {}
 
-KeyValues CacheableKeyStore::get(const std::string& type, const std::vector<std::string>& ids) {
+Result<KeyValues> CacheableKeyStore::get(const std::string& type, const std::vector<std::string>& ids) {
   std::lock_guard<std::mutex> lk(mtx_);
   KeyValues data;
   std::vector<std::string> toFetch;
@@ -55,7 +59,7 @@ KeyValues CacheableKeyStore::get(const std::string& type, const std::vector<std:
     }
   }
   if (!toFetch.empty()) {
-    const KeyValues fetched = inner_->get(type, toFetch);
+    WA_TRY(fetched, inner_->get(type, toFetch));
     for (const auto& id : toFetch) {
       auto it = fetched.find(id);
       if (it == fetched.end()) continue;
@@ -66,19 +70,20 @@ KeyValues CacheableKeyStore::get(const std::string& type, const std::vector<std:
   return data;
 }
 
-void CacheableKeyStore::set(const KeyDataSet& data) {
+Result<void> CacheableKeyStore::set(const KeyDataSet& data) {
   std::lock_guard<std::mutex> lk(mtx_);
+  WA_TRY_VOID(inner_->set(data));  // cached only once stored
   for (const auto& [type, entries] : data)
     for (const auto& [id, value] : entries) cache_.set(type + "." + id, value);
-  inner_->set(data);
+  return {};
 }
 
-void CacheableKeyStore::clear() {
+Result<void> CacheableKeyStore::clear() {
   cache_.clear();
-  inner_->clear();
+  return inner_->clear();
 }
 
-KeyValues MemoryKeyStore::get(const std::string& type, const std::vector<std::string>& ids) {
+Result<KeyValues> MemoryKeyStore::get(const std::string& type, const std::vector<std::string>& ids) {
   std::lock_guard<std::mutex> lk(mtx_);
   KeyValues out;
   auto t = data_.find(type);
@@ -90,18 +95,20 @@ KeyValues MemoryKeyStore::get(const std::string& type, const std::vector<std::st
   return out;
 }
 
-void MemoryKeyStore::set(const KeyDataSet& data) {
+Result<void> MemoryKeyStore::set(const KeyDataSet& data) {
   std::lock_guard<std::mutex> lk(mtx_);
   for (const auto& [type, entries] : data)
     for (const auto& [id, value] : entries) {
       if (value) data_[type][id] = *value;
       else data_[type].erase(id);
     }
+  return {};
 }
 
-void MemoryKeyStore::clear() {
+Result<void> MemoryKeyStore::clear() {
   std::lock_guard<std::mutex> lk(mtx_);
   data_.clear();
+  return {};
 }
 
 // ------------------------------------------------------------- file helpers
@@ -136,7 +143,7 @@ struct OwnerOnly {
 };
 }  // namespace
 
-void writeFileAtomic(const std::filesystem::path& path, std::string_view data, unsigned mode, bool sync) {
+Result<void> writeFileAtomic(const std::filesystem::path& path, std::string_view data, unsigned mode, bool sync) {
   std::filesystem::path tmp = path;
   tmp += L".tmp";
   std::optional<OwnerOnly> acl;
@@ -144,7 +151,7 @@ void writeFileAtomic(const std::filesystem::path& path, std::string_view data, u
   ::DeleteFileW(tmp.c_str());  // a leftover would keep its DACL: CreateFileW ignores `sa` for an existing file
   const HANDLE h = ::CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, acl ? &acl->sa : nullptr, CREATE_ALWAYS,
                                  FILE_ATTRIBUTE_NORMAL, nullptr);
-  if (h == INVALID_HANDLE_VALUE) throw std::runtime_error("failed to open " + shown(tmp));
+  if (h == INVALID_HANDLE_VALUE) return ioError("failed to open " + shown(tmp));
   size_t off = 0;
   while (off < data.size()) {
     DWORD n = 0;
@@ -152,19 +159,20 @@ void writeFileAtomic(const std::filesystem::path& path, std::string_view data, u
     if (!::WriteFile(h, data.data() + off, chunk, &n, nullptr)) {
       ::CloseHandle(h);
       ::DeleteFileW(tmp.c_str());
-      throw std::runtime_error("failed to write " + shown(tmp));
+      return ioError("failed to write " + shown(tmp));
     }
     off += n;
   }
   const bool flushed = !sync || ::FlushFileBuffers(h);
   if (!::CloseHandle(h) || !flushed) {
     ::DeleteFileW(tmp.c_str());
-    throw std::runtime_error("failed to flush " + shown(tmp));
+    return ioError("failed to flush " + shown(tmp));
   }
   if (!::MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
     ::DeleteFileW(tmp.c_str());
-    throw std::runtime_error("failed to replace " + shown(path));
+    return ioError("failed to replace " + shown(path));
   }
+  return {};
 }
 
 std::optional<std::string> readFile(const std::filesystem::path& path) {
@@ -188,12 +196,12 @@ std::optional<std::string> readFile(const std::filesystem::path& path) {
   return out;
 }
 #else
-void writeFileAtomic(const std::filesystem::path& path, std::string_view data, unsigned mode, bool sync) {
+Result<void> writeFileAtomic(const std::filesystem::path& path, std::string_view data, unsigned mode, bool sync) {
   // Created with `mode` from the start (keys are secrets) and renamed into
   // place, so a crash never leaves a truncated file behind.
   const std::string tmp = path.string() + ".tmp";
   int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, mode);
-  if (fd < 0) throw std::runtime_error("failed to open " + tmp);
+  if (fd < 0) return ioError("failed to open " + tmp);
   ::fchmod(fd, mode);  // O_CREAT's mode does not apply to a pre-existing file
   size_t off = 0;
   while (off < data.size()) {
@@ -202,18 +210,19 @@ void writeFileAtomic(const std::filesystem::path& path, std::string_view data, u
       if (errno == EINTR) continue;
       ::close(fd);
       ::unlink(tmp.c_str());
-      throw std::runtime_error("failed to write " + tmp);
+      return ioError("failed to write " + tmp);
     }
     off += static_cast<size_t>(n);
   }
   if ((sync && ::fsync(fd) != 0) || ::close(fd) != 0) {
     ::unlink(tmp.c_str());
-    throw std::runtime_error("failed to flush " + tmp);
+    return ioError("failed to flush " + tmp);
   }
   if (::rename(tmp.c_str(), path.c_str()) != 0) {
     ::unlink(tmp.c_str());
-    throw std::runtime_error("failed to replace " + path.string());
+    return ioError("failed to replace " + path.string());
   }
+  return {};
 }
 
 std::optional<std::string> readFile(const std::filesystem::path& path) {
@@ -240,11 +249,13 @@ std::optional<std::string> readFile(const std::filesystem::path& path) {
 
 // ------------------------------------------------------------- FileKeyStore
 
-FileKeyStore::FileKeyStore(std::filesystem::path folder, FileKeyStoreOptions opts)
-    : folder_(std::move(folder)), opts_(opts) {
-  std::filesystem::create_directories(folder_);
-  if (!std::filesystem::is_directory(folder_))
-    throw std::runtime_error("found something that is not a directory at " + folder_.string());
+Result<std::shared_ptr<FileKeyStore>> FileKeyStore::open(std::filesystem::path folder, FileKeyStoreOptions opts) {
+  std::error_code ec;
+  std::filesystem::create_directories(folder, ec);
+  if (!std::filesystem::is_directory(folder))
+    return ioError("found something that is not a directory at " + folder.string() +
+                   (ec ? " (" + ec.message() + ")" : ""));
+  return std::shared_ptr<FileKeyStore>(new FileKeyStore(std::move(folder), opts));
 }
 
 std::string FileKeyStore::fixFileName(const std::string& file) {
@@ -257,7 +268,7 @@ std::string FileKeyStore::fixFileName(const std::string& file) {
   return out;
 }
 
-KeyValues FileKeyStore::get(const std::string& type, const std::vector<std::string>& ids) {
+Result<KeyValues> FileKeyStore::get(const std::string& type, const std::vector<std::string>& ids) {
   std::lock_guard<std::mutex> lk(mtx_);
   KeyValues out;
   for (const auto& id : ids) {
@@ -268,14 +279,18 @@ KeyValues FileKeyStore::get(const std::string& type, const std::vector<std::stri
   return out;
 }
 
-void FileKeyStore::set(const KeyDataSet& data) {
+Result<void> FileKeyStore::set(const KeyDataSet& data) {
   std::lock_guard<std::mutex> lk(mtx_);
   for (const auto& [type, entries] : data)
     for (const auto& [id, value] : entries) {
       const auto path = folder_ / fixFileName(type + "-" + id + ".json");
-      if (value) writeFileAtomic(path, *value, 0600, opts_.fsync);
-      else std::filesystem::remove(path);
+      if (value) {
+        WA_TRY_VOID(writeFileAtomic(path, *value, 0600, opts_.fsync));
+      } else if (std::error_code ec; !std::filesystem::remove(path, ec) && ec) {
+        return ioError("failed to remove " + path.string() + ": " + ec.message());
+      }
     }
+  return {};
 }
 
 // ---------------------------------------------------- TransactionalKeyStore
@@ -317,7 +332,7 @@ std::shared_ptr<std::mutex> TransactionalKeyStore::txMutex(const std::string& ke
   return m;
 }
 
-KeyValues TransactionalKeyStore::get(const std::string& type, const std::vector<std::string>& ids) {
+Result<KeyValues> TransactionalKeyStore::get(const std::string& type, const std::vector<std::string>& ids) {
   Context* ctx = current();
   if (!ctx) return inner_->get(type, ids);
   auto& cached = ctx->cache[type];
@@ -325,7 +340,7 @@ KeyValues TransactionalKeyStore::get(const std::string& type, const std::vector<
   for (const auto& id : ids)
     if (!cached.count(id)) missing.push_back(id);
   if (!missing.empty()) {
-    KeyValues fetched = inner_->get(type, missing);
+    WA_TRY(fetched, inner_->get(type, missing));
     for (const auto& id : missing) {
       auto it = fetched.find(id);
       cached[id] = it == fetched.end() ? std::nullopt : std::optional<std::string>(it->second);
@@ -337,30 +352,29 @@ KeyValues TransactionalKeyStore::get(const std::string& type, const std::vector<
   return out;
 }
 
-void TransactionalKeyStore::set(const KeyDataSet& data) {
+Result<void> TransactionalKeyStore::set(const KeyDataSet& data) {
   Context* ctx = current();
   if (!ctx) {
     std::lock_guard<std::mutex> lk(writeMtx_);
-    inner_->set(data);
-    return;
+    return inner_->set(data);
   }
   for (const auto& [type, entries] : data)
     for (const auto& [id, value] : entries) {
       ctx->cache[type][id] = value;
       ctx->mutations[type][id] = value;
     }
+  return {};
 }
 
-void TransactionalKeyStore::commit(const KeyDataSet& mutations) {
-  if (mutations.empty()) return;
+Result<void> TransactionalKeyStore::commit(const KeyDataSet& mutations) {
+  if (mutations.empty()) return {};
   for (int attempt = 0;; ++attempt) {
-    try {
+    Result<void> r;
+    {
       std::lock_guard<std::mutex> lk(writeMtx_);
-      inner_->set(mutations);
-      return;
-    } catch (...) {
-      if (attempt + 1 >= maxCommitRetries_) throw;
+      r = inner_->set(mutations);
     }
+    if (r || attempt + 1 >= maxCommitRetries_) return r;
     std::this_thread::sleep_for(std::chrono::milliseconds(delayBetweenTriesMs_));
   }
 }
@@ -375,9 +389,11 @@ std::string encodeKeyPair(const crypto::KeyPair& kp) {
   return w.write(o);
 }
 
-crypto::KeyPair decodeKeyPair(std::string_view text) {
-  json::Doc d = orThrow(json::Doc::parse(text));
-  return {orThrow(json::getBuffer(orThrow(json::require(d.root(), "private")))), orThrow(json::getBuffer(orThrow(json::require(d.root(), "public"))))};
+Result<crypto::KeyPair> decodeKeyPair(std::string_view text) {
+  WA_TRY(d, json::Doc::parse(text));
+  WA_TRY(priv, json::require(d.root(), "private").and_then(json::getBuffer));
+  WA_TRY(pub, json::require(d.root(), "public").and_then(json::getBuffer));
+  return crypto::KeyPair{std::move(priv), std::move(pub)};
 }
 
 std::string encodeBuffer(const Bytes& b) {
@@ -385,9 +401,9 @@ std::string encodeBuffer(const Bytes& b) {
   return w.write(w.buffer(b));
 }
 
-Bytes decodeBuffer(std::string_view text) {
-  json::Doc d = orThrow(json::Doc::parse(text));
-  return orThrow(json::getBuffer(d.root()));
+Result<Bytes> decodeBuffer(std::string_view text) {
+  WA_TRY(d, json::Doc::parse(text));
+  return json::getBuffer(d.root());
 }
 
 std::string encodeString(std::string_view s) {
@@ -395,9 +411,9 @@ std::string encodeString(std::string_view s) {
   return w.write(w.str(s));
 }
 
-std::string decodeString(std::string_view text) {
-  json::Doc d = orThrow(json::Doc::parse(text));
-  return orThrow(json::getString(d.root()));
+Result<std::string> decodeString(std::string_view text) {
+  WA_TRY(d, json::Doc::parse(text));
+  return json::getString(d.root());
 }
 
 std::string encodeStringArray(const std::vector<std::string>& v) {
@@ -407,12 +423,19 @@ std::string encodeStringArray(const std::vector<std::string>& v) {
   return w.write(a);
 }
 
-std::vector<std::string> decodeStringArray(std::string_view text) {
-  json::Doc d = orThrow(json::Doc::parse(text));
+Result<std::vector<std::string>> decodeStringArray(std::string_view text) {
+  WA_TRY(d, json::Doc::parse(text));
   std::vector<std::string> out;
-  json::forEachElement(d.root(), [&](yyjson_val* e) {
-    out.push_back(yyjson_is_str(e) ? orThrow(json::getString(e)) : std::to_string(orThrow(json::getInt(e))));
-  });
+  WA_TRY_VOID(json::forEachElement(d.root(), [&](yyjson_val* e) -> Result<void> {
+    if (yyjson_is_str(e)) {
+      WA_TRY(s, json::getString(e));
+      out.push_back(std::move(s));
+    } else {
+      WA_TRY(n, json::getInt(e));
+      out.push_back(std::to_string(n));
+    }
+    return {};
+  }));
   return out;
 }
 

@@ -24,11 +24,12 @@ class SignalStorage {
   // "<id>.<device>" address for incoming prekey messages, as in libsignal-node.
   virtual bool isTrustedIdentity(const std::string& name, const Bytes& identityKey) = 0;
 
-  virtual std::optional<SessionRecord> loadSession(const std::string& address) = 0;
-  virtual void storeSession(const std::string& address, const SessionRecord& record) = 0;
+  // Errors are the key store's (it could not read or write).
+  virtual Result<std::optional<SessionRecord>> loadSession(const std::string& address) = 0;
+  virtual Result<void> storeSession(const std::string& address, const SessionRecord& record) = 0;
 
-  virtual std::optional<KeyPair> loadPreKey(uint32_t keyId) = 0;
-  virtual void removePreKey(uint32_t keyId) = 0;
+  virtual Result<std::optional<KeyPair>> loadPreKey(uint32_t keyId) = 0;
+  virtual Result<void> removePreKey(uint32_t keyId) = 0;
   virtual std::optional<KeyPair> loadSignedPreKey(uint32_t keyId) = 0;
 };
 

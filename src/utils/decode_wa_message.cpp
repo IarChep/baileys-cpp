@@ -15,7 +15,7 @@ using namespace binary;
 
 std::string getDecryptionJid(const std::string& sender, signal::SignalRepository& repository) {
   if (isLidUser(sender) || isHostedLidUser(sender)) return sender;
-  auto mapped = repository.lidMapping().getLIDForPN(sender);
+  auto mapped = orThrow(repository.lidMapping().getLIDForPN(sender));
   return mapped && !mapped->empty() ? *mapped : sender;
 }
 
@@ -25,8 +25,8 @@ void storeMappingFromEnvelope(const BinaryNode& stanza, const std::string& sende
   const AddressingContext ctx = extractAddressingContext(stanza);
   if (!ctx.senderAlt.empty() && isLidUser(ctx.senderAlt) && isPnUser(sender) && decryptionJid == sender) {
     try {
-      repository.lidMapping().storeLIDPNMappings({{sender, ctx.senderAlt}});
-      repository.migrateSession(sender, ctx.senderAlt);
+      orThrow(repository.lidMapping().storeLIDPNMappings({{sender, ctx.senderAlt}}));
+      orThrow(repository.migrateSession(sender, ctx.senderAlt));
       log::debug("Stored LID mapping from envelope: " + sender + " -> " + ctx.senderAlt);
     } catch (const std::exception& e) {
       log::warn(std::string("Failed to store LID mapping: ") + e.what());

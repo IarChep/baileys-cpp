@@ -26,12 +26,11 @@ Result<void> SessionBuilder::initOutgoing(const PreKeyBundle& device) {
   if (device.preKey) pending.preKeyId = device.preKey->keyId;
   session.pendingPreKey = std::move(pending);
 
-  std::optional<SessionRecord> loaded = storage_.loadSession(fqAddr);
+  WA_TRY(loaded, storage_.loadSession(fqAddr));
   SessionRecord record = loaded ? std::move(*loaded) : SessionRecord();
   if (SessionEntry* open = record.getOpenSession()) record.closeSession(*open);
   record.setSession(std::move(session));
-  storage_.storeSession(fqAddr, record);
-  return {};
+  return storage_.storeSession(fqAddr, record);
 }
 
 Result<std::optional<uint32_t>> SessionBuilder::initIncoming(SessionRecord& record,
@@ -44,7 +43,7 @@ Result<std::optional<uint32_t>> SessionBuilder::initIncoming(SessionRecord& reco
   if (existing) return std::nullopt;  // we just haven't replied yet
 
   // protobufjs decodes absent uint32 fields as 0, which JS treats as "none".
-  std::optional<KeyPair> preKeyPair = storage_.loadPreKey(message.prekeyid());
+  WA_TRY(preKeyPair, storage_.loadPreKey(message.prekeyid()));
   if (message.prekeyid() && !preKeyPair) return preKeyError("Invalid PreKey ID");
   std::optional<KeyPair> signedPreKeyPair = storage_.loadSignedPreKey(message.signedprekeyid());
   if (!signedPreKeyPair) return preKeyError("Missing SignedPreKey");

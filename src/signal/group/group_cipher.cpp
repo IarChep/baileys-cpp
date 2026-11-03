@@ -92,7 +92,7 @@ Result<Bytes> GroupCipher::encrypt(const Bytes& paddedPlaintext) {
   WA_TRY(senderKey, getSenderKey(*state, iteration == 0 ? 0 : iteration + 1));
   const Bytes ciphertext = signal::encrypt(senderKey.getCipherKey(), paddedPlaintext, senderKey.getIv());
   SenderKeyMessage message(state->getKeyId(), senderKey.getIteration(), ciphertext, state->getSigningKeyPrivate());
-  store_.storeSenderKey(name_, record);
+  WA_TRY_VOID(store_.storeSenderKey(name_, record));
   return message.serialize();
 }
 
@@ -106,7 +106,7 @@ Result<Bytes> GroupCipher::decrypt(const Bytes& senderKeyMessageBytes) {
   WA_TRY(senderKey, getSenderKey(*state, message.getIteration()));
   Result<Bytes> plaintext = signal::decrypt(senderKey.getCipherKey(), message.getCipherText(), senderKey.getIv());
   if (!plaintext) return signalError("InvalidMessageException");
-  store_.storeSenderKey(name_, record);
+  WA_TRY_VOID(store_.storeSenderKey(name_, record));
   return plaintext;
 }
 
@@ -137,15 +137,14 @@ Result<SenderMessageKey> GroupCipher::getSenderKey(SenderKeyState& state, uint32
 Result<void> GroupSessionBuilder::process(const SenderKeyName& name, const SenderKeyDistributionMessage& message) {
   WA_TRY(record, store_.loadSenderKey(name));
   record.addSenderKeyState(message.getId(), message.getIteration(), message.getChainKey(), message.getSignatureKey());
-  store_.storeSenderKey(name, record);
-  return {};
+  return store_.storeSenderKey(name, record);
 }
 
 Result<SenderKeyDistributionMessage> GroupSessionBuilder::create(const SenderKeyName& name) {
   WA_TRY(record, store_.loadSenderKey(name));
   if (record.isEmpty()) {
     record.setSenderKeyState(generateSenderKeyId(), 0, generateSenderKey(), generateSenderSigningKey());
-    store_.storeSenderKey(name, record);
+    WA_TRY_VOID(store_.storeSenderKey(name, record));
   }
   SenderKeyState* state = record.getSenderKeyState();
   if (!state) throw std::logic_error("No session state available");

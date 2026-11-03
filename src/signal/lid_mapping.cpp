@@ -28,7 +28,7 @@ void LIDMappingStore::close() {
   cache_.clear();
 }
 
-void LIDMappingStore::storeLIDPNMappings(const std::vector<LIDMapping>& pairs) {
+Result<void> LIDMappingStore::storeLIDPNMappings(const std::vector<LIDMapping>& pairs) {
   struct Pair {
     std::string pnUser, lidUser;
   };
@@ -41,7 +41,7 @@ void LIDMappingStore::storeLIDPNMappings(const std::vector<LIDMapping>& pairs) {
     if (l.server.empty() || n.server.empty()) continue;
     validated.push_back({n.user, l.user});
   }
-  if (validated.empty()) return;
+  if (validated.empty()) return {};
 
   std::map<std::string, std::string> existing;
   std::vector<std::string> misses;
@@ -50,8 +50,9 @@ void LIDMappingStore::storeLIDPNMappings(const std::vector<LIDMapping>& pairs) {
     else misses.push_back(p.pnUser);
   }
   if (!misses.empty()) {
-    for (const auto& [pnUser, text] : keys_.get(auth::KeyType::LidMapping, misses)) {
-      const std::string lidUser = auth::decodeString(text);
+    WA_TRY(stored, keys_.get(auth::KeyType::LidMapping, misses));
+    for (const auto& [pnUser, text] : stored) {
+      WA_TRY(lidUser, auth::decodeString(text));
       existing[pnUser] = lidUser;
       remember(pnUser, lidUser);
     }
@@ -63,25 +64,26 @@ void LIDMappingStore::storeLIDPNMappings(const std::vector<LIDMapping>& pairs) {
     if (it != existing.end() && it->second == p.lidUser) continue;  // already stored
     pairMap[p.pnUser] = p.lidUser;
   }
-  if (pairMap.empty()) return;
+  if (pairMap.empty()) return {};
 
   auth::KeyDataSet batch;
   for (const auto& [pnUser, lidUser] : pairMap) {
     batch[auth::KeyType::LidMapping][pnUser] = auth::encodeString(lidUser);
     batch[auth::KeyType::LidMapping][lidUser + "_reverse"] = auth::encodeString(pnUser);
   }
-  keys_.transaction([&]() { keys_.set(batch); }, "lid-mapping");
+  WA_TRY_VOID(keys_.transaction([&]() { return keys_.set(batch); }, "lid-mapping"));
   for (const auto& [pnUser, lidUser] : pairMap) remember(pnUser, lidUser);
+  return {};
 }
 
-std::optional<std::string> LIDMappingStore::getLIDForPN(const std::string& pn) {
-  auto r = getLIDsForPNs({pn});
+Result<std::optional<std::string>> LIDMappingStore::getLIDForPN(const std::string& pn) {
+  WA_TRY(r, getLIDsForPNs({pn}));
   if (r.empty()) return std::nullopt;
   return r.front().lid;
 }
 
-std::vector<LIDMapping> LIDMappingStore::getLIDsForPNs(const std::vector<std::string>& pns) {
-  if (pns.empty()) return {};
+Result<std::vector<LIDMapping>> LIDMappingStore::getLIDsForPNs(const std::vector<std::string>& pns) {
+  if (pns.empty()) return std::vector<LIDMapping>{};
   std::map<std::string, LIDMapping> successful;  // keyed by PN (JS object; order irrelevant)
   std::vector<std::string> order;
   auto add = [&](const std::string& pn, const LIDMapping& m) {
@@ -114,8 +116,11 @@ std::vector<LIDMapping> LIDMappingStore::getLIDsForPNs(const std::vector<std::st
   if (!pending.empty()) {
     std::set<std::string> users;
     for (const auto& p : pending) users.insert(p.pnUser);
-    for (const auto& [pnUser, text] : keys_.get(auth::KeyType::LidMapping, {users.begin(), users.end()}))
-      remember(pnUser, auth::decodeString(text));
+    WA_TRY(stored, keys_.get(auth::KeyType::LidMapping, {users.begin(), users.end()}));
+    for (const auto& [pnUser, text] : stored) {
+      WA_TRY(lidUser, auth::decodeString(text));
+      remember(pnUser, lidUser);
+    }
     for (const auto& p : pending) {
       if (auto c = cached("pn:" + p.pnUser)) {
         resolved(p.pn, p.decoded, *c);
@@ -131,7 +136,7 @@ std::vector<LIDMapping> LIDMappingStore::getLIDsForPNs(const std::vector<std::st
   if (!usyncFetch.empty() && pnToLid_) {
     std::vector<LIDMapping> result = pnToLid_(usyncOrder);  // also returns user-level pairs
     if (!result.empty()) {
-      storeLIDPNMappings(result);
+      WA_TRY_VOID(storeLIDPNMappings(result));
       for (const LIDMapping& pair : result) {
         const std::string pnUser = jidDecode(pair.pn).user, lidUser = jidDecode(pair.lid).user;
         if (pnUser.empty() || lidUser.empty()) continue;
@@ -152,13 +157,13 @@ std::vector<LIDMapping> LIDMappingStore::getLIDsForPNs(const std::vector<std::st
   return out;
 }
 
-std::optional<std::string> LIDMappingStore::getPNForLID(const std::string& lid) {
-  auto r = getPNsForLIDs({lid});
+Result<std::optional<std::string>> LIDMappingStore::getPNForLID(const std::string& lid) {
+  WA_TRY(r, getPNsForLIDs({lid}));
   if (r.empty()) return std::nullopt;
   return r.front().pn;
 }
 
-std::vector<LIDMapping> LIDMappingStore::getPNsForLIDs(const std::vector<std::string>& lids) {
+Result<std::vector<LIDMapping>> LIDMappingStore::getPNsForLIDs(const std::vector<std::string>& lids) {
   std::vector<LIDMapping> out;
   std::set<std::string> seen;
   auto resolved = [&](const std::string& lid, const binary::FullJid& d, const std::string& pnUser) {
@@ -183,13 +188,14 @@ std::vector<LIDMapping> LIDMappingStore::getPNsForLIDs(const std::vector<std::st
   if (!pending.empty()) {
     std::set<std::string> keys;
     for (const auto& p : pending) keys.insert(p.lidUser + "_reverse");
-    auth::KeyValues stored = keys_.get(auth::KeyType::LidMapping, {keys.begin(), keys.end()});
+    WA_TRY(stored, keys_.get(auth::KeyType::LidMapping, {keys.begin(), keys.end()}));
     for (const auto& p : pending) {
       std::optional<std::string> pnUser = cached("lid:" + p.lidUser);
       if (!pnUser) {
         auto it = stored.find(p.lidUser + "_reverse");
         if (it != stored.end()) {
-          pnUser = auth::decodeString(it->second);
+          WA_TRY(decoded, auth::decodeString(it->second));
+          pnUser = std::move(decoded);
           remember(*pnUser, p.lidUser);
         }
       }

@@ -345,7 +345,7 @@ void WASocket::onFrameLocked(Bytes frame) {
       throw std::runtime_error("invalid server hello");
     Bytes keyEnc = orThrow(noise_->processHandshake(serverHello, creds.noiseKey));
     proto::ClientPayload payload =
-        creds.me ? auth::generateLoginNode(creds.me->id, cfg_) : auth::generateRegistrationNode(creds, cfg_);
+        creds.me ? orThrow(auth::generateLoginNode(creds.me->id, cfg_)) : auth::generateRegistrationNode(creds, cfg_);
     std::string pstr = payload.SerializeAsString();
     Bytes encPayload = noise_->encrypt(Bytes(pstr.begin(), pstr.end()));
 
@@ -770,10 +770,10 @@ void WASocket::handleSuccess(const BinaryNode& n) {
 // move our own sessions to the LID address.
 void WASocket::createOwnLidSession(const std::string& myPN, const std::string& myLID) {
   try {
-    signalRepository_->lidMapping().storeLIDPNMappings({{myPN, myLID}});
+    orThrow(signalRepository_->lidMapping().storeLIDPNMappings({{myPN, myLID}}));
     const binary::FullJid pn = binary::jidDecode(myPN);
-    keys_->setOne(auth::KeyType::DeviceList, pn.user, auth::encodeStringArray({std::to_string(pn.device)}));
-    signalRepository_->migrateSession(myPN, myLID);
+    orThrow(keys_->setOne(auth::KeyType::DeviceList, pn.user, auth::encodeStringArray({std::to_string(pn.device)})));
+    orThrow(signalRepository_->migrateSession(myPN, myLID));
   } catch (const std::exception& e) {
     logError("Failed to create own LID session", e);
   }
@@ -897,18 +897,18 @@ void WASocket::uploadPreKeys(uint32_t count) {
     // Generate + store keys and bump the creds counters atomically, so a
     // retry never reuses ids.
     const std::optional<auth::Me> me = user();
-    BinaryNode n = keys_->transaction(
+    BinaryNode n = orThrow(keys_->transaction(
         [&]() {
           auth::AuthState state{creds(), keys_};
           auth::PreKeyUpdate update{};
-          BinaryNode built = auth::getNextPreKeysNode(state, count, update);
+          BinaryNode built = orThrow(auth::getNextPreKeysNode(state, count, update));
           updateCreds([&](auth::AuthCreds& c) {
             c.nextPreKeyId = update.nextPreKeyId;
             c.firstUnuploadedPreKeyId = update.firstUnuploadedPreKeyId;
           });
           return built;
         },
-        me ? me->id : "upload-pre-keys");
+        me ? me->id : "upload-pre-keys"));
     const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now());
     if (left <= 0ms) throw WaError("Pre-key upload timeout", 408);
     try {
@@ -927,7 +927,7 @@ void WASocket::uploadPreKeysToServerIfRequired() {
     const uint32_t count = preKeyCount == 0 ? kInitialPreKeyCount : kMinPreKeyCount;
     const uint32_t currentPreKeyId = creds().nextPreKeyId - 1;
     const bool currentExists =
-        currentPreKeyId > 0 && keys_->getOne(auth::KeyType::PreKey, std::to_string(currentPreKeyId));
+        currentPreKeyId > 0 && orThrow(keys_->getOne(auth::KeyType::PreKey, std::to_string(currentPreKeyId)));
     const bool lowServerCount = preKeyCount <= static_cast<int>(count);
     const bool missingCurrent = !currentExists && currentPreKeyId > 0;
     if (lowServerCount || missingCurrent) uploadPreKeys(count);

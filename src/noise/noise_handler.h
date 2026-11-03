@@ -29,7 +29,7 @@ class NoiseHandler {
   Bytes encodeFrame(const Bytes& data);
   // Feeds bytes; invokes onFrame with each complete frame payload
   // (raw pre-transport, decrypted post-transport). Stops at a frame that does not decrypt.
-  [[nodiscard]] Result<void> decodeFrame(const Bytes& newData, const std::function<void(Bytes)>& onFrame);
+  Result<void> decodeFrame(const Bytes& newData, const std::function<void(Bytes)>& onFrame);
 
  private:
   void authenticate(const Bytes& data);

@@ -88,7 +88,7 @@ ChatsSocket::ChatsSocket(auth::Config cfg, auth::AuthState& auth)
 
   ev.on<LidMappingUpdate>([this](const LidMappingUpdate& u) {
     try {
-      signalRepository().lidMapping().storeLIDPNMappings({{u.pn, u.lid}});
+      orThrow(signalRepository().lidMapping().storeLIDPNMappings({{u.pn, u.lid}}));
     } catch (const std::exception& e) {
       log::warn(std::string("Failed to store LID-PN mapping: ") + e.what());
     }
@@ -331,7 +331,7 @@ void ChatsSocket::processHistorySync(const proto::Message_HistorySyncNotificatio
     std::vector<signal::LIDMapping> pairs;
     for (const auto& [lid, pn] : data.lidPnMappings) pairs.push_back({pn, lid});
     try {
-      signalRepository().lidMapping().storeLIDPNMappings(pairs);
+      orThrow(signalRepository().lidMapping().storeLIDPNMappings(pairs));
     } catch (const std::exception& e) {
       log::warn(std::string("failed to store LID-PN mappings from history sync: ") + e.what());
     }
@@ -344,7 +344,7 @@ void ChatsSocket::processHistorySync(const proto::Message_HistorySyncNotificatio
       const std::string storageJid =
           utils::resolveTcTokenJid(jidNormalizedUser(chat.id()), signalRepository().lidMapping());
       std::optional<utils::TcTokenEntry> existing;
-      if (auto raw = keys().getOne(auth::KeyType::TcToken, storageJid)) existing = utils::decodeTcToken(*raw);
+      if (auto raw = orThrow(keys().getOne(auth::KeyType::TcToken, storageJid))) existing = utils::decodeTcToken(*raw);
       const int64_t existingTs = existing && existing->timestamp ? parseInt(*existing->timestamp).value_or(0) : 0;
       const int64_t ts = static_cast<int64_t>(chat.tctokentimestamp());
       if (existingTs > 0 && existingTs >= ts) continue;
@@ -352,12 +352,12 @@ void ChatsSocket::processHistorySync(const proto::Message_HistorySyncNotificatio
       e.token = Bytes(chat.tctoken().begin(), chat.tctoken().end());
       e.timestamp = std::to_string(ts);
       if (chat.tctokensendertimestamp()) e.senderTimestamp = static_cast<int64_t>(chat.tctokensendertimestamp());
-      keys().setOne(auth::KeyType::TcToken, storageJid, utils::encodeTcToken(e));
+      orThrow(keys().setOne(auth::KeyType::TcToken, storageJid, utils::encodeTcToken(e)));
       stored.push_back(storageJid);
     }
     if (!stored.empty())
-      keys().setOne(auth::KeyType::TcToken, utils::kTcTokenIndexKey,
-                    utils::buildMergedTcTokenIndexWrite(keys(), stored));
+      orThrow(keys().setOne(auth::KeyType::TcToken, utils::kTcTokenIndexKey,
+                    utils::buildMergedTcTokenIndexWrite(keys(), stored)));
   } catch (const std::exception& e) {
     log::warn(std::string("failed to store tctokens from history sync: ") + e.what());
   }
@@ -389,7 +389,7 @@ utils::MediaDownloadOptions ChatsSocket::mediaDownloadOptions() const {
 // ============================================================== app state
 
 std::optional<proto::Message_AppStateSyncKeyData> ChatsSocket::getAppStateSyncKey(const std::string& keyId) {
-  auto raw = keys().getOne(auth::KeyType::AppStateSyncKey, keyId);
+  auto raw = orThrow(keys().getOne(auth::KeyType::AppStateSyncKey, keyId));
   if (!raw) return std::nullopt;
   proto::Message_AppStateSyncKeyData data;
   if (!utils::protoFromJson(*raw, &data)) return std::nullopt;
@@ -433,7 +433,7 @@ void ChatsSocket::resyncAppState(const std::vector<utils::WAPatchName>& collecti
   utils::ChatMutationMap globalMutationMap;
   const auto me = user();
 
-  keys().transaction(
+  orThrow(keys().transaction(
       [&]() {
         std::vector<utils::WAPatchName> toHandle = collections;
         std::map<utils::WAPatchName, int> attempts;
@@ -443,7 +443,7 @@ void ChatsSocket::resyncAppState(const std::vector<utils::WAPatchName>& collecti
           std::vector<BinaryNode> nodes;
           for (const auto& name : toHandle) {
             utils::LTHashState state;
-            if (auto raw = keys().getOne(auth::KeyType::AppStateSyncVersion, name)) {
+            if (auto raw = orThrow(keys().getOne(auth::KeyType::AppStateSyncVersion, name))) {
               state = utils::LTHashState::fromJson(*raw);
               initialVersionMap.emplace(name, state.version);
             }
@@ -473,12 +473,12 @@ void ChatsSocket::resyncAppState(const std::vector<utils::WAPatchName>& collecti
                 states[name] = r.state;
                 globalMutationMap.merge(r.mutationMap);
                 log::info("restored state of " + name + " from snapshot to v" + std::to_string(r.state.version));
-                keys().setOne(auth::KeyType::AppStateSyncVersion, name, r.state.toJson());
+                orThrow(keys().setOne(auth::KeyType::AppStateSyncVersion, name, r.state.toJson()));
               }
               if (!coll.patches.empty()) {
                 auto r = utils::decodePatches(name, coll.patches, states[name], getKey, download, initialVersion(),
                                               macs.patch);
-                keys().setOne(auth::KeyType::AppStateSyncVersion, name, r.state.toJson());
+                orThrow(keys().setOne(auth::KeyType::AppStateSyncVersion, name, r.state.toJson()));
                 log::info("synced " + name + " to v" + std::to_string(r.state.version));
                 initialVersionMap[name] = r.state.version;
                 globalMutationMap.merge(r.mutationMap);
@@ -518,7 +518,7 @@ void ChatsSocket::resyncAppState(const std::vector<utils::WAPatchName>& collecti
           toHandle = std::move(next);
         }
       },
-      me ? me->id : "resync-app-state");
+      me ? me->id : "resync-app-state"));
 
   processMutations(globalMutationMap, isInitialSync);
 }
@@ -533,10 +533,10 @@ void ChatsSocket::appPatch(const utils::WAPatchCreate& patchCreate) {
   utils::EncodedPatch encoded;
   {
     std::lock_guard<std::mutex> lk(appStatePatchMtx_);
-    keys().transaction(
+    orThrow(keys().transaction(
         [&]() {
           resyncAppState({name}, false);
-          if (auto raw = keys().getOne(auth::KeyType::AppStateSyncVersion, name))
+          if (auto raw = orThrow(keys().getOne(auth::KeyType::AppStateSyncVersion, name)))
             initial = utils::LTHashState::fromJson(*raw);
           encoded = utils::encodeSyncdPatch(patchCreate, keyId, initial, getKey);
           const std::string patch = encoded.patch.SerializeAsString();
@@ -549,9 +549,9 @@ void ChatsSocket::appPatch(const utils::WAPatchCreate& patchCreate) {
                                    {"version", std::to_string(encoded.state.version - 1)},
                                    {"return_snapshot", "false"}},
                                   std::vector<BinaryNode>{node("patch", {}, Bytes(patch.begin(), patch.end()))})})}));
-          keys().setOne(auth::KeyType::AppStateSyncVersion, name, encoded.state.toJson());
+          orThrow(keys().setOne(auth::KeyType::AppStateSyncVersion, name, encoded.state.toJson()));
         },
-        c.me ? c.me->id : "app-patch");
+        c.me ? c.me->id : "app-patch"));
   }
   if (config().emitOwnEvents) {
     proto::SyncdPatch patch = encoded.patch;
@@ -865,12 +865,12 @@ void ChatsSocket::updateBlockStatus(const std::string& jid, const std::string& a
   if (isLidUser(normalized) || isHostedLidUser(normalized)) {
     lid = normalized;
     if (action == "block") {
-      auto pn = signalRepository().lidMapping().getPNForLID(normalized);
+      auto pn = orThrow(signalRepository().lidMapping().getPNForLID(normalized));
       if (!pn) throw WaError("Unable to resolve PN JID for LID: " + jid, 400);
       pnJid = jidNormalizedUser(*pn);
     }
   } else if (isPnUser(normalized) || isHostedPnUser(normalized)) {
-    auto mapped = signalRepository().lidMapping().getLIDForPN(normalized);
+    auto mapped = orThrow(signalRepository().lidMapping().getLIDForPN(normalized));
     if (!mapped) throw WaError("Unable to resolve LID for PN JID: " + jid, 400);
     lid = *mapped;
     if (action == "block") pnJid = normalized;

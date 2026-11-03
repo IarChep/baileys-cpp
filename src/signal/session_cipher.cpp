@@ -36,14 +36,14 @@ Bytes first16(const Bytes& b) { return Bytes(b.begin(), b.begin() + 16); }
 
 }  // namespace
 
-void SessionCipher::storeRecord(SessionRecord& record) {
+Result<void> SessionCipher::storeRecord(SessionRecord& record) {
   record.removeOldSessions();
-  storage_.storeSession(addr_.toString(), record);
+  return storage_.storeSession(addr_.toString(), record);
 }
 
 Result<EncryptResult> SessionCipher::encrypt(const Bytes& data) {
   const KeyPair ourIdentityKey = storage_.getOurIdentity();
-  std::optional<SessionRecord> record = getRecord();
+  WA_TRY(record, getRecord());
   if (!record) return sessionError("No sessions");
   SessionEntry* session = record->getOpenSession();
   if (!session) return sessionError("No open session");
@@ -75,7 +75,7 @@ Result<EncryptResult> SessionCipher::encrypt(const Bytes& data) {
   // Capture what we still need before storeRecord() may prune sessions.
   const std::optional<PendingPreKey> pending = session->pendingPreKey;
   const std::optional<uint32_t> registrationId = session->registrationId;
-  storeRecord(*record);
+  WA_TRY_VOID(storeRecord(*record));
 
   if (!pending) return EncryptResult{1, std::move(result), registrationId};
 
@@ -107,19 +107,19 @@ Result<SessionCipher::Decrypted> SessionCipher::decryptWithSessions(const Bytes&
 }
 
 Result<Bytes> SessionCipher::decryptWhisperMessage(const Bytes& data) {
-  std::optional<SessionRecord> record = getRecord();
+  WA_TRY(record, getRecord());
   if (!record) return sessionError("No session record");
   WA_TRY(result, decryptWithSessions(data, record->getSessions()));
   if (!storage_.isTrustedIdentity(addr_.id, result.session->indexInfo.remoteIdentityKey))
     return untrustedIdentityError(addr_.id);
   // Decrypting with a closed session is fine (backlog after a session reset).
-  storeRecord(*record);
+  WA_TRY_VOID(storeRecord(*record));
   return std::move(result.plaintext);
 }
 
 Result<Bytes> SessionCipher::decryptPreKeyWhisperMessage(const Bytes& data) {
   WA_TRY_VOID(checkVersion(data, "PreKeyWhisperMessage"));
-  std::optional<SessionRecord> loaded = getRecord();
+  WA_TRY(loaded, getRecord());
   proto::PreKeySignalMessage preKeyProto;
   if (!preKeyProto.ParseFromArray(data.data() + 1, static_cast<int>(data.size() - 1)))
     return signalError("Invalid PreKeyWhisperMessage");
@@ -129,8 +129,8 @@ Result<Bytes> SessionCipher::decryptPreKeyWhisperMessage(const Bytes& data) {
   WA_TRY(preKeyId, builder.initIncoming(record, preKeyProto));
   WA_TRY(session, record.getSession(str(preKeyProto.basekey())));
   WA_TRY(plaintext, doDecryptWhisperMessage(str(preKeyProto.message()), session));
-  storeRecord(record);
-  if (preKeyId && *preKeyId) storage_.removePreKey(*preKeyId);
+  WA_TRY_VOID(storeRecord(record));
+  if (preKeyId && *preKeyId) WA_TRY_VOID(storage_.removePreKey(*preKeyId));
   return plaintext;
 }
 
@@ -211,18 +211,19 @@ Result<void> SessionCipher::calculateRatchet(SessionEntry& session, const Bytes&
   return {};
 }
 
-bool SessionCipher::hasOpenSession() {
-  std::optional<SessionRecord> record = getRecord();
+Result<bool> SessionCipher::hasOpenSession() {
+  WA_TRY(record, getRecord());
   return record && record->haveOpenSession();
 }
 
-void SessionCipher::closeOpenSession() {
-  std::optional<SessionRecord> record = getRecord();
-  if (!record) return;
+Result<void> SessionCipher::closeOpenSession() {
+  WA_TRY(record, getRecord());
+  if (!record) return {};
   if (SessionEntry* open = record->getOpenSession()) {
     record->closeSession(*open);
-    storeRecord(*record);
+    return storeRecord(*record);
   }
+  return {};
 }
 
 }  // namespace wa::signal

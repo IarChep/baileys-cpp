@@ -192,16 +192,16 @@ void processMessage(const WAMessage& message, ProcessMessageContext& ctx) {
           break;
         }
         std::string newAppStateSyncKeyId;
-        ctx.keyStore->transaction(
+        orThrow(ctx.keyStore->transaction(
             [&]() {
               for (const auto& k : keys) {
                 const std::string& raw = k.keyid().keyid();
                 const std::string strKeyId = base64Encode(Bytes(raw.begin(), raw.end()));
-                ctx.keyStore->setOne(auth::KeyType::AppStateSyncKey, strKeyId, protoToJson(k.keydata()));
+                orThrow(ctx.keyStore->setOne(auth::KeyType::AppStateSyncKey, strKeyId, protoToJson(k.keydata())));
                 newAppStateSyncKeyId = strKeyId;
               }
             },
-            meId);
+            meId));
         log::info("injecting new app state sync keys, latest " + newAppStateSyncKeyId);
         if (ctx.updateCreds) ctx.updateCreds([&](auth::AuthCreds& c) { c.myAppStateKeyId = newAppStateSyncKeyId; });
         break;
@@ -279,8 +279,8 @@ void processMessage(const WAMessage& message, ProcessMessageContext& ctx) {
           const uint64_t lid = m.latestlid() ? m.latestlid() : m.assignedlid();
           pairs.push_back({std::to_string(m.pn()) + "@s.whatsapp.net", std::to_string(lid) + "@lid"});
         }
-        ctx.signalRepository->lidMapping().storeLIDPNMappings(pairs);
-        for (const auto& p : pairs) ctx.signalRepository->migrateSession(p.pn, p.lid);
+        orThrow(ctx.signalRepository->lidMapping().storeLIDPNMappings(pairs));
+        for (const auto& p : pairs) orThrow(ctx.signalRepository->migrateSession(p.pn, p.lid));
         break;
       }
       default: break;
@@ -305,7 +305,7 @@ void processMessage(const WAMessage& message, ProcessMessageContext& ctx) {
         const std::string meNorm = jidNormalizedUser(meId);
         std::string creatorKey = !creationKey.participant.empty() ? creationKey.participant : creationKey.remoteJid;
         std::string creatorPn = creatorKey;
-        if (isLidUser(creatorKey)) creatorPn = ctx.signalRepository->lidMapping().getPNForLID(creatorKey).value_or("");
+        if (isLidUser(creatorKey)) creatorPn = orThrow(ctx.signalRepository->lidMapping().getPNForLID(creatorKey)).value_or("");
         WAMessageKey ck;
         ck.remoteJid = jidNormalizedUser(creatorPn);
         ck.fromMe = meNorm == creatorPn;

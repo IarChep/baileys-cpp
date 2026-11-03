@@ -13,6 +13,7 @@
 #include "common.h"
 #include "crypto/curve.h"
 #include "utils/cache.h"
+#include "wa_error.h"
 
 // Port of Baileys' key storage (Types/Auth.ts SignalKeyStore,
 // Utils/auth-utils.ts addTransactionCapability, use-multi-file-auth-state.ts).
@@ -40,23 +41,26 @@ using KeyValues = std::map<std::string, std::string>;  // id -> JSON text (missi
 // type -> id -> JSON text; nullopt deletes the entry.
 using KeyDataSet = std::map<std::string, std::map<std::string, std::optional<std::string>>>;
 
+// Implemented by the app for its own storage. A store that cannot read or write
+// returns an error (it reaches the operation that needed the key); a missing key
+// is simply absent from get()'s result.
 class SignalKeyStore {
  public:
   virtual ~SignalKeyStore() = default;
-  virtual KeyValues get(const std::string& type, const std::vector<std::string>& ids) = 0;
-  virtual void set(const KeyDataSet& data) = 0;
-  virtual void clear() {}
+  [[nodiscard]] virtual Result<KeyValues> get(const std::string& type, const std::vector<std::string>& ids) = 0;
+  virtual Result<void> set(const KeyDataSet& data) = 0;
+  virtual Result<void> clear() { return {}; }
 
   // Single-value conveniences.
-  std::optional<std::string> getOne(const std::string& type, const std::string& id);
-  void setOne(const std::string& type, const std::string& id, std::optional<std::string> value);
+  [[nodiscard]] Result<std::optional<std::string>> getOne(const std::string& type, const std::string& id);
+  Result<void> setOne(const std::string& type, const std::string& id, std::optional<std::string> value);
 };
 
 class MemoryKeyStore : public SignalKeyStore {
  public:
-  KeyValues get(const std::string& type, const std::vector<std::string>& ids) override;
-  void set(const KeyDataSet& data) override;
-  void clear() override;
+  Result<KeyValues> get(const std::string& type, const std::vector<std::string>& ids) override;
+  Result<void> set(const KeyDataSet& data) override;
+  Result<void> clear() override;
 
  private:
   std::mutex mtx_;
@@ -73,14 +77,18 @@ struct FileKeyStoreOptions {
 
 // useMultiFileAuthState's key half: one file per key, "<type>-<id>.json" with
 // '/' -> "__" and ':' -> "-". Files are written atomically with mode 0600.
+// Unreadable files read as missing (Baileys); failed writes are errors 500 "io".
 class FileKeyStore : public SignalKeyStore {
  public:
-  explicit FileKeyStore(std::filesystem::path folder, FileKeyStoreOptions opts = {});
-  KeyValues get(const std::string& type, const std::vector<std::string>& ids) override;
-  void set(const KeyDataSet& data) override;
+  // Creates the folder; an error when it cannot.
+  [[nodiscard]] static Result<std::shared_ptr<FileKeyStore>> open(std::filesystem::path folder,
+                                                                  FileKeyStoreOptions opts = {});
+  Result<KeyValues> get(const std::string& type, const std::vector<std::string>& ids) override;
+  Result<void> set(const KeyDataSet& data) override;
   static std::string fixFileName(const std::string& file);
 
  private:
+  FileKeyStore(std::filesystem::path folder, FileKeyStoreOptions opts) : folder_(std::move(folder)), opts_(opts) {}
   std::filesystem::path folder_;
   FileKeyStoreOptions opts_;
   std::mutex mtx_;
@@ -93,9 +101,9 @@ class CacheableKeyStore : public SignalKeyStore {
  public:
   explicit CacheableKeyStore(std::shared_ptr<SignalKeyStore> inner,
                              std::chrono::milliseconds ttl = std::chrono::minutes(5));
-  KeyValues get(const std::string& type, const std::vector<std::string>& ids) override;
-  void set(const KeyDataSet& data) override;
-  void clear() override;
+  Result<KeyValues> get(const std::string& type, const std::vector<std::string>& ids) override;
+  Result<void> set(const KeyDataSet& data) override;
+  Result<void> clear() override;
 
  private:
   std::shared_ptr<SignalKeyStore> inner_;
@@ -103,11 +111,26 @@ class CacheableKeyStore : public SignalKeyStore {
   std::mutex mtx_;                                                  // cacheMutex
 };
 
+// T, or Result<T> when T is not a Result already (void -> Result<void>).
+template <class T>
+struct AsResult {
+  using type = Result<T>;
+};
+template <class T>
+struct AsResult<std::expected<T, WaError>> {
+  using type = Result<T>;
+};
+template <>
+struct AsResult<VoidResult> {
+  using type = VoidResult;
+};
+
 // addTransactionCapability: inside transaction(work, key) reads are cached and
 // writes are buffered, then committed once when `work` returns (retried on
 // failure); nothing is committed when it throws or returns an error Result.
-// Transactions with the same key are serialized; nested calls on the same
-// thread join the outer transaction.
+// transaction() returns work's result as a Result, failing with the commit's
+// error when the writes could not be stored. Transactions with the same key are
+// serialized; nested calls on the same thread join the outer transaction.
 class TransactionalKeyStore : public SignalKeyStore {
  public:
   explicit TransactionalKeyStore(std::shared_ptr<SignalKeyStore> inner, int maxCommitRetries = 10,
@@ -116,28 +139,32 @@ class TransactionalKeyStore : public SignalKeyStore {
   TransactionalKeyStore(const TransactionalKeyStore&) = delete;
   TransactionalKeyStore& operator=(const TransactionalKeyStore&) = delete;
 
-  KeyValues get(const std::string& type, const std::vector<std::string>& ids) override;
-  void set(const KeyDataSet& data) override;
-  void clear() override { inner_->clear(); }
+  Result<KeyValues> get(const std::string& type, const std::vector<std::string>& ids) override;
+  Result<void> set(const KeyDataSet& data) override;
+  Result<void> clear() override { return inner_->clear(); }
   bool isInTransaction() const;
 
-  template <class F>
-  auto transaction(F&& work, const std::string& key) -> decltype(work()) {
-    if (isInTransaction()) return work();
-    auto mutex = txMutex(key);
-    std::lock_guard<std::mutex> lk(*mutex);
-    Scope scope(*this);
-    if constexpr (std::is_void_v<decltype(work())>) {
-      work();
-      commit(scope.ctx().mutations);
-    } else {
-      auto result = work();
-      if constexpr (requires { result.error(); }) {
-        if (!result) return result;
-      }
-      commit(scope.ctx().mutations);
-      return result;
+  template <class F, class R = typename AsResult<std::invoke_result_t<F&>>::type>
+  [[nodiscard]] R transaction(F&& work, const std::string& key) {
+    std::shared_ptr<std::mutex> mutex;  // outlives the lock below
+    std::optional<std::lock_guard<std::mutex>> lk;
+    std::optional<Scope> scope;
+    if (!isInTransaction()) {
+      mutex = txMutex(key);
+      lk.emplace(*mutex);
+      scope.emplace(*this);
     }
+    R result = [&]() -> R {
+      if constexpr (std::is_void_v<std::invoke_result_t<F&>>) {
+        work();
+        return {};
+      } else {
+        return work();
+      }
+    }();
+    if (!result || !scope) return result;  // nested: the outer transaction commits
+    WA_TRY_VOID(commit(scope->ctx().mutations));
+    return result;
   }
 
  private:
@@ -163,7 +190,7 @@ class TransactionalKeyStore : public SignalKeyStore {
 
   Context* current() const;
   std::shared_ptr<std::mutex> txMutex(const std::string& key);
-  void commit(const KeyDataSet& mutations);
+  Result<void> commit(const KeyDataSet& mutations);
 
   std::shared_ptr<SignalKeyStore> inner_;
   int maxCommitRetries_, delayBetweenTriesMs_;
@@ -172,18 +199,20 @@ class TransactionalKeyStore : public SignalKeyStore {
   std::mutex writeMtx_;  // serializes direct (non-transaction) writes
 };
 
-// ---- value codecs (Baileys JSON shapes) ----
+// ---- value codecs (Baileys JSON shapes); decoding malformed text is an error 400 ----
 std::string encodeKeyPair(const crypto::KeyPair& kp);  // {"private":Buffer,"public":Buffer}
-crypto::KeyPair decodeKeyPair(std::string_view text);
+[[nodiscard]] Result<crypto::KeyPair> decodeKeyPair(std::string_view text);
 std::string encodeBuffer(const Bytes& b);  // {"type":"Buffer","data":"<b64>"}
-Bytes decodeBuffer(std::string_view text);
+[[nodiscard]] Result<Bytes> decodeBuffer(std::string_view text);
 std::string encodeString(std::string_view s);  // JSON string literal
-std::string decodeString(std::string_view text);
+[[nodiscard]] Result<std::string> decodeString(std::string_view text);
 std::string encodeStringArray(const std::vector<std::string>& v);
-std::vector<std::string> decodeStringArray(std::string_view text);
+[[nodiscard]] Result<std::vector<std::string>> decodeStringArray(std::string_view text);
 
-// Atomic write-and-rename with the given mode (default owner-only).
-void writeFileAtomic(const std::filesystem::path& path, std::string_view data, unsigned mode = 0600, bool sync = true);
-std::optional<std::string> readFile(const std::filesystem::path& path);
+// Atomic write-and-rename with the given mode (default owner-only); an error 500
+// "io" when the file cannot be written.
+Result<void> writeFileAtomic(const std::filesystem::path& path, std::string_view data,
+                                           unsigned mode = 0600, bool sync = true);
+std::optional<std::string> readFile(const std::filesystem::path& path);  // nullopt: missing or unreadable
 
 }  // namespace wa::auth

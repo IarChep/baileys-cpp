@@ -55,32 +55,32 @@ class SignalRepository {
                                                                    const Bytes& data);
   [[nodiscard]] virtual Result<Bytes> decryptGroupMessage(const std::string& group, const std::string& authorJid,
                                                           const Bytes& msg);
-  [[nodiscard]] virtual Result<void> processSenderKeyDistributionMessage(const std::string& groupId,
+  virtual Result<void> processSenderKeyDistributionMessage(const std::string& groupId,
                                                                          const std::string& authorJid,
                                                                          const Bytes& skdmBytes);
   [[nodiscard]] virtual Result<Bytes> getSenderKeyDistributionMessage(const std::string& group,
                                                                       const std::string& meId);
-  virtual bool hasSenderKey(const std::string& group, const std::string& meId);  // false for a malformed JID
+  [[nodiscard]] virtual Result<bool> hasSenderKey(const std::string& group, const std::string& meId);  // false: malformed JID
 
   // Starts an outgoing session from a fetched pre-key bundle.
-  [[nodiscard]] virtual Result<void> injectE2ESession(const std::string& jid, const PreKeyBundle& session);
+  virtual Result<void> injectE2ESession(const std::string& jid, const PreKeyBundle& session);
 
   struct SessionInfo {
     Bytes baseKey;
     uint32_t registrationId;
   };
-  virtual std::optional<SessionInfo> getSessionInfo(const std::string& jid);  // nullopt for a malformed JID too
+  [[nodiscard]] virtual Result<std::optional<SessionInfo>> getSessionInfo(const std::string& jid);  // nullopt: none, or a malformed JID
   struct Validation {
     bool exists;
     std::string reason;
   };
-  virtual Validation validateSession(const std::string& jid);
-  virtual void deleteSession(const std::vector<std::string>& jids);  // skips malformed JIDs
+  virtual Validation validateSession(const std::string& jid);  // a key store failure: {false, "validation error"}
+  virtual Result<void> deleteSession(const std::vector<std::string>& jids);  // skips malformed JIDs
   struct Migration {
     int migrated = 0, skipped = 0, total = 0;
   };
   // Moves a PN user's device sessions to its LID address (unreadable records are skipped).
-  virtual Migration migrateSession(const std::string& fromJid, const std::string& toJid);
+  [[nodiscard]] virtual Result<Migration> migrateSession(const std::string& fromJid, const std::string& toJid);
 
   [[nodiscard]] Result<std::string> jidToSignalAddress(const std::string& jid) {
     return jidToSignalProtocolAddress(jid).transform(&ProtocolAddress::toString);
@@ -103,7 +103,7 @@ class SignalRepository {
 
 // Utils/signal.ts: <iq><list><user jid=..>(registration identity skey key)</user>..</list></iq>
 // from an encrypt/get key query -> injectE2ESession for each user; stops at the first error.
-[[nodiscard]] Result<void> parseAndInjectE2ESessions(const binary::BinaryNode& node, SignalRepository& repository);
+Result<void> parseAndInjectE2ESessions(const binary::BinaryNode& node, SignalRepository& repository);
 // extractE2ESessionFromRetryReceipt: the <keys> bundle a retry receipt carries.
 std::optional<PreKeyBundle> extractE2ESessionFromRetryReceipt(const binary::BinaryNode& receipt);
 
