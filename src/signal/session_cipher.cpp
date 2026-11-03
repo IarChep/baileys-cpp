@@ -15,10 +15,11 @@ Bytes str(const std::string& s) { return Bytes(s.begin(), s.end()); }
 std::string bin(const Bytes& b) { return std::string(b.begin(), b.end()); }
 
 // _decodeTupleByte + the "min version > 3 or max version < 3" check.
-void checkVersion(const Bytes& data, const char* what) {
-  if (data.empty()) throw SignalError(std::string("Incompatible version number on ") + what);
+Result<void> checkVersion(const Bytes& data, const char* what) {
+  if (data.empty()) return signalError(std::string("Incompatible version number on ") + what);
   const int max = data[0] >> 4, min = data[0] & 0xf;
-  if (min > 3 || max < 3) throw SignalError(std::string("Incompatible version number on ") + what);
+  if (min > 3 || max < 3) return signalError(std::string("Incompatible version number on ") + what);
+  return {};
 }
 
 // Buffer.alloc(len + 33*2 + 1) with the two identity keys at fixed offsets.
@@ -40,20 +41,19 @@ void SessionCipher::storeRecord(SessionRecord& record) {
   storage_.storeSession(addr_.toString(), record);
 }
 
-EncryptResult SessionCipher::encrypt(const Bytes& data) {
+Result<EncryptResult> SessionCipher::encrypt(const Bytes& data) {
   const KeyPair ourIdentityKey = storage_.getOurIdentity();
   std::optional<SessionRecord> record = getRecord();
-  if (!record) throw SessionError("No sessions");
+  if (!record) return sessionError("No sessions");
   SessionEntry* session = record->getOpenSession();
-  if (!session) throw SessionError("No open session");
-  const Bytes remoteIdentityKey = session->indexInfo.remoteIdentityKey;
-  if (!storage_.isTrustedIdentity(addr_.id, remoteIdentityKey))
-    throw UntrustedIdentityKeyError(addr_.id, remoteIdentityKey);
+  if (!session) return sessionError("No open session");
+  if (!storage_.isTrustedIdentity(addr_.id, session->indexInfo.remoteIdentityKey))
+    return untrustedIdentityError(addr_.id);
 
   Chain* chain = session->getChain(session->currentRatchet.ephemeralKeyPair.pubKey);
-  if (!chain) throw SessionError("No sending chain");
-  if (chain->chainType == ChainType::Receiving) throw SignalError("Tried to encrypt on a receiving chain");
-  fillMessageKeys(*chain, chain->chainKey.counter + 1);
+  if (!chain) return sessionError("No sending chain");
+  if (chain->chainType == ChainType::Receiving) return signalError("Tried to encrypt on a receiving chain");
+  WA_TRY_VOID(fillMessageKeys(*chain, chain->chainKey.counter + 1));
   const int64_t counter = chain->chainKey.counter;
   const std::vector<Bytes> keys =
       deriveSecrets(chain->messageKeys.at(counter), kZeroSalt, toBytes("WhisperMessageKeys"));
@@ -92,122 +92,123 @@ EncryptResult SessionCipher::encrypt(const Bytes& data) {
   return EncryptResult{3, std::move(body), registrationId};
 }
 
-SessionCipher::Decrypted SessionCipher::decryptWithSessions(const Bytes& data,
-                                                            const std::vector<SessionEntry*>& sessions) {
-  if (sessions.empty()) throw SessionError("No sessions available");
+Result<SessionCipher::Decrypted> SessionCipher::decryptWithSessions(const Bytes& data,
+                                                                    const std::vector<SessionEntry*>& sessions) {
+  if (sessions.empty()) return sessionError("No sessions available");
   // Try each session, most recently used first; a failed attempt may still
   // have advanced that session's chains, exactly as in libsignal-node.
   for (SessionEntry* session : sessions) {
-    try {
-      Bytes plaintext = doDecryptWhisperMessage(data, session);
+    if (Result<Bytes> plaintext = doDecryptWhisperMessage(data, session)) {
       session->indexInfo.used = nowMs();
-      return Decrypted{session, std::move(plaintext)};
-    } catch (const std::exception&) {}
+      return Decrypted{session, *std::move(plaintext)};
+    }
   }
-  throw SessionError("No matching sessions found for message");
+  return sessionError("No matching sessions found for message");
 }
 
-Bytes SessionCipher::decryptWhisperMessage(const Bytes& data) {
+Result<Bytes> SessionCipher::decryptWhisperMessage(const Bytes& data) {
   std::optional<SessionRecord> record = getRecord();
-  if (!record) throw SessionError("No session record");
-  Decrypted result = decryptWithSessions(data, record->getSessions());
-  const Bytes remoteIdentityKey = result.session->indexInfo.remoteIdentityKey;
-  if (!storage_.isTrustedIdentity(addr_.id, remoteIdentityKey))
-    throw UntrustedIdentityKeyError(addr_.id, remoteIdentityKey);
+  if (!record) return sessionError("No session record");
+  WA_TRY(result, decryptWithSessions(data, record->getSessions()));
+  if (!storage_.isTrustedIdentity(addr_.id, result.session->indexInfo.remoteIdentityKey))
+    return untrustedIdentityError(addr_.id);
   // Decrypting with a closed session is fine (backlog after a session reset).
   storeRecord(*record);
   return std::move(result.plaintext);
 }
 
-Bytes SessionCipher::decryptPreKeyWhisperMessage(const Bytes& data) {
-  checkVersion(data, "PreKeyWhisperMessage");
+Result<Bytes> SessionCipher::decryptPreKeyWhisperMessage(const Bytes& data) {
+  WA_TRY_VOID(checkVersion(data, "PreKeyWhisperMessage"));
   std::optional<SessionRecord> loaded = getRecord();
   proto::PreKeySignalMessage preKeyProto;
   if (!preKeyProto.ParseFromArray(data.data() + 1, static_cast<int>(data.size() - 1)))
-    throw SignalError("Invalid PreKeyWhisperMessage");
+    return signalError("Invalid PreKeyWhisperMessage");
   SessionRecord record = loaded ? std::move(*loaded) : SessionRecord();
 
   SessionBuilder builder(storage_, addr_);
-  const std::optional<uint32_t> preKeyId = builder.initIncoming(record, preKeyProto);
-  SessionEntry* session = record.getSession(str(preKeyProto.basekey()));
-  Bytes plaintext = doDecryptWhisperMessage(str(preKeyProto.message()), session);
+  WA_TRY(preKeyId, builder.initIncoming(record, preKeyProto));
+  WA_TRY(session, record.getSession(str(preKeyProto.basekey())));
+  WA_TRY(plaintext, doDecryptWhisperMessage(str(preKeyProto.message()), session));
   storeRecord(record);
   if (preKeyId && *preKeyId) storage_.removePreKey(*preKeyId);
   return plaintext;
 }
 
-Bytes SessionCipher::doDecryptWhisperMessage(const Bytes& messageBuffer, SessionEntry* session) {
-  if (!session) throw SignalError("session required");
-  checkVersion(messageBuffer, "WhisperMessage");
-  if (messageBuffer.size() < 1 + 8) throw SignalError("WhisperMessage too short");
+Result<Bytes> SessionCipher::doDecryptWhisperMessage(const Bytes& messageBuffer, SessionEntry* session) {
+  if (!session) return signalError("session required");
+  WA_TRY_VOID(checkVersion(messageBuffer, "WhisperMessage"));
+  if (messageBuffer.size() < 1 + 8) return signalError("WhisperMessage too short");
   const Bytes messageProto(messageBuffer.begin() + 1, messageBuffer.end() - 8);
   proto::SignalMessage message;
   if (!message.ParseFromArray(messageProto.data(), static_cast<int>(messageProto.size())))
-    throw SignalError("Invalid WhisperMessage");
+    return signalError("Invalid WhisperMessage");
   const Bytes ephemeralKey = str(message.ratchetkey());
 
-  maybeStepRatchet(*session, ephemeralKey, message.previouscounter());
+  WA_TRY_VOID(maybeStepRatchet(*session, ephemeralKey, message.previouscounter()));
   Chain* chain = session->getChain(ephemeralKey);
-  if (!chain) throw SessionError("No receiving chain");
-  if (chain->chainType == ChainType::Sending) throw SignalError("Tried to decrypt on a sending chain");
-  fillMessageKeys(*chain, message.counter());
+  if (!chain) return sessionError("No receiving chain");
+  if (chain->chainType == ChainType::Sending) return signalError("Tried to decrypt on a sending chain");
+  WA_TRY_VOID(fillMessageKeys(*chain, message.counter()));
   auto it = chain->messageKeys.find(message.counter());
   if (it == chain->messageKeys.end())
     // Most likely already decrypted once (e.g. restart before the server got our ack).
-    throw MessageCounterError("Key used already or never filled");
+    return messageCounterError("Key used already or never filled");
   const Bytes messageKey = it->second;
   chain->messageKeys.erase(it);
 
   const std::vector<Bytes> keys = deriveSecrets(messageKey, kZeroSalt, toBytes("WhisperMessageKeys"));
   const KeyPair ourIdentityKey = storage_.getOurIdentity();
   // Most likely failure point when the session does not match; not corruption.
-  verifyMAC(macInput(session->indexInfo.remoteIdentityKey, ourIdentityKey.pubKey, messageProto), keys[1],
-            Bytes(messageBuffer.end() - 8, messageBuffer.end()), 8);
-  Bytes plaintext = signal::decrypt(keys[0], str(message.ciphertext()), first16(keys[2]));
+  WA_TRY_VOID(verifyMAC(macInput(session->indexInfo.remoteIdentityKey, ourIdentityKey.pubKey, messageProto),
+                        keys[1], Bytes(messageBuffer.end() - 8, messageBuffer.end()), 8));
+  WA_TRY(plaintext, signal::decrypt(keys[0], str(message.ciphertext()), first16(keys[2])));
   session->pendingPreKey.reset();
   return plaintext;
 }
 
-void SessionCipher::fillMessageKeys(Chain& chain, int64_t counter) {
-  if (chain.chainKey.counter >= counter) return;
-  if (counter - chain.chainKey.counter > 2000) throw SessionError("Over 2000 messages into the future!");
+Result<void> SessionCipher::fillMessageKeys(Chain& chain, int64_t counter) {
+  if (chain.chainKey.counter >= counter) return {};
+  if (counter - chain.chainKey.counter > 2000) return sessionError("Over 2000 messages into the future!");
   while (chain.chainKey.counter < counter) {
-    if (!chain.chainKey.key) throw SessionError("Chain closed");
+    if (!chain.chainKey.key) return sessionError("Chain closed");
     const crypto::HmacSha256 key(*chain.chainKey.key);
     static constexpr uint8_t kMessageKeySeed[] = {1}, kChainKeySeed[] = {2};
     chain.messageKeys[chain.chainKey.counter + 1] = key.mac(kMessageKeySeed);
     chain.chainKey.key = key.mac(kChainKeySeed);
     chain.chainKey.counter += 1;
   }
+  return {};
 }
 
-void SessionCipher::maybeStepRatchet(SessionEntry& session, const Bytes& remoteKey, int64_t previousCounter) {
-  if (session.getChain(remoteKey)) return;
+Result<void> SessionCipher::maybeStepRatchet(SessionEntry& session, const Bytes& remoteKey, int64_t previousCounter) {
+  if (session.getChain(remoteKey)) return {};
   CurrentRatchet& ratchet = session.currentRatchet;
   if (Chain* previousRatchet = session.getChain(ratchet.lastRemoteEphemeralKey)) {
-    fillMessageKeys(*previousRatchet, previousCounter);
+    WA_TRY_VOID(fillMessageKeys(*previousRatchet, previousCounter));
     previousRatchet->chainKey.key.reset();  // close
   }
-  calculateRatchet(session, remoteKey, false);
+  WA_TRY_VOID(calculateRatchet(session, remoteKey, false));
   // Now swap the ephemeral key and calculate the new sending chain.
   if (Chain* prevCounter = session.getChain(ratchet.ephemeralKeyPair.pubKey)) {
     ratchet.previousCounter = prevCounter->chainKey.counter;
     session.deleteChain(ratchet.ephemeralKeyPair.pubKey);
   }
   ratchet.ephemeralKeyPair = generateKeyPair();
-  calculateRatchet(session, remoteKey, true);
+  WA_TRY_VOID(calculateRatchet(session, remoteKey, true));
   ratchet.lastRemoteEphemeralKey = remoteKey;
+  return {};
 }
 
-void SessionCipher::calculateRatchet(SessionEntry& session, const Bytes& remoteKey, bool sending) {
+Result<void> SessionCipher::calculateRatchet(SessionEntry& session, const Bytes& remoteKey, bool sending) {
   CurrentRatchet& ratchet = session.currentRatchet;
-  const Bytes sharedSecret = calculateAgreement(remoteKey, ratchet.ephemeralKeyPair.privKey);
+  WA_TRY(sharedSecret, calculateAgreement(remoteKey, ratchet.ephemeralKeyPair.privKey));
   const std::vector<Bytes> masterKey = deriveSecrets(sharedSecret, ratchet.rootKey, toBytes("WhisperRatchet"), 2);
   Chain chain;
   chain.chainKey = ChainKey{-1, masterKey[1]};
   chain.chainType = sending ? ChainType::Sending : ChainType::Receiving;
   session.addChain(sending ? ratchet.ephemeralKeyPair.pubKey : remoteKey, std::move(chain));
   ratchet.rootKey = masterKey[0];
+  return {};
 }
 
 bool SessionCipher::hasOpenSession() {

@@ -103,7 +103,7 @@ class SessionEntry {
   const InsertionOrderedMap<Chain>& chains() const { return chains_; }
 
   yyjson_mut_val* serialize(json::Writer& w) const;
-  static SessionEntry deserialize(yyjson_val* data);
+  [[nodiscard]] static Result<SessionEntry> deserialize(yyjson_val* data);
 
  private:
   InsertionOrderedMap<Chain> chains_;  // base64(33-byte ratchet key) -> chain
@@ -116,14 +116,15 @@ class SessionRecord {
 
   static SessionEntry createEntry() { return SessionEntry(); }
   // JSON text in libsignal-node's SessionRecord.serialize() shape.
-  static SessionRecord deserialize(std::string_view text);
+  // Malformed text is an error 400.
+  [[nodiscard]] static Result<SessionRecord> deserialize(std::string_view text);
   std::string serialize() const;
-  static SessionRecord deserialize(yyjson_val* data);
+  [[nodiscard]] static Result<SessionRecord> deserialize(yyjson_val* data);
   yyjson_mut_val* serialize(json::Writer& w) const;
 
   bool haveOpenSession();
-  // Throws if the session under `key` was created with OUR base key.
-  SessionEntry* getSession(const Bytes& key);
+  // nullptr when absent; an error if the session under `key` was created with OUR base key.
+  [[nodiscard]] Result<SessionEntry*> getSession(const Bytes& key);
   SessionEntry* getOpenSession();
   void setSession(SessionEntry session);
   std::vector<SessionEntry*> getSessions();  // most recently used first

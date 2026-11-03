@@ -105,8 +105,9 @@ class CacheableKeyStore : public SignalKeyStore {
 
 // addTransactionCapability: inside transaction(work, key) reads are cached and
 // writes are buffered, then committed once when `work` returns (retried on
-// failure). Transactions with the same key are serialized; nested calls on the
-// same thread join the outer transaction.
+// failure); nothing is committed when it throws or returns an error Result.
+// Transactions with the same key are serialized; nested calls on the same
+// thread join the outer transaction.
 class TransactionalKeyStore : public SignalKeyStore {
  public:
   explicit TransactionalKeyStore(std::shared_ptr<SignalKeyStore> inner, int maxCommitRetries = 10,
@@ -131,6 +132,9 @@ class TransactionalKeyStore : public SignalKeyStore {
       commit(scope.ctx().mutations);
     } else {
       auto result = work();
+      if constexpr (requires { result.error(); }) {
+        if (!result) return result;
+      }
       commit(scope.ctx().mutations);
       return result;
     }

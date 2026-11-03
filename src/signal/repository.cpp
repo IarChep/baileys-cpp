@@ -32,18 +32,20 @@ std::optional<Bytes> extractIdentityFromPkmsg(const Bytes& ciphertext) {
 
 }  // namespace
 
-ProtocolAddress jidToSignalProtocolAddress(const std::string& jid) {
+Result<ProtocolAddress> jidToSignalProtocolAddress(const std::string& jid) {
   binary::FullJid d = jidDecode(jid);
-  if (d.user.empty()) throw std::runtime_error("JID decoded but user is empty: \"" + jid + "\"");
+  if (d.user.empty()) return fail("JID decoded but user is empty: \"" + jid + "\"", 400, "signal");
+  if (d.user.find('.') != std::string::npos) return fail("encoded addr detected: " + jid, 400, "signal");
   const std::string signalUser =
       d.domainType != binary::kWhatsApp ? d.user + "_" + std::to_string(d.domainType) : d.user;
   if (d.device == 99 && d.server != "hosted" && d.server != "hosted.lid")
-    throw std::runtime_error("Unexpected non-hosted device JID with device 99. This ID seems invalid. ID:" + jid);
+    return fail("Unexpected non-hosted device JID with device 99. This ID seems invalid. ID:" + jid, 400, "signal");
   return ProtocolAddress(signalUser, static_cast<uint32_t>(d.device));
 }
 
-SenderKeyName jidToSignalSenderKeyName(const std::string& group, const std::string& user) {
-  return SenderKeyName{group, jidToSignalProtocolAddress(user)};
+Result<SenderKeyName> jidToSignalSenderKeyName(const std::string& group, const std::string& user) {
+  WA_TRY(sender, jidToSignalProtocolAddress(user));
+  return SenderKeyName{group, std::move(sender)};
 }
 
 // ------------------------------------------------------ storage adapter
@@ -69,7 +71,8 @@ class SignalRepository::Storage : public SignalStorage, public SenderKeyStore {
     if (domainType == binary::kLid || domainType == binary::kHostedLid) return id;
     const std::string pnJid = user + (device != "0" ? ":" + device : "") + "@" +
                               (domainType == binary::kHosted ? "hosted" : "s.whatsapp.net");
-    if (auto lid = repo_.lidMapping_.getLIDForPN(pnJid)) return jidToSignalProtocolAddress(*lid).toString();
+    if (auto lid = repo_.lidMapping_.getLIDForPN(pnJid))
+      if (auto addr = jidToSignalProtocolAddress(*lid)) return addr->toString();
     return id;
   }
 
@@ -83,10 +86,14 @@ class SignalRepository::Storage : public SignalStorage, public SenderKeyStore {
     return true;  // TOFU (same as WhatsApp Web); changes are handled by saveIdentity
   }
   std::optional<SessionRecord> loadSession(const std::string& address) override {
+    // An unreadable record is no session (libsignal).
     try {
       const std::string wire = resolveLIDSignalAddress(address);
-      if (auto text = repo_.keys_.getOne(auth::KeyType::Session, wire)) return SessionRecord::deserialize(*text);
-    } catch (const std::exception& e) {  // unreadable record = no session (libsignal)
+      if (auto text = repo_.keys_.getOne(auth::KeyType::Session, wire)) {
+        if (auto record = SessionRecord::deserialize(*text)) return *std::move(record);
+        else log::debug("loadSession " + address + ": " + record.error().what());
+      }
+    } catch (const std::exception& e) {  // the key store (until it returns Result)
       log::debug("loadSession " + address + ": " + e.what());
     }
     return std::nullopt;
@@ -134,7 +141,7 @@ class SignalRepository::Storage : public SignalStorage, public SenderKeyStore {
   }
 
   // ---- SenderKeyStore ----
-  SenderKeyRecord loadSenderKey(const SenderKeyName& name) override {
+  Result<SenderKeyRecord> loadSenderKey(const SenderKeyName& name) override {
     if (auto v = repo_.keys_.getOne(auth::KeyType::SenderKey, name.toString())) {
       Bytes json = auth::decodeBuffer(*v);  // Buffer(JSON text)
       return SenderKeyRecord::deserialize(std::string(json.begin(), json.end()));
@@ -166,83 +173,95 @@ SignalRepository::SignalRepository(std::function<auth::AuthCreds()> creds, auth:
 
 SignalRepository::~SignalRepository() = default;
 
-Bytes SignalRepository::decryptMessage(const std::string& jid, const std::string& type, const Bytes& ciphertext) {
-  const ProtocolAddress addr = jidToSignalProtocolAddress(jid);
+Result<Bytes> SignalRepository::decryptMessage(const std::string& jid, const std::string& type,
+                                               const Bytes& ciphertext) {
+  WA_TRY(addr, jidToSignalProtocolAddress(jid));
   if (type == "pkmsg") {
     if (auto identityKey = extractIdentityFromPkmsg(ciphertext)) storage_->saveIdentity(addr.toString(), *identityKey);
   }
   return keys_.transaction(
-      [&]() {
+      [&]() -> Result<Bytes> {
         SessionCipher cipher(*storage_, addr);
         if (type == "pkmsg") return cipher.decryptPreKeyWhisperMessage(ciphertext);
         if (type == "msg") return cipher.decryptWhisperMessage(ciphertext);
-        throw SignalError("Unknown message type: " + type);
+        return signalError("Unknown message type: " + type);
       },
       jid);
 }
 
-SignalRepository::Encrypted SignalRepository::encryptMessage(const std::string& jid, const Bytes& data) {
-  const ProtocolAddress addr = jidToSignalProtocolAddress(jid);
+Result<SignalRepository::Encrypted> SignalRepository::encryptMessage(const std::string& jid, const Bytes& data) {
+  WA_TRY(addr, jidToSignalProtocolAddress(jid));
   return keys_.transaction(
-      [&]() {
-        EncryptResult r = SessionCipher(*storage_, addr).encrypt(data);
+      [&]() -> Result<Encrypted> {
+        WA_TRY(r, SessionCipher(*storage_, addr).encrypt(data));
         return Encrypted{r.type == 3 ? "pkmsg" : "msg", std::move(r.body)};
       },
       jid);
 }
 
-std::pair<SenderKeyName, SenderKeyDistributionMessage> SignalRepository::ensureSenderKeyAndCreateSkdm(
+Result<std::pair<SenderKeyName, SenderKeyDistributionMessage>> SignalRepository::ensureSenderKeyAndCreateSkdm(
     const std::string& group, const std::string& meId) {
-  SenderKeyName name = jidToSignalSenderKeyName(group, meId);
+  WA_TRY(name, jidToSignalSenderKeyName(group, meId));
   if (!keys_.getOne(auth::KeyType::SenderKey, name.toString())) storage_->storeSenderKey(name, SenderKeyRecord());
-  SenderKeyDistributionMessage skdm = GroupSessionBuilder(*storage_).create(name);
-  return {std::move(name), std::move(skdm)};
+  WA_TRY(skdm, GroupSessionBuilder(*storage_).create(name));
+  return std::pair{std::move(name), std::move(skdm)};
 }
 
-SignalRepository::GroupEncrypted SignalRepository::encryptGroupMessage(const std::string& group,
-                                                                       const std::string& meId, const Bytes& data) {
+Result<SignalRepository::GroupEncrypted> SignalRepository::encryptGroupMessage(const std::string& group,
+                                                                               const std::string& meId,
+                                                                               const Bytes& data) {
   return keys_.transaction(
-      [&]() {
-        auto [name, skdm] = ensureSenderKeyAndCreateSkdm(group, meId);
-        Bytes ciphertext = GroupCipher(*storage_, name).encrypt(data);
-        return GroupEncrypted{std::move(ciphertext), skdm.serialize()};
+      [&]() -> Result<GroupEncrypted> {
+        WA_TRY(created, ensureSenderKeyAndCreateSkdm(group, meId));
+        WA_TRY(ciphertext, GroupCipher(*storage_, created.first).encrypt(data));
+        return GroupEncrypted{std::move(ciphertext), created.second.serialize()};
       },
       group);
 }
 
-Bytes SignalRepository::decryptGroupMessage(const std::string& group, const std::string& authorJid, const Bytes& msg) {
-  const SenderKeyName name = jidToSignalSenderKeyName(group, authorJid);
+Result<Bytes> SignalRepository::decryptGroupMessage(const std::string& group, const std::string& authorJid,
+                                                    const Bytes& msg) {
+  WA_TRY(name, jidToSignalSenderKeyName(group, authorJid));
   return keys_.transaction([&]() { return GroupCipher(*storage_, name).decrypt(msg); }, group);
 }
 
-void SignalRepository::processSenderKeyDistributionMessage(const std::string& groupId, const std::string& authorJid,
-                                                           const Bytes& skdmBytes) {
-  if (groupId.empty()) throw WaError("Group ID is required for sender key distribution message");
-  const SenderKeyName name = jidToSignalSenderKeyName(groupId, authorJid);
-  const SenderKeyDistributionMessage skdm = SenderKeyDistributionMessage::parse(skdmBytes);
-  keys_.transaction(
-      [&]() {
+Result<void> SignalRepository::processSenderKeyDistributionMessage(const std::string& groupId,
+                                                                   const std::string& authorJid,
+                                                                   const Bytes& skdmBytes) {
+  if (groupId.empty()) return fail("Group ID is required for sender key distribution message", 400, "signal");
+  WA_TRY(name, jidToSignalSenderKeyName(groupId, authorJid));
+  WA_TRY(skdm, SenderKeyDistributionMessage::parse(skdmBytes));
+  return keys_.transaction(
+      [&]() -> Result<void> {
         if (!keys_.getOne(auth::KeyType::SenderKey, name.toString())) storage_->storeSenderKey(name, SenderKeyRecord());
-        GroupSessionBuilder(*storage_).process(name, skdm);
+        return GroupSessionBuilder(*storage_).process(name, skdm);
       },
       groupId);
 }
 
-Bytes SignalRepository::getSenderKeyDistributionMessage(const std::string& group, const std::string& meId) {
-  return keys_.transaction([&]() { return ensureSenderKeyAndCreateSkdm(group, meId).second.serialize(); }, group);
+Result<Bytes> SignalRepository::getSenderKeyDistributionMessage(const std::string& group, const std::string& meId) {
+  return keys_.transaction(
+      [&]() -> Result<Bytes> {
+        WA_TRY(created, ensureSenderKeyAndCreateSkdm(group, meId));
+        return created.second.serialize();
+      },
+      group);
 }
 
 bool SignalRepository::hasSenderKey(const std::string& group, const std::string& meId) {
-  return keys_.getOne(auth::KeyType::SenderKey, jidToSignalSenderKeyName(group, meId).toString()).has_value();
+  auto name = jidToSignalSenderKeyName(group, meId);
+  return name && keys_.getOne(auth::KeyType::SenderKey, name->toString()).has_value();
 }
 
-void SignalRepository::injectE2ESession(const std::string& jid, const PreKeyBundle& session) {
-  const ProtocolAddress addr = jidToSignalProtocolAddress(jid);
-  keys_.transaction([&]() { SessionBuilder(*storage_, addr).initOutgoing(session); }, jid);
+Result<void> SignalRepository::injectE2ESession(const std::string& jid, const PreKeyBundle& session) {
+  WA_TRY(addr, jidToSignalProtocolAddress(jid));
+  return keys_.transaction([&]() { return SessionBuilder(*storage_, addr).initOutgoing(session); }, jid);
 }
 
 std::optional<SignalRepository::SessionInfo> SignalRepository::getSessionInfo(const std::string& jid) {
-  std::optional<SessionRecord> record = storage_->loadSession(jidToSignalProtocolAddress(jid).toString());
+  auto addr = jidToSignalProtocolAddress(jid);
+  if (!addr) return std::nullopt;
+  std::optional<SessionRecord> record = storage_->loadSession(addr->toString());
   if (!record) return std::nullopt;
   SessionEntry* open = record->getOpenSession();
   if (!open || open->indexInfo.baseKey.empty() || !open->registrationId) return std::nullopt;
@@ -251,7 +270,9 @@ std::optional<SignalRepository::SessionInfo> SignalRepository::getSessionInfo(co
 
 SignalRepository::Validation SignalRepository::validateSession(const std::string& jid) {
   try {
-    std::optional<SessionRecord> record = storage_->loadSession(jidToSignalProtocolAddress(jid).toString());
+    auto addr = jidToSignalProtocolAddress(jid);
+    if (!addr) return {false, "validation error"};
+    std::optional<SessionRecord> record = storage_->loadSession(addr->toString());
     if (!record) return {false, "no session"};
     if (!record->haveOpenSession()) return {false, "no open session"};
     return {true, ""};
@@ -264,7 +285,8 @@ void SignalRepository::deleteSession(const std::vector<std::string>& jids) {
   if (jids.empty()) return;
   auth::KeyDataSet updates;
   for (const std::string& jid : jids)
-    updates[auth::KeyType::Session][jidToSignalProtocolAddress(jid).toString()] = std::nullopt;
+    if (auto addr = jidToSignalProtocolAddress(jid)) updates[auth::KeyType::Session][addr->toString()] = std::nullopt;
+  if (updates.empty()) return;
   keys_.transaction([&]() { keys_.set(updates); }, "delete-" + std::to_string(jids.size()) + "-sessions");
 }
 
@@ -311,8 +333,9 @@ SignalRepository::Migration SignalRepository::migrateSession(const std::string& 
         for (const std::string& jid : deviceJids) {
           const std::string lidWithDevice = binary::transferDevice(jid, toJid);
           const binary::FullJid f = jidDecode(jid);
-          ops.push_back({f.user, f.device, jidToSignalProtocolAddress(jid).toString(),
-                         jidToSignalProtocolAddress(lidWithDevice).toString()});
+          auto fromAddr = jidToSignalProtocolAddress(jid);
+          auto toAddr = jidToSignalProtocolAddress(lidWithDevice);
+          if (fromAddr && toAddr) ops.push_back({f.user, f.device, fromAddr->toString(), toAddr->toString()});
         }
         std::vector<std::string> pnAddrs;
         for (const Op& op : ops) pnAddrs.push_back(op.fromAddr);
@@ -323,9 +346,9 @@ SignalRepository::Migration SignalRepository::migrateSession(const std::string& 
         for (const Op& op : ops) {
           auto it = pnSessions.find(op.fromAddr);
           if (it == pnSessions.end()) continue;
-          SessionRecord fromSession = SessionRecord::deserialize(it->second);
-          if (fromSession.haveOpenSession()) {
-            updates[auth::KeyType::Session][op.toAddr] = fromSession.serialize();
+          auto fromSession = SessionRecord::deserialize(it->second);
+          if (fromSession && fromSession->haveOpenSession()) {
+            updates[auth::KeyType::Session][op.toAddr] = fromSession->serialize();
             updates[auth::KeyType::Session][op.fromAddr] = std::nullopt;
             ++migrated;
           }
@@ -356,11 +379,11 @@ void SignalRepository::close() {
 
 // ------------------------------------------------------ Utils/signal.ts
 
-void parseAndInjectE2ESessions(const BinaryNode& node, SignalRepository& repository) {
+Result<void> parseAndInjectE2ESessions(const BinaryNode& node, SignalRepository& repository) {
   const BinaryNode* list = binary::getChild(node, "list");
-  if (!list) return;
+  if (!list) return {};
   std::vector<const BinaryNode*> users = binary::getChildren(*list, "user");
-  for (const BinaryNode* u : users) orThrow(binary::assertNodeErrorFree(*u));
+  for (const BinaryNode* u : users) WA_TRY_VOID(binary::assertNodeErrorFree(*u));
   auto extractKey = [](const BinaryNode* key) -> std::optional<std::pair<uint32_t, std::pair<Bytes, Bytes>>> {
     if (!key) return std::nullopt;
     return std::make_pair(static_cast<uint32_t>(binary::getChildUInt(*key, "id", 3).value_or(0)),
@@ -375,8 +398,9 @@ void parseAndInjectE2ESessions(const BinaryNode& node, SignalRepository& reposit
       b.signedPreKey = {skey->first, skey->second.first, skey->second.second};
     if (auto key = extractKey(binary::getChild(*u, "key")))
       b.preKey = PreKeyBundle::OneTimePreKey{key->first, key->second.first};
-    repository.injectE2ESession(binary::attrOr(*u, "jid"), b);
+    WA_TRY_VOID(repository.injectE2ESession(binary::attrOr(*u, "jid"), b));
   }
+  return {};
 }
 
 std::optional<PreKeyBundle> extractE2ESessionFromRetryReceipt(const BinaryNode& receipt) {

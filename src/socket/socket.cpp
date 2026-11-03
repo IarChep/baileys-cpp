@@ -320,7 +320,7 @@ void WASocket::onWsBytes(const Bytes& data) {
     handshakeDone = handshakeDone_;
   }
   try {
-    noise_->decodeFrame(data, [this](Bytes frame) { onFrameLocked(std::move(frame)); });
+    orThrow(noise_->decodeFrame(data, [this](Bytes frame) { onFrameLocked(std::move(frame)); }));
   } catch (const std::exception& e) {
     if (!handshakeDone)  // cert-chain / handshake crypto failure: never retry into a possible MITM
       end(kBadSession, std::string("noise handshake failed: ") + e.what(), NextAction::Exit);
@@ -343,7 +343,7 @@ void WASocket::onFrameLocked(Bytes frame) {
     proto::HandshakeMessage serverHello;
     if (!serverHello.ParseFromArray(frame.data(), static_cast<int>(frame.size())))
       throw std::runtime_error("invalid server hello");
-    Bytes keyEnc = noise_->processHandshake(serverHello, creds.noiseKey);
+    Bytes keyEnc = orThrow(noise_->processHandshake(serverHello, creds.noiseKey));
     proto::ClientPayload payload =
         creds.me ? auth::generateLoginNode(creds.me->id, cfg_) : auth::generateRegistrationNode(creds, cfg_);
     std::string pstr = payload.SerializeAsString();

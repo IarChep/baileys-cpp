@@ -20,3 +20,14 @@ src/json.cpp:if (!doc_) throw std::bad_alloc();  # allocation failure
 src/json.cpp:if (!out) throw std::runtime_error("JSON copy failed");  # allocation failure
 src/json.cpp:if (!yyjson_mut_obj_add(obj, str(key), value)) throw std::runtime_error("JSON object add failed");  # allocation failure / not an object (our code)
 src/json.cpp:if (!yyjson_mut_arr_append(arr, value)) throw std::runtime_error("JSON array append failed");  # allocation failure / not an array (our code)
+src/signal/protocol_address.cpp:if (id.find('.') != std::string::npos) throw std::invalid_argument("encoded addr detected");  # precondition: jidToSignalProtocolAddress / from() check it first
+src/signal/session_builder.cpp:if (ourSignedKey) throw std::logic_error("Invalid call to initSession");  # precondition: both callers are in this file
+src/signal/session_builder.cpp:if (theirSignedPubKey) throw std::logic_error("Invalid call to initSession");  # precondition: both callers are in this file
+src/signal/keyhelper.cpp:throw std::invalid_argument("Invalid argument for identityKeyPair");  # precondition: our own identity key pair
+src/signal/session_record.cpp:if (chains_.contains(id)) throw std::logic_error("Overwrite attempt");  # invariant: ratchet chain keys are fresh or checked absent first
+src/signal/session_record.cpp:if (!chains_.erase(base64Encode(key))) throw std::logic_error("Not Found");  # invariant: deleted only after getChain() found it
+src/signal/session_record.cpp:if (!oldestKey) throw std::logic_error("Corrupt sessions object");  # invariant: a record never holds > 40 open sessions (each new one closes the last)
+src/signal/group/group_cipher.cpp:if (!state) throw std::logic_error("No session state available");  # invariant: the state is created just above when missing
+src/signal/signal_crypto.cpp:if (privKey.size() != 32) throw std::invalid_argument("Incorrect private key length");  # precondition: calculateSignature signs with our own keys
+src/signal/signal_crypto.cpp:if (salt.size() != 32) throw std::invalid_argument("Got salt of incorrect length");  # invariant: salts are zero or root keys (32 bytes, checked when a record is read)
+src/signal/signal_crypto.cpp:if (chunks < 1 || chunks > 3) throw std::invalid_argument("Invalid chunk count");  # precondition: constant at every call site

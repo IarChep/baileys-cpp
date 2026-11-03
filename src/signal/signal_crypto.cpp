@@ -16,24 +16,24 @@ KeyPair generateKeyPair() {
   return KeyPair{crypto::signalPubKey(kp.pub), std::move(kp.priv)};
 }
 
-Bytes calculateAgreement(const Bytes& pubKey, const Bytes& privKey) {
-  if (privKey.size() != 32) throw SignalError("Incorrect private key length");
-  return orThrow(crypto::sharedKey(privKey, pubKey));  // rawPubKey() validates 32/33-byte forms
+Result<Bytes> calculateAgreement(const Bytes& pubKey, const Bytes& privKey) {
+  if (privKey.size() != 32) return signalError("Incorrect private key length");  // a stored prekey
+  return crypto::sharedKey(privKey, pubKey);  // rawPubKey() validates 32/33-byte forms
 }
 
 Bytes calculateSignature(const Bytes& privKey, const Bytes& message) {
-  if (privKey.size() != 32) throw SignalError("Incorrect private key length");
+  if (privKey.size() != 32) throw std::invalid_argument("Incorrect private key length");
   return crypto::sign(privKey, message);
 }
 
 bool verifySignature(const Bytes& pubKey, const Bytes& message, const Bytes& signature) {
-  if (signature.size() != 64) throw SignalError("Invalid signature");
+  if (signature.size() != 64) return false;
   return crypto::verify(pubKey, message, signature);
 }
 
 Bytes encrypt(const Bytes& key, const Bytes& data, const Bytes& iv) { return crypto::aesCbcEncrypt(data, key, iv); }
 
-Bytes decrypt(const Bytes& key, const Bytes& data, const Bytes& iv) { return orThrow(crypto::aesCbcDecrypt(data, key, iv)); }
+Result<Bytes> decrypt(const Bytes& key, const Bytes& data, const Bytes& iv) { return crypto::aesCbcDecrypt(data, key, iv); }
 
 Bytes calculateMAC(const Bytes& key, const Bytes& data) { return crypto::hmacSha256(key, data); }
 
@@ -41,8 +41,8 @@ Bytes hash(const Bytes& data) { return crypto::sha512(data); }
 
 // crypto.js deriveSecrets: RFC 5869 extract + the first `chunks` expand blocks.
 std::vector<Bytes> deriveSecrets(const Bytes& input, const Bytes& salt, const Bytes& info, int chunks) {
-  if (salt.size() != 32) throw SignalError("Got salt of incorrect length");
-  if (chunks < 1 || chunks > 3) throw SignalError("Invalid chunk count");
+  if (salt.size() != 32) throw std::invalid_argument("Got salt of incorrect length");
+  if (chunks < 1 || chunks > 3) throw std::invalid_argument("Invalid chunk count");
   // Signal mostly derives with an all-zero salt: a public constant, so its
   // HMAC key state is prepared once.
   static const crypto::HmacSha256 kZeroSaltHmac(Bytes(32, 0));
@@ -57,11 +57,12 @@ std::vector<Bytes> deriveSecrets(const Bytes& input, const Bytes& salt, const By
   return out;
 }
 
-void verifyMAC(const Bytes& data, const Bytes& key, const Bytes& mac, size_t length) {
+Result<void> verifyMAC(const Bytes& data, const Bytes& key, const Bytes& mac, size_t length) {
   Bytes calculated = calculateMAC(key, data);
   calculated.resize(std::min(calculated.size(), length));
-  if (mac.size() != length || calculated.size() != length) throw SignalError("Bad MAC length");
-  if (!crypto::constantTimeEqual(mac, calculated)) throw SignalError("Bad MAC");
+  if (mac.size() != length || calculated.size() != length) return signalError("Bad MAC length");
+  if (!crypto::constantTimeEqual(mac, calculated)) return signalError("Bad MAC");
+  return {};
 }
 
 }  // namespace wa::signal

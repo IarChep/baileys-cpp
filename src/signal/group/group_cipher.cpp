@@ -2,6 +2,8 @@
 
 #include "wa_proto.h"
 #include "crypto/cipher.h"
+#include <stdexcept>
+
 #include "signal/errors.h"
 
 namespace wa::signal {
@@ -27,14 +29,14 @@ SenderKeyMessage::SenderKeyMessage(uint32_t keyId, uint32_t iteration, const Byt
   serialized_.insert(serialized_.end(), signature_.begin(), signature_.end());
 }
 
-SenderKeyMessage SenderKeyMessage::parse(const Bytes& serialized) {
-  if (serialized.size() < 1 + kSignatureLength) throw SignalError("SenderKeyMessage too short");
+Result<SenderKeyMessage> SenderKeyMessage::parse(const Bytes& serialized) {
+  if (serialized.size() < 1 + kSignatureLength) return signalError("SenderKeyMessage too short");
   SenderKeyMessage out;
   out.serialized_ = serialized;
   out.messageVersion_ = serialized[0] >> 4;
   proto::SenderKeyMessage m;
   if (!m.ParseFromArray(serialized.data() + 1, static_cast<int>(serialized.size() - 1 - kSignatureLength)))
-    throw SignalError("Invalid SenderKeyMessage");
+    return signalError("Invalid SenderKeyMessage");
   out.keyId_ = m.id();
   out.iteration_ = m.iteration();
   out.ciphertext_ = str(m.ciphertext());
@@ -42,9 +44,10 @@ SenderKeyMessage SenderKeyMessage::parse(const Bytes& serialized) {
   return out;
 }
 
-void SenderKeyMessage::verifySignature(const Bytes& signatureKey) const {
+Result<void> SenderKeyMessage::verifySignature(const Bytes& signatureKey) const {
   const Bytes part1(serialized_.begin(), serialized_.end() - kSignatureLength);
-  if (!signal::verifySignature(signatureKey, part1, signature_)) throw SignalError("Invalid signature!");
+  if (!signal::verifySignature(signatureKey, part1, signature_)) return signalError("Invalid signature!");
+  return {};
 }
 
 // ------------------------------------------------ SenderKeyDistributionMessage
@@ -62,11 +65,11 @@ SenderKeyDistributionMessage::SenderKeyDistributionMessage(uint32_t id, uint32_t
   serialized_.insert(serialized_.end(), encoded.begin(), encoded.end());
 }
 
-SenderKeyDistributionMessage SenderKeyDistributionMessage::parse(const Bytes& serialized) {
-  if (serialized.empty()) throw SignalError("Empty SenderKeyDistributionMessage");
+Result<SenderKeyDistributionMessage> SenderKeyDistributionMessage::parse(const Bytes& serialized) {
+  if (serialized.empty()) return signalError("Empty SenderKeyDistributionMessage");
   proto::SenderKeyDistributionMessage m;
   if (!m.ParseFromArray(serialized.data() + 1, static_cast<int>(serialized.size() - 1)))
-    throw SignalError("Invalid SenderKeyDistributionMessage");
+    return signalError("Invalid SenderKeyDistributionMessage");
   SenderKeyDistributionMessage out;
   out.serialized_ = serialized;
   out.id_ = m.id();
@@ -78,56 +81,47 @@ SenderKeyDistributionMessage SenderKeyDistributionMessage::parse(const Bytes& se
 
 // ----------------------------------------------------------------- GroupCipher
 
-Bytes GroupCipher::encrypt(const Bytes& paddedPlaintext) {
-  SenderKeyRecord record = store_.loadSenderKey(name_);
+Result<Bytes> GroupCipher::encrypt(const Bytes& paddedPlaintext) {
+  WA_TRY(record, store_.loadSenderKey(name_));
   SenderKeyState* state = record.getSenderKeyState();
-  if (!state) throw SignalError("No session to encrypt message");
+  if (!state) return signalError("No session to encrypt message");
 
   // Baileys quirk kept for parity: after the first message the sender skips
   // one iteration each time (the skipped key is stored, receivers cope).
   const uint32_t iteration = state->getSenderChainKey().getIteration();
-  SenderMessageKey senderKey = getSenderKey(*state, iteration == 0 ? 0 : iteration + 1);
-  Bytes ciphertext;
-  try {
-    ciphertext = signal::encrypt(senderKey.getCipherKey(), paddedPlaintext, senderKey.getIv());
-  } catch (const std::exception&) {
-    throw SignalError("InvalidMessageException");
-  }
+  WA_TRY(senderKey, getSenderKey(*state, iteration == 0 ? 0 : iteration + 1));
+  const Bytes ciphertext = signal::encrypt(senderKey.getCipherKey(), paddedPlaintext, senderKey.getIv());
   SenderKeyMessage message(state->getKeyId(), senderKey.getIteration(), ciphertext, state->getSigningKeyPrivate());
   store_.storeSenderKey(name_, record);
   return message.serialize();
 }
 
-Bytes GroupCipher::decrypt(const Bytes& senderKeyMessageBytes) {
-  SenderKeyRecord record = store_.loadSenderKey(name_);
-  SenderKeyMessage message = SenderKeyMessage::parse(senderKeyMessageBytes);
+Result<Bytes> GroupCipher::decrypt(const Bytes& senderKeyMessageBytes) {
+  WA_TRY(record, store_.loadSenderKey(name_));
+  WA_TRY(message, SenderKeyMessage::parse(senderKeyMessageBytes));
   SenderKeyState* state = record.getSenderKeyState(message.getKeyId());
-  if (!state) throw SignalError("No session found to decrypt message");
+  if (!state) return signalError("No session found to decrypt message");
 
-  message.verifySignature(state->getSigningKeyPublic());
-  SenderMessageKey senderKey = getSenderKey(*state, message.getIteration());
-  Bytes plaintext;
-  try {
-    plaintext = signal::decrypt(senderKey.getCipherKey(), message.getCipherText(), senderKey.getIv());
-  } catch (const std::exception&) {
-    throw SignalError("InvalidMessageException");
-  }
+  WA_TRY_VOID(message.verifySignature(state->getSigningKeyPublic()));
+  WA_TRY(senderKey, getSenderKey(*state, message.getIteration()));
+  Result<Bytes> plaintext = signal::decrypt(senderKey.getCipherKey(), message.getCipherText(), senderKey.getIv());
+  if (!plaintext) return signalError("InvalidMessageException");
   store_.storeSenderKey(name_, record);
   return plaintext;
 }
 
-SenderMessageKey GroupCipher::getSenderKey(SenderKeyState& state, uint32_t iteration) {
+Result<SenderMessageKey> GroupCipher::getSenderKey(SenderKeyState& state, uint32_t iteration) {
   SenderChainKey chainKey = state.getSenderChainKey();
   if (chainKey.getIteration() > iteration) {
     if (state.hasSenderMessageKey(iteration)) {
       std::optional<SenderMessageKey> key = state.removeSenderMessageKey(iteration);
-      if (!key) throw SignalError("No sender message key found for iteration");
+      if (!key) return signalError("No sender message key found for iteration");
       return *key;
     }
-    throw SignalError("Received message with old counter: " + std::to_string(chainKey.getIteration()) + ", " +
+    return signalError("Received message with old counter: " + std::to_string(chainKey.getIteration()) + ", " +
                       std::to_string(iteration));
   }
-  if (iteration - chainKey.getIteration() > 2000) throw SignalError("Over 2000 messages into the future!");
+  if (iteration - chainKey.getIteration() > 2000) return signalError("Over 2000 messages into the future!");
   while (chainKey.getIteration() < iteration) {
     auto [skipped, next] = chainKey.advance();
     state.addSenderMessageKey(std::move(skipped));
@@ -140,20 +134,21 @@ SenderMessageKey GroupCipher::getSenderKey(SenderKeyState& state, uint32_t itera
 
 // --------------------------------------------------------- GroupSessionBuilder
 
-void GroupSessionBuilder::process(const SenderKeyName& name, const SenderKeyDistributionMessage& message) {
-  SenderKeyRecord record = store_.loadSenderKey(name);
+Result<void> GroupSessionBuilder::process(const SenderKeyName& name, const SenderKeyDistributionMessage& message) {
+  WA_TRY(record, store_.loadSenderKey(name));
   record.addSenderKeyState(message.getId(), message.getIteration(), message.getChainKey(), message.getSignatureKey());
   store_.storeSenderKey(name, record);
+  return {};
 }
 
-SenderKeyDistributionMessage GroupSessionBuilder::create(const SenderKeyName& name) {
-  SenderKeyRecord record = store_.loadSenderKey(name);
+Result<SenderKeyDistributionMessage> GroupSessionBuilder::create(const SenderKeyName& name) {
+  WA_TRY(record, store_.loadSenderKey(name));
   if (record.isEmpty()) {
     record.setSenderKeyState(generateSenderKeyId(), 0, generateSenderKey(), generateSenderSigningKey());
     store_.storeSenderKey(name, record);
   }
   SenderKeyState* state = record.getSenderKeyState();
-  if (!state) throw SignalError("No session state available");
+  if (!state) throw std::logic_error("No session state available");
   const SenderChainKey chainKey = state->getSenderChainKey();
   return SenderKeyDistributionMessage(state->getKeyId(), chainKey.getIteration(), chainKey.getSeed(),
                                       state->getSigningKeyPublic());

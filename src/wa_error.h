@@ -46,7 +46,8 @@ T orThrow(Result<T> r) {
   auto WA_TRY_CAT(var, _try_) = (expr);                                                         \
   if (!WA_TRY_CAT(var, _try_)) return std::unexpected(std::move(WA_TRY_CAT(var, _try_)).error()); \
   auto var = *std::move(WA_TRY_CAT(var, _try_))
-#define WA_TRY_VOID(expr)                                                          \
-  do {                                                                             \
-    if (auto wa_try_r_ = (expr); !wa_try_r_) return std::unexpected(std::move(wa_try_r_).error()); \
+#define WA_TRY_VOID(expr) WA_TRY_VOID_(expr, WA_TRY_CAT(wa_try_r_, __LINE__))  // per line: nests
+#define WA_TRY_VOID_(expr, r)                                                    \
+  do {                                                                           \
+    if (auto r = (expr); !r) return std::unexpected(std::move(r).error());       \
   } while (0)

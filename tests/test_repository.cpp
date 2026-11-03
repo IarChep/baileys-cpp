@@ -54,15 +54,15 @@ struct Account {
 TEST(Repository, SignalAddressesMatchBaileys) {
   json::forEachElement(json::require(vectors().root(), "signalAddresses").value(), [](yyjson_val* v) {
     const std::string jid = json::getString(json::require(v, "jid").value()).value();
-    EXPECT_EQ(signal::jidToSignalProtocolAddress(jid).toString(), json::getString(json::require(v, "address").value()).value()) << jid;
+    EXPECT_EQ(signal::jidToSignalProtocolAddress(jid).value().toString(), json::getString(json::require(v, "address").value()).value()) << jid;
   });
   json::forEachElement(json::require(vectors().root(), "senderKeyNames").value(), [](yyjson_val* v) {
     EXPECT_EQ(signal::jidToSignalSenderKeyName(json::getString(json::require(v, "group").value()).value(),
-                                               json::getString(json::require(v, "user").value()).value())
+                                               json::getString(json::require(v, "user").value()).value()).value()
                   .toString(),
               json::getString(json::require(v, "name").value()).value());
   });
-  EXPECT_THROW(signal::jidToSignalProtocolAddress("555:99@s.whatsapp.net"), std::exception);
+  EXPECT_EQ(signal::jidToSignalProtocolAddress("555:99@s.whatsapp.net").error().statusCode, 400);
 }
 
 // ------------------------------------------------------------ USync
@@ -187,7 +187,7 @@ TEST(Repository, SessionFromBundleThenConversation) {
   Account alice, bob;
   const std::string aliceJid = "15550000001:3@s.whatsapp.net", bobJid = "15550000002:5@s.whatsapp.net";
 
-  signal::parseAndInjectE2ESessions(bob.bundleNode(bobJid), alice.repo);
+  signal::parseAndInjectE2ESessions(bob.bundleNode(bobJid), alice.repo).value();
   EXPECT_TRUE(alice.repo.validateSession(bobJid).exists);
   auto info = alice.repo.getSessionInfo(bobJid);
   ASSERT_TRUE(info);
@@ -195,19 +195,19 @@ TEST(Repository, SessionFromBundleThenConversation) {
   // Stored under Baileys' address naming.
   EXPECT_TRUE(alice.state.keys->getOne(auth::KeyType::Session, "15550000002.5"));
 
-  auto m1 = alice.repo.encryptMessage(bobJid, b("hello bob"));
+  auto m1 = alice.repo.encryptMessage(bobJid, b("hello bob")).value();
   EXPECT_EQ(m1.type, "pkmsg");
-  EXPECT_EQ(bob.repo.decryptMessage(aliceJid, m1.type, m1.ciphertext), b("hello bob"));
+  EXPECT_EQ(bob.repo.decryptMessage(aliceJid, m1.type, m1.ciphertext).value(), b("hello bob"));
   EXPECT_FALSE(bob.state.keys->getOne(auth::KeyType::PreKey, "1"));  // one-time pre-key consumed
   // TOFU: Alice's identity was recorded.
   EXPECT_TRUE(bob.state.keys->getOne(auth::KeyType::IdentityKey, "15550000001.3"));
 
-  auto r1 = bob.repo.encryptMessage(aliceJid, b("hi alice"));
+  auto r1 = bob.repo.encryptMessage(aliceJid, b("hi alice")).value();
   EXPECT_EQ(r1.type, "msg");
-  EXPECT_EQ(alice.repo.decryptMessage(bobJid, r1.type, r1.ciphertext), b("hi alice"));
-  auto m2 = alice.repo.encryptMessage(bobJid, b("again"));
+  EXPECT_EQ(alice.repo.decryptMessage(bobJid, r1.type, r1.ciphertext).value(), b("hi alice"));
+  auto m2 = alice.repo.encryptMessage(bobJid, b("again")).value();
   EXPECT_EQ(m2.type, "msg");
-  EXPECT_EQ(bob.repo.decryptMessage(aliceJid, m2.type, m2.ciphertext), b("again"));
+  EXPECT_EQ(bob.repo.decryptMessage(aliceJid, m2.type, m2.ciphertext).value(), b("again"));
 
   alice.repo.deleteSession({bobJid});
   EXPECT_FALSE(alice.repo.validateSession(bobJid).exists);
@@ -217,7 +217,7 @@ TEST(Repository, SessionsLiveUnderLidWhenMappingKnown) {
   Account alice, bob;
   const std::string bobPn = "15550000002@s.whatsapp.net", bobLid = "88888@lid";
   alice.repo.lidMapping().storeLIDPNMappings({{bobPn, bobLid}});
-  signal::parseAndInjectE2ESessions(bob.bundleNode(bobPn), alice.repo);
+  signal::parseAndInjectE2ESessions(bob.bundleNode(bobPn), alice.repo).value();
   // PN address resolves to the LID address "88888_1.0".
   EXPECT_FALSE(alice.state.keys->getOne(auth::KeyType::Session, "15550000002.0"));
   EXPECT_TRUE(alice.state.keys->getOne(auth::KeyType::Session, "88888_1.0"));
@@ -228,15 +228,15 @@ TEST(Repository, SessionsLiveUnderLidWhenMappingKnown) {
 TEST(Repository, IdentityChangeDropsTheSession) {
   Account alice, bob;
   const std::string aliceJid = "15550000001@s.whatsapp.net", bobJid = "15550000002@s.whatsapp.net";
-  signal::parseAndInjectE2ESessions(bob.bundleNode(bobJid), alice.repo);
-  auto m = alice.repo.encryptMessage(bobJid, b("first"));
-  EXPECT_EQ(bob.repo.decryptMessage(aliceJid, m.type, m.ciphertext), b("first"));
+  signal::parseAndInjectE2ESessions(bob.bundleNode(bobJid), alice.repo).value();
+  auto m = alice.repo.encryptMessage(bobJid, b("first")).value();
+  EXPECT_EQ(bob.repo.decryptMessage(aliceJid, m.type, m.ciphertext).value(), b("first"));
 
   // Alice reinstalls: new identity, new session to Bob.
   Account alice2;
-  signal::parseAndInjectE2ESessions(bob.bundleNode(bobJid, 2), alice2.repo);
-  auto m2 = alice2.repo.encryptMessage(bobJid, b("new phone"));
-  EXPECT_EQ(bob.repo.decryptMessage(aliceJid, m2.type, m2.ciphertext), b("new phone"));
+  signal::parseAndInjectE2ESessions(bob.bundleNode(bobJid, 2), alice2.repo).value();
+  auto m2 = alice2.repo.encryptMessage(bobJid, b("new phone")).value();
+  EXPECT_EQ(bob.repo.decryptMessage(aliceJid, m2.type, m2.ciphertext).value(), b("new phone"));
   EXPECT_EQ(auth::decodeBuffer(*bob.state.keys->getOne(auth::KeyType::IdentityKey, "15550000001.0")),
             crypto::signalPubKey(alice2.state.creds.signedIdentityKey.pub));
 }
@@ -244,30 +244,30 @@ TEST(Repository, IdentityChangeDropsTheSession) {
 TEST(Repository, GroupSenderKeys) {
   Account alice, bob;
   const std::string group = "120363000@g.us", aliceJid = "15550000001:3@s.whatsapp.net";
-  auto enc = alice.repo.encryptGroupMessage(group, aliceJid, b("hello group"));
+  auto enc = alice.repo.encryptGroupMessage(group, aliceJid, b("hello group")).value();
   EXPECT_TRUE(alice.repo.hasSenderKey(group, aliceJid));
   // Stored as Buffer(JSON) under Baileys' sender-key name.
   auto stored = alice.state.keys->getOne(auth::KeyType::SenderKey, "120363000@g.us::15550000001::3");
   ASSERT_TRUE(stored);
   EXPECT_NE(stored->find("\"type\":\"Buffer\""), std::string::npos);
 
-  bob.repo.processSenderKeyDistributionMessage(group, aliceJid, enc.senderKeyDistributionMessage);
-  EXPECT_EQ(bob.repo.decryptGroupMessage(group, aliceJid, enc.ciphertext), b("hello group"));
-  auto enc2 = alice.repo.encryptGroupMessage(group, aliceJid, b("second"));
+  bob.repo.processSenderKeyDistributionMessage(group, aliceJid, enc.senderKeyDistributionMessage).value();
+  EXPECT_EQ(bob.repo.decryptGroupMessage(group, aliceJid, enc.ciphertext).value(), b("hello group"));
+  auto enc2 = alice.repo.encryptGroupMessage(group, aliceJid, b("second")).value();
   // Same sender key; the SKDM advertises the chain's current iteration.
-  auto d1 = signal::SenderKeyDistributionMessage::parse(enc.senderKeyDistributionMessage);
-  auto d2 = signal::SenderKeyDistributionMessage::parse(enc2.senderKeyDistributionMessage);
+  auto d1 = signal::SenderKeyDistributionMessage::parse(enc.senderKeyDistributionMessage).value();
+  auto d2 = signal::SenderKeyDistributionMessage::parse(enc2.senderKeyDistributionMessage).value();
   EXPECT_EQ(d1.getId(), d2.getId());
   EXPECT_EQ(d1.getSignatureKey(), d2.getSignatureKey());
   EXPECT_EQ(d1.getIteration(), 0u);
   EXPECT_GT(d2.getIteration(), d1.getIteration());
-  EXPECT_EQ(bob.repo.decryptGroupMessage(group, aliceJid, enc2.ciphertext), b("second"));
+  EXPECT_EQ(bob.repo.decryptGroupMessage(group, aliceJid, enc2.ciphertext).value(), b("second"));
 }
 
 TEST(Repository, MigratesPnSessionsToLid) {
   Account alice, bob;
   const std::string bobPn = "15550000002:5@s.whatsapp.net", bobLid = "88888@lid";
-  signal::parseAndInjectE2ESessions(bob.bundleNode(bobPn), alice.repo);
+  signal::parseAndInjectE2ESessions(bob.bundleNode(bobPn), alice.repo).value();
   alice.state.keys->setOne(auth::KeyType::DeviceList, "15550000002", auth::encodeStringArray({"0", "5"}));
   ASSERT_TRUE(alice.state.keys->getOne(auth::KeyType::Session, "15550000002.5"));
 
@@ -277,8 +277,8 @@ TEST(Repository, MigratesPnSessionsToLid) {
   EXPECT_FALSE(alice.state.keys->getOne(auth::KeyType::Session, "15550000002.5"));
   EXPECT_TRUE(alice.state.keys->getOne(auth::KeyType::Session, "88888_1.5"));
   // Still usable through the LID JID.
-  auto m = alice.repo.encryptMessage("88888:5@lid", b("after migration"));
-  EXPECT_EQ(bob.repo.decryptMessage("15550000001@s.whatsapp.net", m.type, m.ciphertext), b("after migration"));
+  auto m = alice.repo.encryptMessage("88888:5@lid", b("after migration")).value();
+  EXPECT_EQ(bob.repo.decryptMessage("15550000001@s.whatsapp.net", m.type, m.ciphertext).value(), b("after migration"));
 }
 
 TEST(Repository, RetryReceiptBundle) {

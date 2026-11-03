@@ -76,11 +76,9 @@ Bytes NoiseHandler::encrypt(const Bytes& plaintext) {
   return result;
 }
 
-Bytes NoiseHandler::decrypt(const Bytes& ciphertext) {
-  if (transport_) {
-    return orThrow(crypto::aesGcmDecrypt(ciphertext, txDecKey_, generateIV(readCounter_++), {}));
-  }
-  Bytes result = orThrow(crypto::aesGcmDecrypt(ciphertext, decKey_, generateIV(counter_++), hash_));
+Result<Bytes> NoiseHandler::decrypt(const Bytes& ciphertext) {
+  if (transport_) return crypto::aesGcmDecrypt(ciphertext, txDecKey_, generateIV(readCounter_++), {});
+  WA_TRY(result, crypto::aesGcmDecrypt(ciphertext, decKey_, generateIV(counter_++), hash_));
   authenticate(ciphertext);
   return result;
 }
@@ -101,40 +99,44 @@ void NoiseHandler::finishInit() {
   transport_ = true;
 }
 
-Bytes NoiseHandler::processHandshake(const proto::HandshakeMessage& serverHello, const crypto::KeyPair& noiseKey) {
+Result<Bytes> NoiseHandler::processHandshake(const proto::HandshakeMessage& serverHello,
+                                             const crypto::KeyPair& noiseKey) {
+  const auto bad = [](const char* why) { return fail(why, 400, "noise"); };
   const auto& sh = serverHello.serverhello();
   const Bytes serverEph = toBytes(sh.ephemeral());
 
   authenticate(serverEph);
-  mixIntoKey(orThrow(crypto::sharedKey(ephemeral_.priv, serverEph)));
+  WA_TRY(sharedEph, crypto::sharedKey(ephemeral_.priv, serverEph));
+  mixIntoKey(sharedEph);
 
-  Bytes decStatic = decrypt(toBytes(sh.static_()));
-  mixIntoKey(orThrow(crypto::sharedKey(ephemeral_.priv, decStatic)));
+  WA_TRY(decStatic, decrypt(toBytes(sh.static_())));
+  WA_TRY(sharedStatic, crypto::sharedKey(ephemeral_.priv, decStatic));
+  mixIntoKey(sharedStatic);
 
-  Bytes certDecoded = decrypt(toBytes(sh.payload()));
+  WA_TRY(certDecoded, decrypt(toBytes(sh.payload())));
 
   proto::CertChain cert;
-  if (!cert.ParseFromString(toStr(certDecoded))) throw std::runtime_error("invalid noise certificate chain");
+  if (!cert.ParseFromString(toStr(certDecoded))) return bad("invalid noise certificate chain");
 
   const auto& leaf = cert.leaf();
   const auto& intermediate = cert.intermediate();
-  if (!leaf.has_details() || !leaf.has_signature()) throw std::runtime_error("invalid noise leaf certificate");
-  if (!intermediate.has_details() || !intermediate.has_signature())
-    throw std::runtime_error("invalid noise intermediate certificate");
+  if (!leaf.has_details() || !leaf.has_signature()) return bad("invalid noise leaf certificate");
+  if (!intermediate.has_details() || !intermediate.has_signature()) return bad("invalid noise intermediate certificate");
 
   proto::CertChain_NoiseCertificate_Details details;
-  if (!details.ParseFromString(intermediate.details())) throw std::runtime_error("invalid noise intermediate details");
+  if (!details.ParseFromString(intermediate.details())) return bad("invalid noise intermediate details");
 
   bool verify = crypto::verify(toBytes(details.key()), toBytes(leaf.details()), toBytes(leaf.signature()));
   bool verifyIntermediate =
       crypto::verify(certRootKey_, toBytes(intermediate.details()), toBytes(intermediate.signature()));
 
-  if (!verify) throw std::runtime_error("noise certificate signature invalid");
-  if (!verifyIntermediate) throw std::runtime_error("noise intermediate certificate signature invalid");
-  if (details.issuerserial() != kWaCertSerial) throw std::runtime_error("certification match failed");
+  if (!verify) return bad("noise certificate signature invalid");
+  if (!verifyIntermediate) return bad("noise intermediate certificate signature invalid");
+  if (details.issuerserial() != kWaCertSerial) return bad("certification match failed");
 
   Bytes keyEnc = encrypt(noiseKey.pub);
-  mixIntoKey(orThrow(crypto::sharedKey(noiseKey.priv, serverEph)));
+  WA_TRY(sharedNoise, crypto::sharedKey(noiseKey.priv, serverEph));
+  mixIntoKey(sharedNoise);
   return keyEnc;
 }
 
@@ -154,23 +156,26 @@ Bytes NoiseHandler::encodeFrame(const Bytes& data) {
   return frame;
 }
 
-void NoiseHandler::processData(const std::function<void(Bytes)>& onFrame) {
+Result<void> NoiseHandler::processData(const std::function<void(Bytes)>& onFrame) {
   while (true) {
-    if (inBytes_.size() < 3) return;
+    if (inBytes_.size() < 3) return {};
     size_t size = (inBytes_[0] << 16) | (inBytes_[1] << 8) | inBytes_[2];
-    if (inBytes_.size() < size + 3) return;
+    if (inBytes_.size() < size + 3) return {};
 
     Bytes frame(inBytes_.begin() + 3, inBytes_.begin() + 3 + size);
     inBytes_.erase(inBytes_.begin(), inBytes_.begin() + 3 + size);
 
-    if (transport_) frame = decrypt(frame);
+    if (transport_) {
+      WA_TRY(plain, decrypt(frame));
+      frame = std::move(plain);
+    }
     onFrame(frame);
   }
 }
 
-void NoiseHandler::decodeFrame(const Bytes& newData, const std::function<void(Bytes)>& onFrame) {
+Result<void> NoiseHandler::decodeFrame(const Bytes& newData, const std::function<void(Bytes)>& onFrame) {
   inBytes_.insert(inBytes_.end(), newData.begin(), newData.end());
-  processData(onFrame);
+  return processData(onFrame);
 }
 
 }  // namespace wa::noise

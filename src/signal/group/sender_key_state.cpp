@@ -98,7 +98,10 @@ void SenderKeyRecord::setSenderKeyState(uint32_t id, uint32_t iteration, const B
 
 namespace {
 
-uint32_t u32(yyjson_val* v) { return json::isNullish(v) ? 0 : static_cast<uint32_t>(orThrow(json::getInt(v))); }
+Result<uint32_t> u32(yyjson_val* v) {
+  if (json::isNullish(v)) return 0u;
+  return json::getInt(v).transform([](int64_t n) { return static_cast<uint32_t>(n); });
+}
 
 }  // namespace
 
@@ -130,23 +133,32 @@ std::string SenderKeyRecord::serialize() const {
   return w.write(arr);
 }
 
-SenderKeyRecord SenderKeyRecord::deserialize(std::string_view text) {
-  json::Doc doc = orThrow(json::Doc::parse(text));
+Result<SenderKeyRecord> SenderKeyRecord::deserialize(std::string_view text) {
+  WA_TRY(doc, json::Doc::parse(text));
   SenderKeyRecord record;
-  json::forEachElement(doc.root(), [&](yyjson_val* o) {
+  WA_TRY_VOID(json::forEachElement(doc.root(), [&](yyjson_val* o) -> Result<void> {
     SenderKeyStateStructure s;
-    s.senderKeyId = u32(json::get(o, "senderKeyId"));
+    WA_TRY(senderKeyId, u32(json::get(o, "senderKeyId")));
     yyjson_val* chain = json::get(o, "senderChainKey");
-    s.chainIteration = u32(json::get(chain, "iteration"));
-    s.chainSeed = orThrow(json::getBuffer(json::get(chain, "seed")));
+    WA_TRY(chainIteration, u32(json::get(chain, "iteration")));
+    WA_TRY(chainSeed, json::getBuffer(json::get(chain, "seed")));
     yyjson_val* signing = json::get(o, "senderSigningKey");
-    s.signingPublic = orThrow(json::getBuffer(json::get(signing, "public")));
-    s.signingPrivate = orThrow(json::getBuffer(json::get(signing, "private")));
-    json::forEachElement(json::get(o, "senderMessageKeys"), [&](yyjson_val* k) {
-      s.senderMessageKeys.emplace_back(u32(json::get(k, "iteration")), orThrow(json::getBuffer(json::get(k, "seed"))));
-    });
+    WA_TRY(signingPublic, json::getBuffer(json::get(signing, "public")));
+    WA_TRY(signingPrivate, json::getBuffer(json::get(signing, "private")));
+    s.senderKeyId = senderKeyId;
+    s.chainIteration = chainIteration;
+    s.chainSeed = std::move(chainSeed);
+    s.signingPublic = std::move(signingPublic);
+    s.signingPrivate = std::move(signingPrivate);
+    WA_TRY_VOID(json::forEachElement(json::get(o, "senderMessageKeys"), [&](yyjson_val* k) -> Result<void> {
+      WA_TRY(iteration, u32(json::get(k, "iteration")));
+      WA_TRY(seed, json::getBuffer(json::get(k, "seed")));
+      s.senderMessageKeys.emplace_back(iteration, std::move(seed));
+      return {};
+    }));
     record.states_.emplace_back(std::move(s));
-  });
+    return {};
+  }));
   return record;
 }
 

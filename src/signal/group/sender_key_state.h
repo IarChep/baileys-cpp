@@ -84,7 +84,7 @@ class SenderKeyRecord {
   // ({"type":"Buffer","data":"<base64>"}). deserialize() also accepts what
   // Baileys itself writes (JSON.stringify: {"type":"Buffer","data":[...]}).
   std::string serialize() const;
-  static SenderKeyRecord deserialize(std::string_view text);
+  [[nodiscard]] static Result<SenderKeyRecord> deserialize(std::string_view text);  // malformed: error 400
 
  private:
   std::vector<SenderKeyState> states_;

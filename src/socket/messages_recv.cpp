@@ -176,7 +176,7 @@ void MessagesRecvSocket::sendRetryRequest(const BinaryNode& n, bool forceInclude
   bool shouldRecreateSession = false;
   if (config().enableAutoSessionRecreation && mgr && retryCount > 1) {
     try {
-      const std::string sessionId = signalRepository().jidToSignalAddress(fromJid);
+      const std::string sessionId = orThrow(signalRepository().jidToSignalAddress(fromJid));
       const bool hasSession = signalRepository().validateSession(fromJid).exists;
       const auto decision = mgr->shouldRecreateSession(fromJid, hasSession);
       shouldRecreateSession = decision.recreate;
@@ -334,12 +334,12 @@ void MessagesRecvSocket::sendMessagesAgain(const WAMessageKey& key, const std::v
 
   // the primary device asking: resend to all devices
   const bool sendToAll = jidDecode(participant).device == 0;
-  const std::string sessionId = signalRepository().jidToSignalAddress(participant);
+  const std::string sessionId = orThrow(signalRepository().jidToSignalAddress(participant));
   bool injectedFromBundle = false;
 
   if (auto bundle = signal::extractE2ESessionFromRetryReceipt(receiptNode)) {
     try {
-      signalRepository().injectE2ESession(participant, *bundle);
+      orThrow(signalRepository().injectE2ESession(participant, *bundle));
       injectedFromBundle = true;
     } catch (const std::exception& e) {
       log::warn("failed to inject session from retry receipt for " + participant + ": " + e.what());

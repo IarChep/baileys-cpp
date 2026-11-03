@@ -63,13 +63,13 @@ class SocketPort : public voip::CallPort {
     sock_.assertSessions(devices);
     std::vector<voip::OfferDeviceKey> keys;
     for (const auto& jid : devices) {
-      auto enc = sock_.signalRepository().encryptMessage(jid, plaintext);
+      auto enc = orThrow(sock_.signalRepository().encryptMessage(jid, plaintext));
       keys.push_back({jid, std::move(enc.ciphertext), enc.type});
     }
     return keys;
   }
   Bytes decrypt(const std::string& from, const std::string& type, const Bytes& ciphertext) override {
-    return sock_.signalRepository().decryptMessage(from, type, ciphertext);
+    return orThrow(sock_.signalRepository().decryptMessage(from, type, ciphertext));
   }
   // The peer's tc-token, required to call a contact with privacy enabled.
   std::optional<Bytes> privacyToken(const std::string& peerLid) override {

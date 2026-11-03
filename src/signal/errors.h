@@ -1,33 +1,28 @@
 #pragma once
-#include <stdexcept>
 #include <string>
 
-#include "common.h"
+#include "wa_error.h"
 
-// libsignal-node src/errors.js
+// libsignal-node src/errors.js. The error classes become tags in WaError::data:
+// SignalError "signal" (400), SessionError "signal.session", MessageCounterError
+// "signal.message_counter", PreKeyError "signal.prekey" and
+// UntrustedIdentityKeyError "signal.untrusted_identity" (401).
 namespace wa::signal {
 
-struct SignalError : std::runtime_error {
-  using std::runtime_error::runtime_error;
-};
-
-struct UntrustedIdentityKeyError : SignalError {
-  UntrustedIdentityKeyError(std::string address, Bytes key)
-      : SignalError("UntrustedIdentityKeyError: " + address), addr(std::move(address)), identityKey(std::move(key)) {}
-  std::string addr;
-  Bytes identityKey;
-};
-
-struct SessionError : SignalError {
-  using SignalError::SignalError;
-};
-
-struct MessageCounterError : SessionError {
-  using SessionError::SessionError;
-};
-
-struct PreKeyError : SessionError {
-  using SessionError::SessionError;
-};
+[[nodiscard]] inline std::unexpected<WaError> signalError(const std::string& message) {
+  return fail(message, 400, "signal");
+}
+[[nodiscard]] inline std::unexpected<WaError> sessionError(const std::string& message) {
+  return fail(message, 401, "signal.session");
+}
+[[nodiscard]] inline std::unexpected<WaError> messageCounterError(const std::string& message) {
+  return fail(message, 401, "signal.message_counter");
+}
+[[nodiscard]] inline std::unexpected<WaError> preKeyError(const std::string& message) {
+  return fail(message, 401, "signal.prekey");
+}
+[[nodiscard]] inline std::unexpected<WaError> untrustedIdentityError(const std::string& address) {
+  return fail("UntrustedIdentityKeyError: " + address, 401, "signal.untrusted_identity");
+}
 
 }  // namespace wa::signal

@@ -17,11 +17,11 @@ struct SenderKeyName {
 };
 
 // Implemented by the app; loadSenderKey returns an empty record when missing
-// (as Baileys' signalStorage does).
+// (as Baileys' signalStorage does), an error when the stored one is unreadable.
 class SenderKeyStore {
  public:
   virtual ~SenderKeyStore() = default;
-  virtual SenderKeyRecord loadSenderKey(const SenderKeyName& name) = 0;
+  virtual Result<SenderKeyRecord> loadSenderKey(const SenderKeyName& name) = 0;
   virtual void storeSenderKey(const SenderKeyName& name, const SenderKeyRecord& record) = 0;
 };
 
@@ -32,13 +32,13 @@ class SenderKeyMessage {
   static constexpr int kCurrentVersion = 3;
 
   SenderKeyMessage(uint32_t keyId, uint32_t iteration, const Bytes& ciphertext, const Bytes& signaturePrivateKey);
-  static SenderKeyMessage parse(const Bytes& serialized);
+  [[nodiscard]] static Result<SenderKeyMessage> parse(const Bytes& serialized);
 
   uint32_t getKeyId() const { return keyId_; }
   uint32_t getIteration() const { return iteration_; }
   const Bytes& getCipherText() const { return ciphertext_; }
   int getMessageVersion() const { return messageVersion_; }
-  void verifySignature(const Bytes& signatureKey) const;  // throws "Invalid signature!"
+  [[nodiscard]] Result<void> verifySignature(const Bytes& signatureKey) const;  // "Invalid signature!"
   const Bytes& serialize() const { return serialized_; }
   static constexpr int getType() { return 4; }
 
@@ -53,7 +53,7 @@ class SenderKeyMessage {
 class SenderKeyDistributionMessage {
  public:
   SenderKeyDistributionMessage(uint32_t id, uint32_t iteration, Bytes chainKey, Bytes signatureKey);
-  static SenderKeyDistributionMessage parse(const Bytes& serialized);
+  [[nodiscard]] static Result<SenderKeyDistributionMessage> parse(const Bytes& serialized);
 
   uint32_t getId() const { return id_; }
   uint32_t getIteration() const { return iteration_; }
@@ -71,11 +71,11 @@ class SenderKeyDistributionMessage {
 class GroupCipher {
  public:
   GroupCipher(SenderKeyStore& store, SenderKeyName name) : store_(store), name_(std::move(name)) {}
-  Bytes encrypt(const Bytes& paddedPlaintext);
-  Bytes decrypt(const Bytes& senderKeyMessageBytes);
+  [[nodiscard]] Result<Bytes> encrypt(const Bytes& paddedPlaintext);
+  [[nodiscard]] Result<Bytes> decrypt(const Bytes& senderKeyMessageBytes);
 
  private:
-  static SenderMessageKey getSenderKey(SenderKeyState& state, uint32_t iteration);
+  static Result<SenderMessageKey> getSenderKey(SenderKeyState& state, uint32_t iteration);
   SenderKeyStore& store_;
   SenderKeyName name_;
 };
@@ -84,9 +84,9 @@ class GroupSessionBuilder {
  public:
   explicit GroupSessionBuilder(SenderKeyStore& store) : store_(store) {}
   // Installs a sender's key from their distribution message.
-  void process(const SenderKeyName& name, const SenderKeyDistributionMessage& message);
+  [[nodiscard]] Result<void> process(const SenderKeyName& name, const SenderKeyDistributionMessage& message);
   // Creates our own sender key for the group if needed; returns the SKDM to send.
-  SenderKeyDistributionMessage create(const SenderKeyName& name);
+  [[nodiscard]] Result<SenderKeyDistributionMessage> create(const SenderKeyName& name);
 
  private:
   SenderKeyStore& store_;

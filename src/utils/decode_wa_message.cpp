@@ -175,9 +175,9 @@ void decryptMessageNode(const BinaryNode& stanza, DecodedMessage& decoded, signa
     try {
       Bytes msgBuffer;
       if (e2eType == "skmsg") {
-        msgBuffer = repository.decryptGroupMessage(decoded.sender, author, *content);
+        msgBuffer = orThrow(repository.decryptGroupMessage(decoded.sender, author, *content));
       } else if (e2eType == "pkmsg" || e2eType == "msg") {
-        msgBuffer = repository.decryptMessage(decryptionJid, e2eType, *content);
+        msgBuffer = orThrow(repository.decryptMessage(decryptionJid, e2eType, *content));
       } else if (e2eType == "plaintext") {
         msgBuffer = *content;
       } else {
@@ -196,7 +196,8 @@ void decryptMessageNode(const BinaryNode& stanza, DecodedMessage& decoded, signa
         try {
           const auto& skdm = msg.senderkeydistributionmessage();
           const std::string& axolotl = skdm.axolotlsenderkeydistributionmessage();
-          repository.processSenderKeyDistributionMessage(skdm.groupid(), author, Bytes(axolotl.begin(), axolotl.end()));
+          orThrow(repository.processSenderKeyDistributionMessage(skdm.groupid(), author,
+                                                                 Bytes(axolotl.begin(), axolotl.end())));
         } catch (const std::exception& e) {
           log::error(std::string("failed to process sender key distribution message: ") + e.what());
         }

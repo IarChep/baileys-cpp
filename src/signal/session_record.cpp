@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <stdexcept>
 
 #include "common.h"
 #include "signal/errors.h"
@@ -12,8 +13,12 @@ namespace {
 using json::Writer;
 
 yyjson_mut_val* b64(Writer& w, const Bytes& b) { return w.str(base64Encode(b)); }
-Bytes unb64(yyjson_val* v) { return base64Decode(orThrow(json::getString(v))); }
-int64_t num(yyjson_val* v) { return orThrow(json::getInt(v)); }
+Result<Bytes> unb64(Result<yyjson_val*> v) {
+  WA_TRY(text, v.and_then(json::getString));
+  return base64Decode(text);
+}
+// Only on values isNumber() accepted (a number cannot fail), or through WA_TRY.
+Result<int64_t> num(Result<yyjson_val*> v) { return v.and_then(json::getInt); }
 
 bool isNumber(yyjson_val* v) { return v && yyjson_is_num(v); }
 
@@ -28,14 +33,14 @@ int64_t nowMs() {
 
 void SessionEntry::addChain(const Bytes& key, Chain value) {
   const std::string id = base64Encode(key);
-  if (chains_.contains(id)) throw SignalError("Overwrite attempt");
+  if (chains_.contains(id)) throw std::logic_error("Overwrite attempt");
   chains_.set(id, std::move(value));
 }
 
 Chain* SessionEntry::getChain(const Bytes& key) { return chains_.find(base64Encode(key)); }
 
 void SessionEntry::deleteChain(const Bytes& key) {
-  if (!chains_.erase(base64Encode(key))) throw SignalError("Not Found");
+  if (!chains_.erase(base64Encode(key))) throw std::logic_error("Not Found");
 }
 
 yyjson_mut_val* SessionEntry::serialize(Writer& w) const {
@@ -87,47 +92,69 @@ yyjson_mut_val* SessionEntry::serialize(Writer& w) const {
   return data;
 }
 
-SessionEntry SessionEntry::deserialize(yyjson_val* data) {
+Result<SessionEntry> SessionEntry::deserialize(yyjson_val* data) {
   using json::get;
   using json::require;
   SessionEntry obj;
-  if (yyjson_val* v = get(data, "registrationId"); isNumber(v)) obj.registrationId = static_cast<uint32_t>(num(v));
+  if (yyjson_val* v = get(data, "registrationId"); isNumber(v)) obj.registrationId = static_cast<uint32_t>(*num(v));
 
-  yyjson_val* r = orThrow(require(data, "currentRatchet"));
-  yyjson_val* eph = orThrow(require(r, "ephemeralKeyPair"));
-  obj.currentRatchet.ephemeralKeyPair.pubKey = unb64(orThrow(require(eph, "pubKey")));
-  obj.currentRatchet.ephemeralKeyPair.privKey = unb64(orThrow(require(eph, "privKey")));
-  obj.currentRatchet.lastRemoteEphemeralKey = unb64(orThrow(require(r, "lastRemoteEphemeralKey")));
-  obj.currentRatchet.previousCounter = num(orThrow(require(r, "previousCounter")));
-  obj.currentRatchet.rootKey = unb64(orThrow(require(r, "rootKey")));
+  WA_TRY(r, require(data, "currentRatchet"));
+  WA_TRY(eph, require(r, "ephemeralKeyPair"));
+  WA_TRY(ephPub, unb64(require(eph, "pubKey")));
+  WA_TRY(ephPriv, unb64(require(eph, "privKey")));
+  WA_TRY(lastRemote, unb64(require(r, "lastRemoteEphemeralKey")));
+  WA_TRY(previousCounter, num(require(r, "previousCounter")));
+  WA_TRY(rootKey, unb64(require(r, "rootKey")));
+  // Key sizes the ratchet relies on (deriveSecrets, calculateAgreement treat others as our bug).
+  if (ephPriv.size() != 32 || rootKey.size() != 32) return fail("bad key size in session record", 400, "signal");
+  obj.currentRatchet.ephemeralKeyPair = KeyPair{std::move(ephPub), std::move(ephPriv)};
+  obj.currentRatchet.lastRemoteEphemeralKey = std::move(lastRemote);
+  obj.currentRatchet.previousCounter = previousCounter;
+  obj.currentRatchet.rootKey = std::move(rootKey);
 
-  yyjson_val* ii = orThrow(require(data, "indexInfo"));
-  obj.indexInfo.baseKey = unb64(orThrow(require(ii, "baseKey")));
-  obj.indexInfo.baseKeyType = static_cast<BaseKeyType>(num(orThrow(require(ii, "baseKeyType"))));
-  obj.indexInfo.closed = num(orThrow(require(ii, "closed")));
-  if (yyjson_val* v = get(ii, "used"); isNumber(v)) obj.indexInfo.used = num(v);
-  if (yyjson_val* v = get(ii, "created"); isNumber(v)) obj.indexInfo.created = num(v);
-  obj.indexInfo.remoteIdentityKey = unb64(orThrow(require(ii, "remoteIdentityKey")));
+  WA_TRY(ii, require(data, "indexInfo"));
+  WA_TRY(baseKey, unb64(require(ii, "baseKey")));
+  WA_TRY(baseKeyType, num(require(ii, "baseKeyType")));
+  WA_TRY(closed, num(require(ii, "closed")));
+  WA_TRY(remoteIdentityKey, unb64(require(ii, "remoteIdentityKey")));
+  obj.indexInfo.baseKey = std::move(baseKey);
+  obj.indexInfo.baseKeyType = static_cast<BaseKeyType>(baseKeyType);
+  obj.indexInfo.closed = closed;
+  if (yyjson_val* v = get(ii, "used"); isNumber(v)) obj.indexInfo.used = *num(v);
+  if (yyjson_val* v = get(ii, "created"); isNumber(v)) obj.indexInfo.created = *num(v);
+  obj.indexInfo.remoteIdentityKey = std::move(remoteIdentityKey);
 
-  json::forEachMember(orThrow(require(data, "_chains")), [&](std::string_view id, yyjson_val* c) {
+  WA_TRY(chains, require(data, "_chains"));
+  WA_TRY_VOID(json::forEachMember(chains, [&](std::string_view id, yyjson_val* c) -> Result<void> {
     Chain chain;
-    yyjson_val* ck = orThrow(require(c, "chainKey"));
-    chain.chainKey.counter = num(orThrow(require(ck, "counter")));
-    if (yyjson_val* k = get(ck, "key"); k && yyjson_is_str(k)) chain.chainKey.key = unb64(k);
-    chain.chainType = static_cast<ChainType>(num(orThrow(require(c, "chainType"))));
-    json::forEachMember(orThrow(require(c, "messageKeys")), [&](std::string_view idx, yyjson_val* key) {
-      const auto counter = parseInt(idx);
-      if (!counter) throw std::runtime_error("bad message key index: " + std::string(idx));
-      chain.messageKeys[*counter] = unb64(key);
-    });
+    WA_TRY(ck, require(c, "chainKey"));
+    WA_TRY(counter, num(require(ck, "counter")));
+    chain.chainKey.counter = counter;
+    if (yyjson_val* k = get(ck, "key"); k && yyjson_is_str(k)) {
+      WA_TRY(key, unb64(k));
+      chain.chainKey.key = std::move(key);
+    }
+    WA_TRY(chainType, num(require(c, "chainType")));
+    chain.chainType = static_cast<ChainType>(chainType);
+    WA_TRY(messageKeys, require(c, "messageKeys"));
+    WA_TRY_VOID(json::forEachMember(messageKeys, [&](std::string_view idx, yyjson_val* key) -> Result<void> {
+      const auto index = parseInt(idx);
+      if (!index) return fail("bad message key index: " + std::string(idx), 400);
+      WA_TRY(messageKey, unb64(key));
+      chain.messageKeys[*index] = std::move(messageKey);
+      return {};
+    }));
     obj.chains_.set(std::string(id), std::move(chain));
-  });
+    return {};
+  }));
 
   if (yyjson_val* p = get(data, "pendingPreKey"); p && yyjson_is_obj(p)) {
     PendingPreKey pk;
-    pk.signedKeyId = static_cast<uint32_t>(num(orThrow(require(p, "signedKeyId"))));
-    pk.baseKey = unb64(orThrow(require(p, "baseKey")));
-    if (yyjson_val* v = get(p, "preKeyId"); isNumber(v)) pk.preKeyId = static_cast<uint32_t>(num(v));
+    WA_TRY(signedKeyId, num(require(p, "signedKeyId")));
+    WA_TRY(pendingBaseKey, unb64(require(p, "baseKey")));
+    pk.signedKeyId = static_cast<uint32_t>(signedKeyId);
+    pk.baseKey = std::move(pendingBaseKey);
+    if (yyjson_val* v = get(p, "preKeyId"); isNumber(v)) pk.preKeyId = static_cast<uint32_t>(*num(v));
     obj.pendingPreKey = std::move(pk);
   }
   return obj;
@@ -135,28 +162,29 @@ SessionEntry SessionEntry::deserialize(yyjson_val* data) {
 
 // --------------------------------------------------------------- SessionRecord
 
-SessionRecord SessionRecord::deserialize(std::string_view text) {
-  json::Doc doc = orThrow(json::Doc::parse(text));
+Result<SessionRecord> SessionRecord::deserialize(std::string_view text) {
+  WA_TRY(doc, json::Doc::parse(text));
   return deserialize(doc.root());
 }
 
-SessionRecord SessionRecord::deserialize(yyjson_val* data) {
+Result<SessionRecord> SessionRecord::deserialize(yyjson_val* data) {
   yyjson_val* version = json::get(data, "version");
-  const bool isV1 = version && yyjson_is_str(version) && orThrow(json::getString(version)) == kSessionRecordVersion;
+  const bool isV1 = version && yyjson_is_str(version) && json::getString(version) == kSessionRecordVersion;
   // The only migration (-> v1) runs for version-less records: sessions without
   // a registrationId inherit the record-level one.
   std::optional<uint32_t> legacyRegistrationId;
   if (!isV1) {
-    if (version) throw SignalError("Error migrating SessionRecord");
-    if (yyjson_val* v = json::get(data, "registrationId"); isNumber(v) && num(v) != 0)
-      legacyRegistrationId = static_cast<uint32_t>(num(v));
+    if (version) return signalError("Error migrating SessionRecord");
+    if (yyjson_val* v = json::get(data, "registrationId"); isNumber(v) && *num(v) != 0)
+      legacyRegistrationId = static_cast<uint32_t>(*num(v));
   }
   SessionRecord obj;
-  json::forEachMember(json::get(data, "_sessions"), [&](std::string_view key, yyjson_val* entry) {
-    SessionEntry s = SessionEntry::deserialize(entry);
+  WA_TRY_VOID(json::forEachMember(json::get(data, "_sessions"), [&](std::string_view key, yyjson_val* entry) -> Result<void> {
+    WA_TRY(s, SessionEntry::deserialize(entry));
     if (legacyRegistrationId && (!s.registrationId || *s.registrationId == 0)) s.registrationId = legacyRegistrationId;
     obj.sessions_.set(std::string(key), std::move(s));
-  });
+    return {};
+  }));
   return obj;
 }
 
@@ -179,10 +207,10 @@ bool SessionRecord::haveOpenSession() {
   return open && open->registrationId.has_value();
 }
 
-SessionEntry* SessionRecord::getSession(const Bytes& key) {
+Result<SessionEntry*> SessionRecord::getSession(const Bytes& key) {
   SessionEntry* session = sessions_.find(base64Encode(key));
   if (session && session->indexInfo.baseKeyType == BaseKeyType::Ours)
-    throw SignalError("Tried to lookup a session using our basekey");
+    return signalError("Tried to lookup a session using our basekey");
   return session;
 }
 
@@ -226,7 +254,7 @@ void SessionRecord::removeOldSessions() {
         oldest = s;
       }
     }
-    if (!oldestKey) throw SignalError("Corrupt sessions object");
+    if (!oldestKey) throw std::logic_error("Corrupt sessions object");
     sessions_.erase(*oldestKey);
   }
 }

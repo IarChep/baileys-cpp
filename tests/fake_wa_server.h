@@ -669,7 +669,7 @@ struct BundlePeer : Peer {
     for (const BinaryNode* to : binary::getChildren(*parts, "to")) {
       if (binary::attrOr(*to, "jid") != myJid) continue;
       const BinaryNode* enc = binary::getChild(*to, "enc");
-      return decode(repo.decryptMessage(fromJid, binary::attrOr(*enc, "type"), std::get<Bytes>(enc->content)));
+      return decode(repo.decryptMessage(fromJid, binary::attrOr(*enc, "type"), std::get<Bytes>(enc->content)).value());
     }
     ADD_FAILURE() << "no <to jid=" << myJid << "> in " << binary::toString(stanza);
     return {};

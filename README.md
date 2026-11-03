@@ -282,7 +282,7 @@ cfg.fetchAgent = "http://proxy.example:3128";          // uploads, downloads, li
 cfg.options.headers["X-Trace"] = "1";                  // handshake + every HTTP request
 cfg.userDevicesCache = std::make_shared<MyRedisCache<std::vector<wa::JidWithDevice>>>();  // a utils::CacheStore
 cfg.makeSignalRepository = [](auto creds, auto& keys, auto pnToLid) {
-  return std::make_unique<MySignalRepository>(creds, keys, pnToLid);  // subclass of signal::SignalRepository
+  return std::make_unique<MySignalRepository>(creds, keys, pnToLid);  // subclass of signal::SignalRepository (methods return wa::Result)
 };
 cfg.logger = [](wa::log::Level level, const std::string& msg) { /* this socket's logs */ };
 ```

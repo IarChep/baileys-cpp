@@ -5,6 +5,7 @@
 #include "wa_proto.h"
 #include "common.h"
 #include "crypto/curve.h"
+#include "wa_error.h"
 
 namespace wa::noise {
 
@@ -18,20 +19,22 @@ class NoiseHandler {
   NoiseHandler(crypto::KeyPair ephemeral, Bytes noiseHeader, std::optional<Bytes> routingInfo = std::nullopt,
                std::optional<Bytes> certRootKey = std::nullopt);
 
-  Bytes processHandshake(const proto::HandshakeMessage& serverHello,
-                         const crypto::KeyPair& noiseKey);  // -> keyEnc
+  // -> keyEnc. A server hello that does not decrypt, or a certificate chain that
+  // does not verify, is an error 400 ("noise").
+  [[nodiscard]] Result<Bytes> processHandshake(const proto::HandshakeMessage& serverHello,
+                                               const crypto::KeyPair& noiseKey);
   Bytes encrypt(const Bytes& plaintext);
-  Bytes decrypt(const Bytes& ciphertext);
+  [[nodiscard]] Result<Bytes> decrypt(const Bytes& ciphertext);
   void finishInit();
   Bytes encodeFrame(const Bytes& data);
   // Feeds bytes; invokes onFrame with each complete frame payload
-  // (raw pre-transport, decrypted post-transport).
-  void decodeFrame(const Bytes& newData, const std::function<void(Bytes)>& onFrame);
+  // (raw pre-transport, decrypted post-transport). Stops at a frame that does not decrypt.
+  [[nodiscard]] Result<void> decodeFrame(const Bytes& newData, const std::function<void(Bytes)>& onFrame);
 
  private:
   void authenticate(const Bytes& data);
   void mixIntoKey(const Bytes& data);
-  void processData(const std::function<void(Bytes)>& onFrame);
+  Result<void> processData(const std::function<void(Bytes)>& onFrame);
 
   crypto::KeyPair ephemeral_;
   Bytes certRootKey_;

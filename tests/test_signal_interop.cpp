@@ -97,7 +97,7 @@ class SignalInterop : public ::testing::Test {
 
 // C++ -> JS message
 void sendToJs(JsPeer& js, SessionCipher& cpp, const std::string& jsSideAddr, const std::string& text) {
-  EncryptResult r = cpp.encrypt(b(text));
+  EncryptResult r = cpp.encrypt(b(text)).value();
   auto res = js.call("decrypt", {{"addr", jsSideAddr}, {"body", base64Encode(r.body)}}, {{"type", r.type}});
   EXPECT_EQ(res.bytes("plaintext"), b(text));
 }
@@ -114,7 +114,7 @@ JsMsg jsEncrypt(JsPeer& js, const std::string& jsSideAddr, const std::string& te
 }
 
 Bytes cppDecrypt(SessionCipher& c, const JsMsg& m) {
-  return m.type == 3 ? c.decryptPreKeyWhisperMessage(m.body) : c.decryptWhisperMessage(m.body);
+  return m.type == 3 ? c.decryptPreKeyWhisperMessage(m.body).value() : c.decryptWhisperMessage(m.body).value();
 }
 
 // Hands our stored record to libsignal-node and takes back what it writes.
@@ -160,11 +160,11 @@ TEST_F(SignalInterop, CppInitiatesSessionWithJs) {
   bundle.preKey = PreKeyBundle::OneTimePreKey{static_cast<uint32_t>(json::getInt(json::require(pk, "keyId").value()).value()),
                                               base64Decode(json::getString(json::require(pk, "publicKey").value()).value())};
 
-  SessionBuilder(cpp, ProtocolAddress::from(jsAddr)).initOutgoing(bundle);
-  SessionCipher c(cpp, ProtocolAddress::from(jsAddr));
+  SessionBuilder(cpp, ProtocolAddress::from(jsAddr).value()).initOutgoing(bundle).value();
+  SessionCipher c(cpp, ProtocolAddress::from(jsAddr).value());
   // Three PreKey messages from C++, delivered to JS out of order.
   std::vector<EncryptResult> first;
-  for (int i = 0; i < 3; ++i) first.push_back(c.encrypt(b("hello js " + std::to_string(i))));
+  for (int i = 0; i < 3; ++i) first.push_back(c.encrypt(b("hello js " + std::to_string(i))).value());
   for (int i : {2, 0, 1}) {
     EXPECT_EQ(first[i].type, 3);
     auto res = js.call("decrypt", {{"addr", cppAddr}, {"body", base64Encode(first[i].body)}}, {{"type", 3}});
@@ -198,7 +198,7 @@ TEST_F(SignalInterop, JsInitiatesSessionWithCpp) {
   }
   js.call("initOutgoing", {{"addr", cppAddr}}, {}, "bundle", bundleJson);
 
-  SessionCipher c(cpp, ProtocolAddress::from(jsAddr));
+  SessionCipher c(cpp, ProtocolAddress::from(jsAddr).value());
   JsMsg m0 = jsEncrypt(js, cppAddr, "hello cpp 0"), m1 = jsEncrypt(js, cppAddr, "hello cpp 1");
   EXPECT_EQ(m0.type, 3);
   EXPECT_EQ(cppDecrypt(c, m1), b("hello cpp 1"));
@@ -214,13 +214,13 @@ TEST_F(SignalInterop, SenderKeysBothWays) {
 
   // C++ is the sender, JS receives.
   const SenderKeyName cppName{group, ProtocolAddress("cpp", 3)};
-  SenderKeyDistributionMessage skdm = GroupSessionBuilder(cpp).create(cppName);
+  SenderKeyDistributionMessage skdm = GroupSessionBuilder(cpp).create(cppName).value();
   js.call("groupProcess", {{"group", group}, {"sender", "cpp.3"}, {"skdm", base64Encode(skdm.serialize())}});
   GroupCipher mine(cpp, cppName);
   for (int i = 0; i < 8; ++i) {
     const std::string text = "from cpp " + std::to_string(i);
     auto res = js.call("groupDecrypt",
-                       {{"group", group}, {"sender", "cpp.3"}, {"ciphertext", base64Encode(mine.encrypt(b(text)))}});
+                       {{"group", group}, {"sender", "cpp.3"}, {"ciphertext", base64Encode(mine.encrypt(b(text)).value())}});
     EXPECT_EQ(res.bytes("plaintext"), b(text));
     if (i == 3) {  // let libsignal/Baileys rewrite our stored record, keep going with it
       auto rt = js.call("roundtripSenderKey", {{"json", cpp.senderKeys.at(cppName.serialize())}});
@@ -231,7 +231,7 @@ TEST_F(SignalInterop, SenderKeysBothWays) {
   // JS is the sender, C++ receives (out of order).
   const SenderKeyName jsName{group, ProtocolAddress("js", 1)};
   auto created = js.call("groupCreate", {{"group", group}, {"sender", "js.1"}});
-  GroupSessionBuilder(cpp).process(jsName, SenderKeyDistributionMessage::parse(created.bytes("skdm")));
+  GroupSessionBuilder(cpp).process(jsName, SenderKeyDistributionMessage::parse(created.bytes("skdm")).value()).value();
   std::vector<Bytes> cts;
   for (int i = 0; i < 6; ++i)
     cts.push_back(
@@ -239,5 +239,5 @@ TEST_F(SignalInterop, SenderKeysBothWays) {
                 {{"group", group}, {"sender", "js.1"}, {"plaintext", base64Encode(b("from js " + std::to_string(i)))}})
             .bytes("ciphertext"));
   GroupCipher theirs(cpp, jsName);
-  for (int i : {4, 0, 5, 2, 1, 3}) EXPECT_EQ(theirs.decrypt(cts[i]), b("from js " + std::to_string(i)));
+  for (int i : {4, 0, 5, 2, 1, 3}) EXPECT_EQ(theirs.decrypt(cts[i]).value(), b("from js " + std::to_string(i)));
 }

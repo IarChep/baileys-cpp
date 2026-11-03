@@ -48,7 +48,7 @@ class MemoryStore : public SignalStorage, public SenderKeyStore {
   std::optional<SessionRecord> loadSession(const std::string& a) override {
     auto it = sessions.find(a);
     if (it == sessions.end()) return std::nullopt;
-    return SessionRecord::deserialize(it->second);
+    return SessionRecord::deserialize(it->second).value();
   }
   void storeSession(const std::string& a, const SessionRecord& r) override { sessions[a] = r.serialize(); }
   std::optional<KeyPair> loadPreKey(uint32_t id) override {
@@ -60,7 +60,7 @@ class MemoryStore : public SignalStorage, public SenderKeyStore {
     auto it = signedPreKeys.find(id);
     return it == signedPreKeys.end() ? std::nullopt : std::optional<KeyPair>(it->second);
   }
-  SenderKeyRecord loadSenderKey(const SenderKeyName& n) override {
+  Result<SenderKeyRecord> loadSenderKey(const SenderKeyName& n) override {
     auto it = senderKeys.find(n.serialize());
     return it == senderKeys.end() ? SenderKeyRecord() : SenderKeyRecord::deserialize(it->second);
   }

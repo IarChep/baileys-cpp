@@ -21,9 +21,20 @@ TEST(Noise, DecodeFrameReassemblesSplitBytes) {
   Bytes frame{0, 0, 4, 1, 2, 3, 4};
   std::vector<Bytes> got;
   auto cb = [&](Bytes f) { got.push_back(f); };
-  h.decodeFrame(Bytes(frame.begin(), frame.begin() + 2), cb);  // partial
+  h.decodeFrame(Bytes(frame.begin(), frame.begin() + 2), cb).value();  // partial
   EXPECT_TRUE(got.empty());
-  h.decodeFrame(Bytes(frame.begin() + 2, frame.end()), cb);  // rest
+  h.decodeFrame(Bytes(frame.begin() + 2, frame.end()), cb).value();  // rest
   ASSERT_EQ(got.size(), 1u);
   EXPECT_EQ(got[0], payload);
+}
+
+TEST(Noise, UndecryptableTransportFrameIsAnError) {
+  NoiseHandler h(crypto::generateKeyPair(), Bytes{87, 65, 6, 3});
+  h.finishInit();
+  int frames = 0;
+  auto r = h.decodeFrame(Bytes{0, 0, 20, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20},
+                         [&](Bytes) { ++frames; });
+  ASSERT_FALSE(r);
+  EXPECT_EQ(r.error().statusCode, 400);
+  EXPECT_EQ(frames, 0);
 }

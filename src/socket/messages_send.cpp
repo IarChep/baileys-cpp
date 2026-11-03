@@ -263,7 +263,7 @@ bool MessagesSendSocket::assertSessions(const std::vector<std::string>& jids, bo
   }
   BinaryNode result = query(node("iq", {{"xmlns", "encrypt"}, {"type", "get"}, {"to", kSWhatsAppNet}},
                                  std::vector<BinaryNode>{node("key", {}, std::move(users))}));
-  signal::parseAndInjectE2ESessions(result, signalRepository());
+  orThrow(signal::parseAndInjectE2ESessions(result, signalRepository()));
   return true;
 }
 
@@ -293,7 +293,7 @@ MessagesSendSocket::ParticipantNodes MessagesSendSocket::createParticipantNodes(
         const bool isExactSenderDevice = isOwnUser && jidDecode(jid).device == jidDecode(meId).device;
         if (isOwnUser && !isExactSenderDevice) toEncrypt = dsmMessage;
       }
-      const auto enc = signalRepository().encryptMessage(jid, utils::encodeWAMessage(*toEncrypt));
+      const auto enc = orThrow(signalRepository().encryptMessage(jid, utils::encodeWAMessage(*toEncrypt)));
       if (enc.type == "pkmsg") out.shouldIncludeDeviceIdentity = true;
       BinaryNode encNode{"enc", {{"v", "2"}, {"type", enc.type}}, enc.ciphertext};
       for (const auto& [k, v] : extraAttrs) encNode.attrs[k] = v;
@@ -400,7 +400,7 @@ std::string MessagesSendSocket::relayMessage(const std::string& jid, const proto
                   ? attrs["addressing_mode"]
                   : (groupData && groupData->addressingMode ? *groupData->addressingMode : "lid");
           const std::string groupSenderIdentity = groupAddressingMode == "lid" && !meLid.empty() ? meLid : meId;
-          const auto genc = signalRepository().encryptGroupMessage(destinationJid, groupSenderIdentity, bytes);
+          const auto genc = orThrow(signalRepository().encryptGroupMessage(destinationJid, groupSenderIdentity, bytes));
 
           std::vector<std::string> senderKeyRecipients;
           for (const DeviceWithJid& d : devices) {
@@ -491,7 +491,7 @@ std::string MessagesSendSocket::relayMessage(const std::string& jid, const proto
             if (!groupSenderIdentity.empty()) {
               try {
                 const Bytes skdm =
-                    signalRepository().getSenderKeyDistributionMessage(destinationJid, groupSenderIdentity);
+                    orThrow(signalRepository().getSenderKeyDistributionMessage(destinationJid, groupSenderIdentity));
                 toSend.mutable_senderkeydistributionmessage()->set_groupid(destinationJid);
                 toSend.mutable_senderkeydistributionmessage()->set_axolotlsenderkeydistributionmessage(toStr(skdm));
               } catch (const std::exception& e) {
@@ -508,7 +508,7 @@ std::string MessagesSendSocket::relayMessage(const std::string& jid, const proto
           } else {
             encoded = utils::encodeWAMessage(toSend);
           }
-          const auto enc = signalRepository().encryptMessage(pjid, encoded);
+          const auto enc = orThrow(signalRepository().encryptMessage(pjid, encoded));
           content.push_back(
               BinaryNode{"enc",
                          {{"v", "2"}, {"type", enc.type}, {"count", std::to_string(opts.participant->second)}},

@@ -212,12 +212,12 @@ TEST(E2E, ReceivesMessagesReceiptsNotificationsAndCalls) {
   const std::string peerJid = "15550009999@s.whatsapp.net";
   const std::string group = "120363000000000000@g.us";
   Peer peer;
-  peer.repo.injectE2ESession(FakeWaServer::kJid, *bundle);
+  peer.repo.injectE2ESession(FakeWaServer::kJid, *bundle).value();
 
   // ---- 1:1 pkmsg ----
   proto::Message hello;
   hello.set_conversation("hello from peer");
-  auto enc = peer.repo.encryptMessage(FakeWaServer::kJid, peer.encode(hello));
+  auto enc = peer.repo.encryptMessage(FakeWaServer::kJid, peer.encode(hello)).value();
   EXPECT_EQ(enc.type, "pkmsg");
   server.deliver({"message",
                   {{"from", peerJid}, {"id", "MSG1"}, {"t", "1700000100"}, {"type", "text"}, {"notify", "Peer"}},
@@ -245,7 +245,7 @@ TEST(E2E, ReceivesMessagesReceiptsNotificationsAndCalls) {
   // ---- a second message on the same session ----
   proto::Message second;
   second.set_conversation("second");
-  enc = peer.repo.encryptMessage(FakeWaServer::kJid, peer.encode(second));
+  enc = peer.repo.encryptMessage(FakeWaServer::kJid, peer.encode(second)).value();
   server.deliver({"message",
                   {{"from", peerJid}, {"id", "MSG2"}, {"t", "1700000101"}, {"type", "text"}},
                   std::vector<BinaryNode>{encNode(enc.type, enc.ciphertext)}});
@@ -254,12 +254,12 @@ TEST(E2E, ReceivesMessagesReceiptsNotificationsAndCalls) {
   // ---- group: sender key distribution (pkmsg) + skmsg ----
   proto::Message groupText;
   groupText.set_conversation("hi group");
-  auto genc = peer.repo.encryptGroupMessage(group, peerJid, peer.encode(groupText));
+  auto genc = peer.repo.encryptGroupMessage(group, peerJid, peer.encode(groupText)).value();
   proto::Message skdmMsg;
   skdmMsg.mutable_senderkeydistributionmessage()->set_groupid(group);
   skdmMsg.mutable_senderkeydistributionmessage()->set_axolotlsenderkeydistributionmessage(
       std::string(genc.senderKeyDistributionMessage.begin(), genc.senderKeyDistributionMessage.end()));
-  auto skdmEnc = peer.repo.encryptMessage(FakeWaServer::kJid, peer.encode(skdmMsg));
+  auto skdmEnc = peer.repo.encryptMessage(FakeWaServer::kJid, peer.encode(skdmMsg)).value();
   server.deliver(
       {"message",
        {{"from", group}, {"participant", peerJid}, {"id", "GRP1"}, {"t", "1700000102"}, {"type", "text"}},
@@ -531,8 +531,8 @@ TEST(E2E, SendsMessagesToContactsAndGroupsAndResendsOnRetry) {
   ASSERT_TRUE(skdm.has_senderkeydistributionmessage());
   EXPECT_EQ(skdm.senderkeydistributionmessage().groupid(), group);
   const std::string& axolotl = skdm.senderkeydistributionmessage().axolotlsenderkeydistributionmessage();
-  peer.repo.processSenderKeyDistributionMessage(group, me, Bytes(axolotl.begin(), axolotl.end()));
-  got = BundlePeer::decode(peer.repo.decryptGroupMessage(group, me, std::get<Bytes>(skmsg->content)));
+  peer.repo.processSenderKeyDistributionMessage(group, me, Bytes(axolotl.begin(), axolotl.end())).value();
+  got = BundlePeer::decode(peer.repo.decryptGroupMessage(group, me, std::get<Bytes>(skmsg->content)).value());
   EXPECT_EQ(got.extendedtextmessage().text(), "hello group");
 
   // second group message: sender key already delivered -> skmsg only
@@ -543,7 +543,7 @@ TEST(E2E, SendsMessagesToContactsAndGroupsAndResendsOnRetry) {
   EXPECT_FALSE(binary::getChild(*stanza, "participants"));
   skmsg = binary::getChild(*stanza, "enc");
   ASSERT_TRUE(skmsg);
-  got = BundlePeer::decode(peer.repo.decryptGroupMessage(group, me, std::get<Bytes>(skmsg->content)));
+  got = BundlePeer::decode(peer.repo.decryptGroupMessage(group, me, std::get<Bytes>(skmsg->content)).value());
   EXPECT_EQ(got.extendedtextmessage().text(), "again");
 
   // ---- read receipts (privacy says nothing -> read-self) ----
@@ -1074,11 +1074,11 @@ TEST(E2E, SyncsAppStateHistoryPresenceAndSettings) {
   }
   ASSERT_TRUE(bundle.has_value());
   Peer phone;
-  phone.repo.injectE2ESession(FakeWaServer::kJid, *bundle);
+  phone.repo.injectE2ESession(FakeWaServer::kJid, *bundle).value();
   int msgNo = 0;
   auto fromPhone = [&](const proto::Message& m) {
     const std::string id = "SELF" + std::to_string(++msgNo);
-    auto enc = phone.repo.encryptMessage(FakeWaServer::kJid, phone.encode(m));
+    auto enc = phone.repo.encryptMessage(FakeWaServer::kJid, phone.encode(m)).value();
     server.deliver({"message",
                     {{"from", ownDevice}, {"id", id}, {"t", "1700000100"}, {"type", "text"}, {"category", "peer"}},
                     std::vector<BinaryNode>{encNode(enc.type, enc.ciphertext)}});
@@ -2443,13 +2443,13 @@ struct CountingCache : utils::CacheStore<V> {
 struct CountingRepository : signal::SignalRepository {
   using SignalRepository::SignalRepository;
   std::atomic<int> encrypts{0}, injects{0};
-  Encrypted encryptMessage(const std::string& jid, const Bytes& data) override {
+  Result<Encrypted> encryptMessage(const std::string& jid, const Bytes& data) override {
     ++encrypts;
     return SignalRepository::encryptMessage(jid, data);
   }
-  void injectE2ESession(const std::string& jid, const signal::PreKeyBundle& b) override {
+  Result<void> injectE2ESession(const std::string& jid, const signal::PreKeyBundle& b) override {
     ++injects;
-    SignalRepository::injectE2ESession(jid, b);
+    return SignalRepository::injectE2ESession(jid, b);
   }
 };
 }  // namespace

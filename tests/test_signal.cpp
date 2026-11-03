@@ -100,8 +100,9 @@ TEST(SignalCurve, RejectsTamperingAndBadKeys) {
     EXPECT_FALSE(verifySignature(kp.pubKey, msg, bad)) << "byte " << i;
   }
   EXPECT_FALSE(verifySignature(kp.pubKey, b("whatsapq"), sig));
-  EXPECT_THROW((void)calculateAgreement(Bytes(32, 0), kp.privKey), std::exception);  // low order
-  EXPECT_THROW((void)calculateAgreement(Bytes(31, 9), kp.privKey), std::exception);  // bad length
+  EXPECT_EQ(calculateAgreement(Bytes(32, 0), kp.privKey).error().statusCode, 400);  // low order
+  EXPECT_EQ(calculateAgreement(Bytes(31, 9), kp.privKey).error().statusCode, 400);  // bad length
+  EXPECT_FALSE(verifySignature(kp.pubKey, msg, Bytes(63, 0)));                      // malformed
 }
 
 TEST(SignalCrypto, DeriveSecretsIsHkdf) {
@@ -110,7 +111,7 @@ TEST(SignalCrypto, DeriveSecretsIsHkdf) {
   std::vector<Bytes> d = deriveSecrets(ikm, salt, info, 3);
   Bytes all = crypto::hkdf(ikm, 96, salt, info);
   for (int i = 0; i < 3; ++i) EXPECT_EQ(d[i], Bytes(all.begin() + 32 * i, all.begin() + 32 * (i + 1)));
-  EXPECT_THROW((void)deriveSecrets(ikm, Bytes(16, 0), info), SignalError);
+  EXPECT_THROW((void)deriveSecrets(ikm, Bytes(16, 0), info), std::invalid_argument);  // our own salt: invariant
 }
 
 // ------------------------------------------------- sessions vs libsignal-node
@@ -118,7 +119,7 @@ TEST(SignalCrypto, DeriveSecretsIsHkdf) {
 TEST(SignalSession, DecryptsJsPreKeyMessagesOutOfOrder) {
   yyjson_val* s = vectors().at({"session"});
   MemoryStore bob = storeFromJs(json::require(s, "bob").value());
-  const ProtocolAddress alice = ProtocolAddress::from(Vectors::str(s, "aliceAddress"));
+  const ProtocolAddress alice = ProtocolAddress::from(Vectors::str(s, "aliceAddress")).value();
   SessionCipher cipher(bob, alice);
 
   std::vector<yyjson_val*> first;
@@ -126,12 +127,14 @@ TEST(SignalSession, DecryptsJsPreKeyMessagesOutOfOrder) {
   ASSERT_EQ(first.size(), 4u);
   for (int i : {1, 0, 3, 2}) {
     EXPECT_EQ(json::getInt(json::require(first[i], "type").value()).value(), 3);
-    EXPECT_EQ(cipher.decryptPreKeyWhisperMessage(Vectors::bytes(first[i], "body")),
+    EXPECT_EQ(cipher.decryptPreKeyWhisperMessage(Vectors::bytes(first[i], "body")).value(),
               Vectors::bytes(first[i], "plaintext"))
         << "message " << i;
   }
   EXPECT_TRUE(bob.preKeys.empty()) << "one-time prekey must be consumed";
-  EXPECT_THROW(cipher.decryptPreKeyWhisperMessage(Vectors::bytes(first[0], "body")), SignalError);
+  auto again = cipher.decryptPreKeyWhisperMessage(Vectors::bytes(first[0], "body"));  // replay
+  ASSERT_FALSE(again);
+  EXPECT_EQ(again.error().data, "signal.message_counter");
   EXPECT_TRUE(cipher.hasOpenSession());
 }
 
@@ -142,13 +145,13 @@ TEST(SignalSession, ContinuesFromJsSerializedRecord) {
   const std::string jsRecord = Vectors::str(s, "bobRecordSnapshot");
 
   // Our serializer reproduces libsignal-node's JSON exactly (as a JSON value).
-  EXPECT_TRUE(jsonEqual(SessionRecord::deserialize(jsRecord).serialize(), jsRecord));
+  EXPECT_TRUE(jsonEqual(SessionRecord::deserialize(jsRecord).value().serialize(), jsRecord));
 
   bob.sessions[alice] = jsRecord;  // as if Baileys had written it
-  SessionCipher cipher(bob, ProtocolAddress::from(alice));
+  SessionCipher cipher(bob, ProtocolAddress::from(alice).value());
   json::forEachElement(json::require(s, "later").value(), [&](yyjson_val* m) {
     EXPECT_EQ(json::getInt(json::require(m, "type").value()).value(), 1);
-    EXPECT_EQ(cipher.decryptWhisperMessage(Vectors::bytes(m, "body")), Vectors::bytes(m, "plaintext"));
+    EXPECT_EQ(cipher.decryptWhisperMessage(Vectors::bytes(m, "body")).value(), Vectors::bytes(m, "plaintext"));
   });
 }
 
@@ -157,17 +160,19 @@ TEST(SignalSession, ContinuesFromJsSerializedRecord) {
 TEST(SignalGroup, DecryptsJsSenderKeyMessages) {
   yyjson_val* g = vectors().at({"group"});
   MemoryStore bob = MemoryStore::fresh();
-  const SenderKeyName name{Vectors::str(g, "groupId"), ProtocolAddress::from(Vectors::str(g, "sender"))};
-  GroupSessionBuilder(bob).process(name, SenderKeyDistributionMessage::parse(Vectors::bytes(g, "skdm")));
+  const SenderKeyName name{Vectors::str(g, "groupId"), ProtocolAddress::from(Vectors::str(g, "sender")).value()};
+  GroupSessionBuilder(bob).process(name, SenderKeyDistributionMessage::parse(Vectors::bytes(g, "skdm")).value()).value();
 
   std::vector<yyjson_val*> msgs;
   json::forEachElement(json::require(g, "messages").value(), [&](yyjson_val* m) { msgs.push_back(m); });
   GroupCipher cipher(bob, name);
   for (int i : {0, 3, 1, 4, 2}) {  // out of order: skipped keys are kept
-    EXPECT_EQ(cipher.decrypt(Vectors::bytes(msgs[i], "ciphertext")), Vectors::bytes(msgs[i], "plaintext"))
+    EXPECT_EQ(cipher.decrypt(Vectors::bytes(msgs[i], "ciphertext")).value(), Vectors::bytes(msgs[i], "plaintext"))
         << "message " << i;
   }
-  EXPECT_THROW(cipher.decrypt(Vectors::bytes(msgs[2], "ciphertext")), SignalError);  // replay
+  auto replay = cipher.decrypt(Vectors::bytes(msgs[2], "ciphertext"));
+  ASSERT_FALSE(replay);
+  EXPECT_EQ(replay.error().data, "signal");
 }
 
 TEST(SignalGroup, EncryptsExactlyLikeBaileysFromItsStoredRecord) {
@@ -176,14 +181,14 @@ TEST(SignalGroup, EncryptsExactlyLikeBaileysFromItsStoredRecord) {
   // message: AES-CBC + deterministic XEdDSA make it byte-identical.
   yyjson_val* g = vectors().at({"group"});
   MemoryStore alice = MemoryStore::fresh();
-  const SenderKeyName name{Vectors::str(g, "groupId"), ProtocolAddress::from(Vectors::str(g, "sender"))};
+  const SenderKeyName name{Vectors::str(g, "groupId"), ProtocolAddress::from(Vectors::str(g, "sender")).value()};
   alice.senderKeys[name.serialize()] = Vectors::str(g, "senderRecordBefore");
 
-  EXPECT_EQ(GroupCipher(alice, name).encrypt(Vectors::bytes(json::require(g, "next").value(), "plaintext")),
+  EXPECT_EQ(GroupCipher(alice, name).encrypt(Vectors::bytes(json::require(g, "next").value(), "plaintext")).value(),
             Vectors::bytes(json::require(g, "next").value(), "ciphertext"));
   // ...and ends in the same state (compared after normalizing buffer encoding).
   EXPECT_EQ(alice.senderKeys[name.serialize()],
-            SenderKeyRecord::deserialize(Vectors::str(g, "senderRecordAfter")).serialize());
+            SenderKeyRecord::deserialize(Vectors::str(g, "senderRecordAfter")).value().serialize());
 }
 
 // ---------------------------------------------------------- C++ <-> C++
@@ -191,47 +196,68 @@ TEST(SignalGroup, EncryptsExactlyLikeBaileysFromItsStoredRecord) {
 TEST(SignalSession, FullConversationWithRatchetSteps) {
   MemoryStore alice = MemoryStore::fresh(), bob = MemoryStore::fresh();
   const ProtocolAddress aliceAddr("alice", 1), bobAddr("bob", 2);
-  SessionBuilder(alice, bobAddr).initOutgoing(bob.bundle());
+  SessionBuilder(alice, bobAddr).initOutgoing(bob.bundle()).value();
   SessionCipher a(alice, bobAddr), bb(bob, aliceAddr);
 
   // Alice speaks first: PreKey messages until Bob answers.
-  EncryptResult m0 = a.encrypt(b("hi bob"));
-  EncryptResult m1 = a.encrypt(b("still me"));
+  EncryptResult m0 = a.encrypt(b("hi bob")).value();
+  EncryptResult m1 = a.encrypt(b("still me")).value();
   EXPECT_EQ(m0.type, 3);
   EXPECT_EQ(m1.type, 3);
   EXPECT_EQ(m0.registrationId, bob.registrationId);
-  EXPECT_EQ(bb.decryptPreKeyWhisperMessage(m1.body), b("still me"));
-  EXPECT_EQ(bb.decryptPreKeyWhisperMessage(m0.body), b("hi bob"));
+  EXPECT_EQ(bb.decryptPreKeyWhisperMessage(m1.body).value(), b("still me"));
+  EXPECT_EQ(bb.decryptPreKeyWhisperMessage(m0.body).value(), b("hi bob"));
 
   for (int round = 0; round < 6; ++round) {
     // Bob -> Alice (several, delivered in reverse), then Alice -> Bob.
     std::vector<EncryptResult> fromBob;
-    for (int i = 0; i <= round % 3; ++i) fromBob.push_back(bb.encrypt(b("b" + std::to_string(round * 10 + i))));
+    for (int i = 0; i <= round % 3; ++i) fromBob.push_back(bb.encrypt(b("b" + std::to_string(round * 10 + i))).value());
     for (auto it = fromBob.rbegin(); it != fromBob.rend(); ++it) {
       EXPECT_EQ(it->type, 1);
-      a.decryptWhisperMessage(it->body);
+      a.decryptWhisperMessage(it->body).value();
     }
-    EncryptResult fromAlice = a.encrypt(b("a" + std::to_string(round)));
+    EncryptResult fromAlice = a.encrypt(b("a" + std::to_string(round))).value();
     EXPECT_EQ(fromAlice.type, 1);  // pendingPreKey cleared once Bob answered
-    EXPECT_EQ(bb.decryptWhisperMessage(fromAlice.body), b("a" + std::to_string(round)));
+    EXPECT_EQ(bb.decryptWhisperMessage(fromAlice.body).value(), b("a" + std::to_string(round)));
   }
 
   // Replaying a consumed message fails with a counter error inside.
-  EncryptResult last = bb.encrypt(b("once"));
-  EXPECT_EQ(a.decryptWhisperMessage(last.body), b("once"));
-  EXPECT_THROW(a.decryptWhisperMessage(last.body), SessionError);
+  EncryptResult last = bb.encrypt(b("once")).value();
+  EXPECT_EQ(a.decryptWhisperMessage(last.body).value(), b("once"));
+  auto replayed = a.decryptWhisperMessage(last.body);
+  ASSERT_FALSE(replayed);
+  EXPECT_EQ(replayed.error().data, "signal.session");  // "No matching sessions found for message"
+  EXPECT_EQ(replayed.error().statusCode, 401);
 
   // Tampering breaks the MAC.
-  EncryptResult t = bb.encrypt(b("tamper me"));
+  EncryptResult t = bb.encrypt(b("tamper me")).value();
   t.body[t.body.size() / 2] ^= 0x40;
-  EXPECT_THROW(a.decryptWhisperMessage(t.body), SessionError);
+  EXPECT_EQ(a.decryptWhisperMessage(t.body).error().data, "signal.session");
+}
+
+// Peer or stored garbage comes back as an error value, never as an exception.
+TEST(SignalSession, MalformedInputIsAnError) {
+  MemoryStore bob = MemoryStore::fresh();
+  SessionCipher cipher(bob, ProtocolAddress("alice", 0));
+  for (const Bytes& junk : {Bytes{}, Bytes{0x33}, Bytes{0x33, 0xff, 0xff, 0x01}, Bytes{0x13, 0x0a}, Bytes(200, 0x33)}) {
+    auto pk = cipher.decryptPreKeyWhisperMessage(junk);
+    ASSERT_FALSE(pk);
+    EXPECT_TRUE(pk.error().data.starts_with("signal")) << pk.error().what();
+    EXPECT_EQ(cipher.decryptWhisperMessage(junk).error().statusCode, 401);  // no session record
+    EXPECT_FALSE(SenderKeyMessage::parse(junk));
+  }
+  EXPECT_EQ(SenderKeyDistributionMessage::parse({}).error().statusCode, 400);
+  EXPECT_EQ(SessionRecord::deserialize("{\"_sessions\":{\"k\":{}}}").error().statusCode, 400);
+  EXPECT_EQ(SessionRecord::deserialize("{nope").error().statusCode, 400);
+  EXPECT_EQ(SenderKeyRecord::deserialize("[{\"senderKeyId\":\"x\"}]").error().statusCode, 400);
+  EXPECT_EQ(ProtocolAddress::from("nodot").error().statusCode, 400);
 }
 
 TEST(SignalSession, WorksWithoutOneTimePreKey) {
   MemoryStore alice = MemoryStore::fresh(), bob = MemoryStore::fresh();
-  SessionBuilder(alice, ProtocolAddress("bob", 0)).initOutgoing(bob.bundle(/*withPreKey=*/false));
-  EncryptResult m = SessionCipher(alice, ProtocolAddress("bob", 0)).encrypt(b("no prekey"));
-  EXPECT_EQ(SessionCipher(bob, ProtocolAddress("alice", 0)).decryptPreKeyWhisperMessage(m.body), b("no prekey"));
+  SessionBuilder(alice, ProtocolAddress("bob", 0)).initOutgoing(bob.bundle(/*withPreKey=*/false)).value();
+  EncryptResult m = SessionCipher(alice, ProtocolAddress("bob", 0)).encrypt(b("no prekey")).value();
+  EXPECT_EQ(SessionCipher(bob, ProtocolAddress("alice", 0)).decryptPreKeyWhisperMessage(m.body).value(), b("no prekey"));
   EXPECT_EQ(bob.preKeys.size(), 1u);  // untouched
 }
 
@@ -239,14 +265,17 @@ TEST(SignalSession, RejectsBadSignedPreKeySignature) {
   MemoryStore alice = MemoryStore::fresh(), bob = MemoryStore::fresh();
   PreKeyBundle bundle = bob.bundle();
   bundle.signedPreKey.signature[10] ^= 1;
-  EXPECT_THROW(SessionBuilder(alice, ProtocolAddress("bob", 0)).initOutgoing(bundle), SignalError);
+  auto r = SessionBuilder(alice, ProtocolAddress("bob", 0)).initOutgoing(bundle);
+  ASSERT_FALSE(r);
+  EXPECT_EQ(r.error().statusCode, 400);
+  EXPECT_EQ(r.error().data, "signal");
 }
 
 TEST(SignalSession, NewOutgoingSessionClosesTheOldOne) {
   MemoryStore alice = MemoryStore::fresh(), bob = MemoryStore::fresh();
   const ProtocolAddress bobAddr("bob", 0);
-  SessionBuilder(alice, bobAddr).initOutgoing(bob.bundle());
-  SessionBuilder(alice, bobAddr).initOutgoing(bob.bundle(false));
+  SessionBuilder(alice, bobAddr).initOutgoing(bob.bundle()).value();
+  SessionBuilder(alice, bobAddr).initOutgoing(bob.bundle(false)).value();
   SessionRecord record = *alice.loadSession(bobAddr.toString());
   EXPECT_EQ(record.size(), 2u);
   EXPECT_EQ(record.getSessions().size(), 2u);
@@ -258,17 +287,22 @@ TEST(SignalSession, NewOutgoingSessionClosesTheOldOne) {
 TEST(SignalGroup, RoundTripAndSkippedIterations) {
   MemoryStore alice = MemoryStore::fresh(), bob = MemoryStore::fresh();
   const SenderKeyName name{"123@g.us", ProtocolAddress("alice", 3)};
-  SenderKeyDistributionMessage skdm = GroupSessionBuilder(alice).create(name);
-  GroupSessionBuilder(bob).process(name, SenderKeyDistributionMessage::parse(skdm.serialize()));
+  SenderKeyDistributionMessage skdm = GroupSessionBuilder(alice).create(name).value();
+  GroupSessionBuilder(bob).process(name, SenderKeyDistributionMessage::parse(skdm.serialize()).value()).value();
 
   GroupCipher sender(alice, name), receiver(bob, name);
   std::vector<Bytes> cts;
-  for (int i = 0; i < 6; ++i) cts.push_back(sender.encrypt(b("group " + std::to_string(i))));
+  for (int i = 0; i < 6; ++i) cts.push_back(sender.encrypt(b("group " + std::to_string(i))).value());
   // Baileys' sender uses iterations 0, 2, 4, ...
-  EXPECT_EQ(SenderKeyMessage::parse(cts[1]).getIteration(), 2u);
-  for (int i : {5, 0, 2, 1, 4, 3}) EXPECT_EQ(receiver.decrypt(cts[i]), b("group " + std::to_string(i)));
+  EXPECT_EQ(SenderKeyMessage::parse(cts[1]).value().getIteration(), 2u);
+  for (int i : {5, 0, 2, 1, 4, 3}) EXPECT_EQ(receiver.decrypt(cts[i]).value(), b("group " + std::to_string(i)));
 
   Bytes forged = cts[0];
-  forged[5] ^= 1;
-  EXPECT_THROW(receiver.decrypt(forged), SignalError);  // "Invalid signature!"
+  forged.back() ^= 1;  // in the signature
+  auto bad = receiver.decrypt(forged);
+  ASSERT_FALSE(bad);
+  EXPECT_STREQ(bad.error().what(), "Invalid signature!");
+  forged = cts[0];
+  forged[5] ^= 1;  // in the key id
+  EXPECT_EQ(receiver.decrypt(forged).error().statusCode, 400);
 }

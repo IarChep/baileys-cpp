@@ -1,7 +1,8 @@
 #include "signal/keyhelper.h"
 
+#include <stdexcept>
+
 #include "crypto/cipher.h"
-#include "signal/errors.h"
 
 namespace wa::signal {
 
@@ -16,7 +17,7 @@ uint32_t generateRegistrationId() {
 
 SignedPreKey generateSignedPreKey(const KeyPair& identityKeyPair, uint32_t signedKeyId) {
   if (identityKeyPair.privKey.size() != 32 || identityKeyPair.pubKey.size() != 33)
-    throw SignalError("Invalid argument for identityKeyPair");
+    throw std::invalid_argument("Invalid argument for identityKeyPair");
   KeyPair keyPair = generateKeyPair();
   Bytes sig = calculateSignature(identityKeyPair.privKey, keyPair.pubKey);
   return SignedPreKey{signedKeyId, std::move(keyPair), std::move(sig)};

@@ -83,7 +83,7 @@ TEST(AuthState, LoadsFolderWrittenByBaileys) {
   EXPECT_EQ(decodeString(*keys.getOne(KeyType::LidMapping, "15551234567")), "123456789");
   EXPECT_EQ(decodeStringArray(*keys.getOne(KeyType::DeviceList, "15551234567")), (std::vector<std::string>{"0", "12"}));
   EXPECT_EQ(decodeBuffer(*keys.getOne(KeyType::IdentityKey, "123456789_1.12")).size(), 33u);
-  signal::SessionRecord record = signal::SessionRecord::deserialize(*keys.getOne(KeyType::Session, "bob.1"));
+  signal::SessionRecord record = signal::SessionRecord::deserialize(*keys.getOne(KeyType::Session, "bob.1")).value();
   EXPECT_TRUE(record.haveOpenSession());
   std::filesystem::remove_all(dir);
 }
@@ -221,7 +221,7 @@ TEST(AuthState, BaileysReadsFolderWrittenByCpp) {
       std::string value = *from.state().keys->getOne(type, id);
       // Re-encode through our codecs where we have them.
       if (type == KeyType::PreKey) value = encodeKeyPair(decodeKeyPair(value));
-      if (type == KeyType::Session) value = signal::SessionRecord::deserialize(value).serialize();
+      if (type == KeyType::Session) value = signal::SessionRecord::deserialize(value).value().serialize();
       to.state().keys->setOne(type, id, value);
     }
     std::filesystem::remove_all(src);

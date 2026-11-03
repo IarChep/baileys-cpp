@@ -210,7 +210,7 @@ class VoipCall : public ::testing::Test {
     ASSERT_TRUE(events.waitFor([&] { return events.open; })) << "never reached open";
     std::lock_guard<std::mutex> lk(server.mtx_);
     ASSERT_TRUE(server.clientBundle.has_value());
-    caller.repo.injectE2ESession(FakeWaServer::kJid, *server.clientBundle);
+    caller.repo.injectE2ESession(FakeWaServer::kJid, *server.clientBundle).value();
   }
 
   void TearDown() override {
@@ -248,7 +248,7 @@ class VoipCall : public ::testing::Test {
   BinaryNode incomingOffer(const std::string& callId, const Bytes& callKey, const OfferOpts& o) {
     proto::Message m;
     m.mutable_call()->set_callkey(toStr(callKey));
-    const auto enc = caller.repo.encryptMessage(FakeWaServer::kJid, caller.encode(m));
+    const auto enc = caller.repo.encryptMessage(FakeWaServer::kJid, caller.encode(m)).value();
     Kids kids{node("audio", {{"enc", "opus"}, {"rate", "16000"}})};
     if (o.video) kids.push_back(node("video", {{"enc", "h.264"}, {"dec", "H264"}}));
     kids.push_back(node("net", {{"medium", "3"}}));
@@ -597,7 +597,7 @@ TEST_F(VoipCall, TwoClientsDecryptCallKey) {
   const BinaryNode* enc = binary::getChild(actionOf(offer), "enc");
   ASSERT_TRUE(enc);
   const proto::Message m = BundlePeer::decode(
-      peer.repo.decryptMessage(kSelfLid, binary::attrOr(*enc, "type"), std::get<Bytes>(enc->content)));
+      peer.repo.decryptMessage(kSelfLid, binary::attrOr(*enc, "type"), std::get<Bytes>(enc->content)).value());
   ASSERT_EQ(m.call().callkey().size(), 32u);
   ackOffer(offer, out->id());
   ASSERT_TRUE(media.waitFor([&] { return !media.started.empty(); }));

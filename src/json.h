@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 #include "common.h"
 #include "wa_error.h"
@@ -52,20 +53,32 @@ class Doc {
 [[nodiscard]] Result<int64_t> getInt(yyjson_val* v);  // any JSON number
 [[nodiscard]] Result<bool> getBool(yyjson_val* v);
 
-template <class F>  // f(std::string_view key, yyjson_val* value), in document order
-void forEachMember(yyjson_val* obj, F&& f) {
-  if (!yyjson_is_obj(obj)) return;
+// f(std::string_view key, yyjson_val* value), in document order. When f returns a
+// Result<void>, the walk stops at the first error and returns it.
+template <class F, class R = std::invoke_result_t<F&, std::string_view, yyjson_val*>>
+R forEachMember(yyjson_val* obj, F&& f) {
+  if (!yyjson_is_obj(obj)) return R();
   size_t idx, max;
   yyjson_val *key, *val;
-  yyjson_obj_foreach(obj, idx, max, key, val) { f(std::string_view(yyjson_get_str(key), yyjson_get_len(key)), val); }
+  yyjson_obj_foreach(obj, idx, max, key, val) {
+    const std::string_view k(yyjson_get_str(key), yyjson_get_len(key));
+    if constexpr (std::is_void_v<R>) f(k, val);
+    else if (R r = f(k, val); !r) return r;
+  }
+  return R();
 }
 
-template <class F>  // f(yyjson_val* element)
-void forEachElement(yyjson_val* arr, F&& f) {
-  if (!yyjson_is_arr(arr)) return;
+// f(yyjson_val* element); a Result<void> f stops at the first error, as above.
+template <class F, class R = std::invoke_result_t<F&, yyjson_val*>>
+R forEachElement(yyjson_val* arr, F&& f) {
+  if (!yyjson_is_arr(arr)) return R();
   size_t idx, max;
   yyjson_val* val;
-  yyjson_arr_foreach(arr, idx, max, val) { f(val); }
+  yyjson_arr_foreach(arr, idx, max, val) {
+    if constexpr (std::is_void_v<R>) f(val);
+    else if (R r = f(val); !r) return r;
+  }
+  return R();
 }
 
 // ----------------------------------------------------------------- writing
