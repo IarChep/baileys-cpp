@@ -30,6 +30,19 @@
 
 namespace {
 
+// Runs a call action; a call that ended meanwhile (404) or one in the wrong phase (409)
+// is only worth a line.
+template <class F>
+bool attempt(const std::string& id, F&& f) {
+  try {
+    f();
+    return true;
+  } catch (const wa::WaError& e) {
+    std::cout << id << ": " << e.what() << "\n";
+    return false;
+  }
+}
+
 const char* phaseName(wa::CallPhase p) {
   switch (p) {
     case wa::CallPhase::Calling: return "calling";
@@ -92,7 +105,11 @@ void feedVideo(example::Socket& sock, const std::string& id, const VideoSource& 
       au = std::move(pending.front());  // the camera paces itself; the library sheds overload
       pending.erase(pending.begin());
     }
-    if (!sock.sendCallVideo(id, au, frame)) return;  // the call is over
+    try {
+      sock.sendCallVideo(id, au, frame);
+    } catch (const wa::WaError&) {
+      return;  // the call is over
+    }
     if (!file.empty()) std::this_thread::sleep_until(next += frame);
   }
 }
@@ -114,15 +131,13 @@ class Bot {
         const bool video = c.isVideo.value_or(false);
         std::cout << "incoming " << (video ? "video" : "voice") << " call " << c.id << " from " << c.from << "\n";
         if (dialing_) {
-          (void)sock.rejectCall(c.id, c.from);
+          attempt(c.id, [&] { sock.rejectCall(c.id, c.from); });
           continue;
         }
         attach(sock, c.id);
-        if (auto r = sock.acceptCall(c.id); !r) {
-          std::cout << c.id << ": " << r.error().what() << "\n";
-          continue;
-        }
-        if (!video && !video_.path.empty()) (void)sock.startCallVideo(c.id);  // ask to turn it into video
+        if (!attempt(c.id, [&] { sock.acceptCall(c.id); })) continue;
+        if (!video && !video_.path.empty())  // ask to turn it into video
+          attempt(c.id, [&] { sock.startCallVideo(c.id); });
       }
     });
     sock.ev.on<wa::CallStateChanged>([this](const wa::CallStateChanged& s) {
@@ -141,8 +156,8 @@ class Bot {
       std::cout << v.callId << ": peer video " << (v.state.peerSending ? "on" : "off")
                 << (v.state.upgradeRequested ? ", asks for video" : "") << "\n";
       if (!v.state.upgradeRequested) return;
-      (void)sock.acceptCallVideo(v.callId);
-      if (!video_.path.empty()) (void)sock.startCallVideo(v.callId);
+      if (attempt(v.callId, [&] { sock.acceptCallVideo(v.callId); }) && !video_.path.empty())
+        attempt(v.callId, [&] { sock.startCallVideo(v.callId); });
     });
     sock.ev.on<wa::CallKeyframeRequest>([this](const wa::CallKeyframeRequest& k) {
       std::lock_guard<std::mutex> lk(mu_);
@@ -152,8 +167,11 @@ class Bot {
 
   // Plays the WAV, records the peer, streams and records video.
   void attach(example::Socket& sock, const std::string& id) {
-    (void)sock.setCallAudio(id, wa::wavSource(wav_), wa::wavRecorder("caller-" + id + ".wav"));
-    (void)sock.setCallVideoSink(id, wa::annexBRecorder("peer-" + id + ".h264"));
+    const bool live = attempt(id, [&] {
+      sock.setCallAudio(id, wa::wavSource(wav_), wa::wavRecorder("caller-" + id + ".wav"));
+      sock.setCallVideoSink(id, wa::annexBRecorder("peer-" + id + ".h264"));
+    });
+    if (!live) return;
     if (video_.path.empty()) return;
     auto feed = std::make_shared<Feed>();
     {
@@ -166,18 +184,20 @@ class Bot {
 
   // Dials once the connection is open; the bot stops when that call ends.
   void dial(example::Socket& sock, const std::string& target) {
-    auto id = sock.offerCall(target, {.video = !video_.path.empty()});
-    if (!id) {
-      std::cout << "call failed: " << id.error().what() << "\n";
+    std::string id;
+    try {
+      id = sock.offerCall(target, {.video = !video_.path.empty()});
+    } catch (const wa::WaError& e) {
+      std::cout << "call failed: " << e.what() << "\n";
       example::stop();
       return;
     }
-    std::cout << "calling " << target << " (" << *id << ")\n";
+    std::cout << "calling " << target << " (" << id << ")\n";
     {
       std::lock_guard<std::mutex> lk(mu_);
-      dialed_ = *id;
+      dialed_ = id;
     }
-    attach(sock, *id);
+    attach(sock, id);
   }
 
  private:

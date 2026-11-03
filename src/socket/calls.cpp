@@ -101,9 +101,8 @@ class SocketPort : public voip::CallPort {
   std::shared_ptr<AckSlot> ack_;
 };
 
-std::unexpected<WaError> disabled() { return std::unexpected(WaError("calls disabled: Config::calls.enabled", 412)); }
-std::unexpected<WaError> wrongPhase(const std::string& what, const std::string& callId) {
-  return std::unexpected(WaError("call " + callId + ": cannot " + what + " now", 409));
+[[noreturn]] void wrongPhase(const std::string& what, const std::string& callId) {
+  throw WaError("call " + callId + ": cannot " + what + " now", 409);
 }
 
 }  // namespace
@@ -121,125 +120,66 @@ CallsSocket::~CallsSocket() {
 }
 
 namespace {
-// The live call `callId`, or why there is none.
-std::expected<std::shared_ptr<voip::Call>, WaError> live(const voip::CallEngine* engine, const std::string& callId) {
-  if (!engine) return disabled();
+// The live call `callId`; throws why there is none.
+std::shared_ptr<voip::Call> live(const voip::CallEngine* engine, const std::string& callId) {
+  if (!engine) throw WaError("calls disabled: Config::calls.enabled", 412);
   if (auto c = engine->find(callId)) return c;
-  return std::unexpected(WaError("no live call " + callId, 404));
+  throw WaError("no live call " + callId, 404);
 }
 }  // namespace
 
-std::expected<std::string, WaError> CallsSocket::offerCall(const std::string& target, OfferCallOptions o) {
-  if (!calls_) return disabled();
-  try {  // ponytail: the engine still throws; Part B of the API plan turns it into values
-    return calls_->dial(target, o.video)->id();
-  } catch (const WaError& e) {
-    return std::unexpected(e);
-  }
+std::string CallsSocket::offerCall(const std::string& target, OfferCallOptions o) {
+  if (!calls_) throw WaError("calls disabled: Config::calls.enabled", 412);
+  return calls_->dial(target, o.video)->id();
 }
 
-std::expected<void, WaError> CallsSocket::acceptCall(const std::string& callId) {
-  auto c = live(calls_.get(), callId);
-  if (!c) return std::unexpected(c.error());
-  if (!(*c)->answer()) return wrongPhase("accept", callId);
-  return {};
+void CallsSocket::acceptCall(const std::string& callId) {
+  if (!live(calls_.get(), callId)->answer()) wrongPhase("accept", callId);
 }
 
-std::expected<void, WaError> CallsSocket::rejectCall(const std::string& callId, const std::string& callFrom) {
+void CallsSocket::rejectCall(const std::string& callId, const std::string& callFrom) {
   // only for the call's own peer: a CallUpdate "offer" from someone else reusing the id
   // (the engine ignored it) must not end the tracked call
   auto c = calls_ ? calls_->find(callId) : nullptr;
   if (c && binary::jidDecode(callFrom).user == binary::jidDecode(c->peer()).user) {
-    if (!c->reject()) return wrongPhase("reject", callId);
-    return {};
+    if (!c->reject()) wrongPhase("reject", callId);
+    return;
   }
-  try {
-    MessagesRecvSocket::rejectCall(callId, callFrom);
-  } catch (const WaError& e) {
-    return std::unexpected(e);
-  }
-  return {};
+  MessagesRecvSocket::rejectCall(callId, callFrom);
 }
 
-std::expected<void, WaError> CallsSocket::terminateCall(const std::string& callId) {
+void CallsSocket::terminateCall(const std::string& callId) { live(calls_.get(), callId)->hangup(); }
+
+void CallsSocket::setCallMuted(const std::string& callId, bool muted) { live(calls_.get(), callId)->setMuted(muted); }
+
+void CallsSocket::setCallAudio(const std::string& callId, std::shared_ptr<voip::AudioSource> source,
+                               std::shared_ptr<voip::AudioSink> sink) {
   auto c = live(calls_.get(), callId);
-  if (!c) return std::unexpected(c.error());
-  (*c)->hangup();
-  return {};
+  c->setSource(std::move(source));
+  c->setSink(std::move(sink));
 }
 
-std::expected<void, WaError> CallsSocket::setCallMuted(const std::string& callId, bool muted) {
-  auto c = live(calls_.get(), callId);
-  if (!c) return std::unexpected(c.error());
-  (*c)->setMuted(muted);
-  return {};
+void CallsSocket::setCallVideoSink(const std::string& callId, std::shared_ptr<voip::VideoSink> sink) {
+  live(calls_.get(), callId)->setVideoSink(std::move(sink));
 }
 
-std::expected<void, WaError> CallsSocket::setCallAudio(const std::string& callId,
-                                                       std::shared_ptr<voip::AudioSource> source,
-                                                       std::shared_ptr<voip::AudioSink> sink) {
-  auto c = live(calls_.get(), callId);
-  if (!c) return std::unexpected(c.error());
-  (*c)->setSource(std::move(source));
-  (*c)->setSink(std::move(sink));
-  return {};
+void CallsSocket::startCallVideo(const std::string& callId) { live(calls_.get(), callId)->startVideo(); }
+
+void CallsSocket::stopCallVideo(const std::string& callId) { live(calls_.get(), callId)->stopVideo(); }
+
+void CallsSocket::acceptCallVideo(const std::string& callId) { live(calls_.get(), callId)->acceptVideo(); }
+
+void CallsSocket::rejectCallVideo(const std::string& callId) { live(calls_.get(), callId)->rejectVideo(); }
+
+void CallsSocket::setCallVideoOrientation(const std::string& callId, int quarterTurns) {
+  live(calls_.get(), callId)->setVideoOrientation(quarterTurns);
 }
 
-std::expected<void, WaError> CallsSocket::setCallVideoSink(const std::string& callId,
-                                                           std::shared_ptr<voip::VideoSink> sink) {
-  auto c = live(calls_.get(), callId);
-  if (!c) return std::unexpected(c.error());
-  (*c)->setVideoSink(std::move(sink));
-  return {};
+void CallsSocket::sendCallVideo(const std::string& callId, std::span<const uint8_t> annexB,
+                                std::chrono::microseconds duration) {
+  live(calls_.get(), callId)->sendVideo(annexB, duration);
 }
 
-std::expected<void, WaError> CallsSocket::startCallVideo(const std::string& callId) {
-  auto c = live(calls_.get(), callId);
-  if (!c) return std::unexpected(c.error());
-  (*c)->startVideo();
-  return {};
-}
-
-std::expected<void, WaError> CallsSocket::stopCallVideo(const std::string& callId) {
-  auto c = live(calls_.get(), callId);
-  if (!c) return std::unexpected(c.error());
-  (*c)->stopVideo();
-  return {};
-}
-
-std::expected<void, WaError> CallsSocket::acceptCallVideo(const std::string& callId) {
-  auto c = live(calls_.get(), callId);
-  if (!c) return std::unexpected(c.error());
-  (*c)->acceptVideo();
-  return {};
-}
-
-std::expected<void, WaError> CallsSocket::rejectCallVideo(const std::string& callId) {
-  auto c = live(calls_.get(), callId);
-  if (!c) return std::unexpected(c.error());
-  (*c)->rejectVideo();
-  return {};
-}
-
-std::expected<void, WaError> CallsSocket::setCallVideoOrientation(const std::string& callId, int quarterTurns) {
-  auto c = live(calls_.get(), callId);
-  if (!c) return std::unexpected(c.error());
-  (*c)->setVideoOrientation(quarterTurns);
-  return {};
-}
-
-std::expected<void, WaError> CallsSocket::sendCallVideo(const std::string& callId, std::span<const uint8_t> annexB,
-                                                        std::chrono::microseconds duration) {
-  auto c = live(calls_.get(), callId);
-  if (!c) return std::unexpected(c.error());
-  (*c)->sendVideo(annexB, duration);
-  return {};
-}
-
-std::expected<voip::CallInfo, WaError> CallsSocket::callInfo(const std::string& callId) const {
-  auto c = live(calls_.get(), callId);
-  if (!c) return std::unexpected(c.error());
-  return (*c)->info();
-}
+voip::CallInfo CallsSocket::callInfo(const std::string& callId) const { return live(calls_.get(), callId)->info(); }
 
 }  // namespace wa::socket

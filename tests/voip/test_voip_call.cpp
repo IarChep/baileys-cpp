@@ -84,6 +84,17 @@ struct MediaLog {
 
 // The test's handle on a call: actions through the socket's call API (what is under
 // test), state from the engine's Call (still readable once the call ended).
+// The WaError status `f` threw, 0 when it did not throw.
+template <class F>
+int statusOf(F&& f) {
+  try {
+    f();
+    return 0;
+  } catch (const WaError& e) {
+    return e.statusCode;
+  }
+}
+
 struct TestCall {
   socket::WASocketFull& sock;
   std::shared_ptr<voip::Call> c;
@@ -100,16 +111,16 @@ struct TestCall {
   std::optional<voip::Call::QueuedVideo> takeVideo() { return c->takeVideo(); }
   void requestKeyframe() { c->requestKeyframe(); }
 
-  bool answer() { return sock.acceptCall(id()).has_value(); }
-  bool reject() { return sock.rejectCall(id(), peer()).has_value(); }
-  bool hangup() { return sock.terminateCall(id()).has_value(); }
-  bool startVideo() { return sock.startCallVideo(id()).has_value(); }
-  bool stopVideo() { return sock.stopCallVideo(id()).has_value(); }
-  bool acceptVideo() { return sock.acceptCallVideo(id()).has_value(); }
-  bool rejectVideo() { return sock.rejectCallVideo(id()).has_value(); }
-  bool setVideoOrientation(int q) { return sock.setCallVideoOrientation(id(), q).has_value(); }
+  bool answer() { return !statusOf([&] { sock.acceptCall(id()); }); }
+  bool reject() { return !statusOf([&] { sock.rejectCall(id(), peer()); }); }
+  bool hangup() { return !statusOf([&] { sock.terminateCall(id()); }); }
+  bool startVideo() { return !statusOf([&] { sock.startCallVideo(id()); }); }
+  bool stopVideo() { return !statusOf([&] { sock.stopCallVideo(id()); }); }
+  bool acceptVideo() { return !statusOf([&] { sock.acceptCallVideo(id()); }); }
+  bool rejectVideo() { return !statusOf([&] { sock.rejectCallVideo(id()); }); }
+  bool setVideoOrientation(int q) { return !statusOf([&] { sock.setCallVideoOrientation(id(), q); }); }
   bool sendVideo(std::span<const uint8_t> au, std::chrono::microseconds d) {
-    return sock.sendCallVideo(id(), au, d).has_value();
+    return !statusOf([&] { sock.sendCallVideo(id(), au, d); });
   }
 };
 using CallH = std::shared_ptr<TestCall>;
@@ -291,9 +302,14 @@ class VoipCall : public ::testing::Test {
   }
   // offerCall, its call as a handle
   CallH place(const std::string& target, bool video = false) {
-    auto id = sock->offerCall(target, {.video = video});
-    EXPECT_TRUE(id) << (id ? "" : id.error().what());
-    auto c = id ? sock->callEngine()->find(*id) : nullptr;
+    std::string id;
+    try {
+      id = sock->offerCall(target, {.video = video});
+    } catch (const WaError& e) {
+      ADD_FAILURE() << e.what();
+      return nullptr;
+    }
+    auto c = sock->callEngine()->find(id);
     return c ? std::make_shared<TestCall>(*sock, c) : nullptr;
   }
   std::vector<std::string> endsOf(const std::string& id) {
@@ -489,9 +505,7 @@ TEST_F(VoipCall, ServerErrorAckEndsCall) {
   ASSERT_TRUE(inbox.waitFor([&] { return !inbox.endsOf(call->id()).empty(); }));
   EXPECT_EQ(endsOf(call->id()), std::vector<std::string>{"server:439"});
   EXPECT_EQ(call->phase(), voip::CallPhase::Ended);
-  auto info = sock->callInfo(call->id());
-  ASSERT_FALSE(info);
-  EXPECT_EQ(info.error().statusCode, 404);
+  EXPECT_EQ(statusOf([&] { (void)sock->callInfo(call->id()); }), 404);
 }
 
 TEST_F(VoipCall, VideoStanzaGetsTypedAck) {
@@ -743,25 +757,23 @@ TEST_F(VoipCall, OfferWithAPathForACallIdDropped) {
 
 TEST_F(VoipCall, UnknownCallIdIsAnError) {
   start();
-  auto r = sock->acceptCall("NOPE");
-  ASSERT_FALSE(r);
-  EXPECT_EQ(r.error().statusCode, 404);
-  EXPECT_EQ(sock->terminateCall("NOPE").error().statusCode, 404);
-  EXPECT_EQ(sock->sendCallVideo("NOPE", Bytes{0, 0, 0, 1, 0x65}, 33ms).error().statusCode, 404);
+  EXPECT_EQ(statusOf([&] { sock->acceptCall("NOPE"); }), 404);
+  EXPECT_EQ(statusOf([&] { sock->terminateCall("NOPE"); }), 404);
+  EXPECT_EQ(statusOf([&] { sock->sendCallVideo("NOPE", Bytes{0, 0, 0, 1, 0x65}, 33ms); }), 404);
   // and once it ended
   auto [call, offer] = dial();
   ASSERT_TRUE(call);
   ASSERT_TRUE(call->hangup());
-  EXPECT_EQ(sock->terminateCall(call->id()).error().statusCode, 404);
-  EXPECT_EQ(sock->callInfo(call->id()).error().statusCode, 404);
+  EXPECT_EQ(statusOf([&] { sock->terminateCall(call->id()); }), 404);
+  EXPECT_EQ(statusOf([&] { (void)sock->callInfo(call->id()); }), 404);
   // a wrong phase is not "unknown"
   auto in = ring("CALLW");
   ASSERT_TRUE(in);
   ASSERT_TRUE(in->answer());
-  EXPECT_EQ(sock->acceptCall("CALLW").error().statusCode, 409);
+  EXPECT_EQ(statusOf([&] { sock->acceptCall("CALLW"); }), 409);
   auto [out, offer2] = dial();
   ASSERT_TRUE(out);
-  EXPECT_EQ(sock->acceptCall(out->id()).error().statusCode, 409);
+  EXPECT_EQ(statusOf([&] { sock->acceptCall(out->id()); }), 409);
 }
 
 TEST_F(VoipCall, DisabledSendsNothing) {
@@ -774,8 +786,8 @@ TEST_F(VoipCall, DisabledSendsNothing) {
   })) << "CallUpdate is Baileys' and stays";
   EXPECT_TRUE(server.waitForNode([](const BinaryNode& n) { return isAckFor(n, "call", "OFFER-CALLN"); }));
   EXPECT_FALSE(sent("preaccept", "CALLN", 1s));
-  EXPECT_EQ(sock->acceptCall("CALLN").error().statusCode, 412);
-  EXPECT_EQ(sock->offerCall(kPeerPn).error().statusCode, 412);
+  EXPECT_EQ(statusOf([&] { sock->acceptCall("CALLN"); }), 412);
+  EXPECT_EQ(statusOf([&] { (void)sock->offerCall(kPeerPn); }), 412);
   EXPECT_EQ(sock->callEngine(), nullptr);
   {
     std::lock_guard<std::mutex> lk(server.mtx_);  // the server acks the reject, as WhatsApp does
@@ -784,7 +796,7 @@ TEST_F(VoipCall, DisabledSendsNothing) {
       return node("ack", {{"class", "call"}, {"type", "reject"}, {"id", binary::attrOr(n, "id")}});
     };
   }
-  ASSERT_TRUE(sock->rejectCall("CALLN", kCallerLid)) << "Baileys' rejectCall works without the engine";
+  ASSERT_NO_THROW(sock->rejectCall("CALLN", kCallerLid)) << "Baileys' rejectCall works without the engine";
   EXPECT_TRUE(sent("reject", "CALLN"));
 }
 
@@ -801,12 +813,12 @@ TEST_F(VoipCall, RejectForAnotherCallerLeavesTheCallAlone) {
       return node("ack", {{"class", "call"}, {"type", "reject"}, {"id", binary::attrOr(n, "id")}});
     };
   }
-  ASSERT_TRUE(sock->rejectCall("CALLJ", "55550005555@lid"));
+  ASSERT_NO_THROW(sock->rejectCall("CALLJ", "55550005555@lid"));
   EXPECT_EQ(in->phase(), voip::CallPhase::Ringing);
   auto rej = sent("reject", "CALLJ");
   ASSERT_TRUE(rej);
   EXPECT_EQ(binary::attrOr(*rej, "to"), "55550005555@lid");
-  ASSERT_TRUE(sock->rejectCall("CALLJ", kCallerLid));
+  ASSERT_NO_THROW(sock->rejectCall("CALLJ", kCallerLid));
   EXPECT_EQ(in->phase(), voip::CallPhase::Ended);
 }
 
@@ -816,10 +828,10 @@ TEST_F(VoipCall, ActionsFromListenersDoNotDeadlock) {
   start(opts);
   sock->ev.on<CallUpdate>([this](const CallUpdate& u) {
     for (const auto& c : u.calls)
-      if (c.status == "offer") (void)sock->acceptCall(c.id);
+      if (c.status == "offer") sock->acceptCall(c.id);
   });
   sock->ev.on<voip::CallStateChanged>([this](const voip::CallStateChanged& s) {
-    if (s.phase == voip::CallPhase::Connecting) (void)sock->terminateCall(s.callId);
+    if (s.phase == voip::CallPhase::Connecting) sock->terminateCall(s.callId);
   });
   server.deliver(incomingOffer("CALLT", Bytes(32, 5), {}));
   EXPECT_TRUE(sent("terminate", "CALLT"));

@@ -386,19 +386,21 @@ auto sock = wa::makeWASocket(cfg, auth.state());
 sock->ev.on<wa::CallUpdate>([&](const wa::CallUpdate& u) {  // Baileys' 'call' event
   for (const auto& c : u.calls) {
     if (c.status != "offer") continue;
-    (void)sock->setCallAudio(c.id, wa::voip::wavSource("hello.wav"),  // 16 kHz mono 16-bit
-                             wa::voip::wavRecorder("caller.wav"));
-    if (auto r = sock->acceptCall(c.id); !r) std::cerr << r.error().what() << "\n";
+    try {
+      sock->setCallAudio(c.id, wa::voip::wavSource("hello.wav"),  // 16 kHz mono 16-bit
+                         wa::voip::wavRecorder("caller.wav"));
+      sock->acceptCall(c.id);
+    } catch (const wa::WaError& e) { std::cerr << e.what() << "\n"; }  // e.g. the caller hung up
   }
 });
 sock->ev.on<wa::voip::CallStateChanged>([](const wa::voip::CallStateChanged& s) {
   if (s.phase == wa::voip::CallPhase::Ended) { /* s.reason: hangup, rejected, relay_timeout, server:439, ... */ }
 });
-auto id = sock->offerCall("+15551234567", {.video = false});  // or a PN JID / LID
-if (id) (void)sock->terminateCall(*id);
+std::string id = sock->offerCall("+15551234567", {.video = false});  // or a PN JID / LID
+sock->terminateCall(id);
 ```
 
-Every call method returns `std::expected`: 404 when no live call has that id (unknown
+Every call method throws `wa::WaError` like the rest of the socket: 404 when no live call has that id (unknown
 or already ended), 409 when it does not apply in the call's phase (accepting an outgoing
 call), 412 when calls are disabled. Events, all on `sock->ev` with the call id:
 `CallStateChanged` (Calling, Ringing, Connecting, Active, Ended + reason),
