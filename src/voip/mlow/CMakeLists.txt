@@ -14,18 +14,30 @@ function(baileys_mlow_strict_fp target)
 endfunction()
 
 # Build tool: seed ROMs -> tables.inc. It runs the same math code, so the tables
-# match whatever the codec computes with.
-# ponytail: runs on the build machine; cross builds need a host build of this tool
-# (CMAKE_CROSSCOMPILING), add an imported host executable when a cross target appears.
+# match whatever the codec computes with: strict FP and MLow's own cos, the same
+# bits on every target. It runs on the build machine, so a cross build whose
+# target cannot run there (a phone) hands over a host build of it instead:
+# BAILEYS_MLOW_GEN_TABLES, the mlow_gen_tables of a native build of this tree
+# (or of tables/gen_tables.cpp, math.cpp and range_coder.cpp with strict FP).
+set(BAILEYS_MLOW_GEN_TABLES "" CACHE FILEPATH "A host-built mlow_gen_tables (cross builds)")
 set(_mlow_dir ${CMAKE_CURRENT_SOURCE_DIR})
-add_executable(mlow_gen_tables tables/gen_tables.cpp math.cpp range_coder.cpp)
-baileys_mlow_strict_fp(mlow_gen_tables)
-target_link_libraries(mlow_gen_tables PRIVATE ZLIB::ZLIB)
+if(BAILEYS_MLOW_GEN_TABLES)
+  set(_mlow_gen ${BAILEYS_MLOW_GEN_TABLES})
+  set(_mlow_gen_dep ${BAILEYS_MLOW_GEN_TABLES})
+else()
+  add_executable(mlow_gen_tables tables/gen_tables.cpp math.cpp range_coder.cpp)
+  baileys_mlow_strict_fp(mlow_gen_tables)
+  target_link_libraries(mlow_gen_tables PRIVATE ZLIB::ZLIB)
+  # The target file, not the bare target name: CMake substitutes a target name
+  # in COMMAND only when not cross-compiling (or with an emulator).
+  set(_mlow_gen $<TARGET_FILE:mlow_gen_tables>)
+  set(_mlow_gen_dep mlow_gen_tables)
+endif()
 set(_mlow_seeds ${_mlow_dir}/tables/lsf_seed.bin ${_mlow_dir}/tables/pitch_seed.bin ${_mlow_dir}/tables/cc_seed.bin)
 set(_mlow_inc ${CMAKE_CURRENT_BINARY_DIR}/tables.inc)
 add_custom_command(OUTPUT ${_mlow_inc}
-  COMMAND mlow_gen_tables ${_mlow_seeds} ${_mlow_inc}
-  DEPENDS mlow_gen_tables ${_mlow_seeds}
+  COMMAND ${_mlow_gen} ${_mlow_seeds} ${_mlow_inc}
+  DEPENDS ${_mlow_gen_dep} ${_mlow_seeds}
   COMMENT "Expanding the MLow seed ROMs")
 
 set(_baileys_mlow_src math.cpp range_coder.cpp tables.cpp packet.cpp params_codec.cpp
