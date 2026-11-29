@@ -6,6 +6,7 @@
 #include "binary/node_utils.h"
 #include "common.h"
 #include "wa_error.h"
+#include "wa_proto.h"
 
 namespace wa::socket {
 
@@ -24,6 +25,7 @@ BinaryNode queryElement(USyncProtocol p) {
   switch (p) {
     case USyncProtocol::Devices: return node("devices", {{"version", "2"}});
     case USyncProtocol::Bot: return node("bot", {}, std::vector<BinaryNode>{node("profile", {{"v", "1"}})});
+    case USyncProtocol::Business: return node("business", {}, std::vector<BinaryNode>{node("verified_name")});
     default: return node(protocolName(p));
   }
 }
@@ -127,6 +129,7 @@ const char* protocolName(USyncProtocol p) {
     case USyncProtocol::Bot: return "bot";
     case USyncProtocol::Lid: return "lid";
     case USyncProtocol::Username: return "username";
+    case USyncProtocol::Business: return "business";
   }
   return "";
 }
@@ -181,6 +184,15 @@ std::optional<USyncQueryResult> USyncQuery::parseResult(const BinaryNode& result
       } else if (c.tag == "username" && enabled(USyncProtocol::Username)) {
         binary::assertNodeErrorFree(c);
         if (auto* s = std::get_if<std::string>(&c.content)) item.username = *s;
+      } else if (c.tag == "business" && enabled(USyncProtocol::Business)) {
+        // As decodeMessageNode reads a message's <verified_name>: a certificate whose details name it.
+        const BinaryNode* v = binary::getChild(c, "verified_name");
+        const Bytes* cert = v ? std::get_if<Bytes>(&v->content) : nullptr;
+        proto::VerifiedNameCertificate parsed;
+        proto::VerifiedNameCertificate_Details details;
+        if (cert && parsed.ParseFromArray(cert->data(), static_cast<int>(cert->size())) &&
+            details.ParseFromString(parsed.details()) && !details.verifiedname().empty())
+          item.verifiedName = details.verifiedname();
       }
     }
     out.list.push_back(std::move(item));

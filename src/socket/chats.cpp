@@ -793,6 +793,14 @@ std::vector<USyncResultItem> ChatsSocket::fetchStatus(const std::vector<std::str
   return r ? r->list : std::vector<USyncResultItem>{};
 }
 
+std::vector<USyncResultItem> ChatsSocket::fetchVerifiedNames(const std::vector<std::string>& jids) {
+  USyncQuery q;
+  q.withBusinessProtocol().withMode("full").withContext("background");  // whatsmeow's GetUserInfo
+  for (const auto& j : jids) q.withUser(USyncUser().withId(j));
+  auto r = executeUSyncQuery(q);
+  return r ? r->list : std::vector<USyncResultItem>{};
+}
+
 std::vector<USyncResultItem> ChatsSocket::fetchDisappearingDuration(const std::vector<std::string>& jids) {
   USyncQuery q;
   q.withDisappearingModeProtocol();

@@ -8,6 +8,7 @@
 #include "json.h"
 #include "signal/repository.h"
 #include "socket/usync.h"
+#include "wa_proto.h"
 
 using namespace wa;
 using binary::BinaryNode;
@@ -93,6 +94,44 @@ TEST(USync, BuildsQueryLikeBaileys) {
   EXPECT_EQ(users[1]->attrs.at("jid"), "123@s.whatsapp.net");
   EXPECT_EQ(binary::getChild(*users[1], "lid")->attrs.at("jid"), "9@lid");
   EXPECT_FALSE(binary::getChild(*users[1], "devices"));  // no per-user element
+}
+
+TEST(USync, AsksAndReadsVerifiedNames) {
+  socket::USyncQuery q;
+  q.withBusinessProtocol().withMode("full").withContext("background");
+  q.withUser(socket::USyncUser().withId("15551234567@s.whatsapp.net"));
+  const BinaryNode n = q.toNode("sid-2");
+  const BinaryNode* usync = binary::getChild(n, "usync");
+  ASSERT_TRUE(usync);
+  EXPECT_EQ(usync->attrs.at("mode"), "full");
+  const BinaryNode* business = binary::getChild(*binary::getChild(*usync, "query"), "business");
+  ASSERT_TRUE(business);
+  EXPECT_TRUE(binary::getChild(*business, "verified_name"));
+
+  proto::VerifiedNameCertificate_Details details;
+  details.set_verifiedname("Contoso Pizza");
+  proto::VerifiedNameCertificate cert;
+  cert.set_details(details.SerializeAsString());
+  const std::string blob = cert.SerializeAsString();
+  BinaryNode reply = node(
+      "iq", {{"type", "result"}},
+      std::vector<BinaryNode>{node(
+          "usync", {},
+          std::vector<BinaryNode>{node(
+              "list", {},
+              std::vector<BinaryNode>{
+                  node("user", {{"jid", "15551234567@s.whatsapp.net"}},
+                       std::vector<BinaryNode>{node(
+                           "business", {},
+                           std::vector<BinaryNode>{node("verified_name", {{"v", "1"}}, Bytes(blob.begin(), blob.end()))})}),
+                  node("user", {{"jid", "15550000000@s.whatsapp.net"}},  // a person: no certificate
+                       std::vector<BinaryNode>{node("business")}),
+              })})});
+  auto r = q.parseResult(reply);
+  ASSERT_TRUE(r);
+  ASSERT_EQ(r->list.size(), 2u);
+  EXPECT_EQ(r->list[0].verifiedName, std::optional<std::string>("Contoso Pizza"));
+  EXPECT_FALSE(r->list[1].verifiedName);
 }
 
 TEST(USync, ParsesResult) {
