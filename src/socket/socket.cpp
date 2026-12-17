@@ -35,6 +35,10 @@ std::string generateMdTagPrefix() {
   return std::to_string((b[0] << 8) | b[1]) + "." + std::to_string((b[2] << 8) | b[3]) + "-";
 }
 
+int64_t steadyMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+}
+
 int64_t unixMs() {
   using namespace std::chrono;
   return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
@@ -106,6 +110,7 @@ WASocket::WASocket(auth::Config cfg, auth::AuthState& authState)
 
   // I/O thread callbacks: never let an exception escape.
   ws_->onOpen = [this]() {
+    wsOpenAtMs_ = steadyMs();
     std::lock_guard<std::mutex> lk(noiseMtx_);
     try {
       validateConnectionLocked();
@@ -155,7 +160,18 @@ utils::HttpOptions WASocket::httpOptions() const {
   return http;
 }
 
+WASocket::ConnectTimings WASocket::connectTimings() const {
+  ConnectTimings t;
+  t.tcpTlsMs = ws_ ? ws_->tcpTlsMs.load() : -1;
+  t.upgradeMs = ws_ ? ws_->upgradeMs.load() : -1;
+  t.noiseMs = noiseMs_;
+  t.loginMs = loginMs_;
+  t.totalMs = totalMs_;
+  return t;
+}
+
 void WASocket::connect() {
+  connectAtMs_ = steadyMs();
   worker_ = std::thread([this]() {
     setThreadName("wa-worker");
     log::ThreadSinkScope logScope(&logSink_);
@@ -356,6 +372,7 @@ void WASocket::onFrameLocked(Bytes frame) {
     std::string fstr = finish.SerializeAsString();
     sendFrameLocked(Bytes(fstr.begin(), fstr.end()));
     noise_->finishInit();
+    noiseMs_ = static_cast<int>(steadyMs() - wsOpenAtMs_);
     {
       std::lock_guard<std::mutex> lk(stateMtx_);
       handshakeDone_ = true;
@@ -742,6 +759,7 @@ void WASocket::handlePairSuccess(const BinaryNode& n) {
 
 void WASocket::handleSuccess(const BinaryNode& n) {
   // socket.ts CB:success
+  successAtMs_ = steadyMs();
   try {
     updateServerTimeOffset(n);
     // The passive iq needs nothing of the pre-key check and the digest: asked together they
@@ -762,6 +780,8 @@ void WASocket::handleSuccess(const BinaryNode& n) {
   updateCreds([&](auth::AuthCreds& c) {
     if (c.me) c.me->lid = attr(n, "lid");
   });
+  loginMs_ = static_cast<int>(steadyMs() - successAtMs_);
+  totalMs_ = static_cast<int>(steadyMs() - connectAtMs_);
   ev.emit(ConnectionUpdate{.connection = "open"});
   sendUnifiedSession();
 

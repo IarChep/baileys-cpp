@@ -103,6 +103,13 @@ class WASocket {
 
   // ---- socket.ts API ----
   std::string generateMessageTag();
+  // Where a connection's time went, for the app's log (-1: not reached yet): TCP + TLS
+  // (DNS too), the WebSocket upgrade, the Noise handshake, the login's own queries
+  // (pre-keys, passive, digest), and all of it from connect() to "open".
+  struct ConnectTimings {
+    int tcpTlsMs = -1, upgradeMs = -1, noiseMs = -1, loginMs = -1, totalMs = -1;
+  };
+  ConnectTimings connectTimings() const;
   void sendNode(const binary::BinaryNode& node);
   // Sends `node` (an id is generated if missing) and waits for the stanza with
   // the same id. Throws WaError on timeout (408), connection loss (428) or an
@@ -254,6 +261,9 @@ class WASocket {
   crypto::KeyPair ephemeral_;
   std::string tagPrefix_;
   std::atomic<uint64_t> epoch_{1};
+  // connectTimings(): steady-clock ms of the phases' starts, and what they took.
+  std::atomic<int64_t> connectAtMs_{0}, wsOpenAtMs_{0}, successAtMs_{0};
+  std::atomic<int> noiseMs_{-1}, loginMs_{-1}, totalMs_{-1};
 
   std::mutex noiseMtx_;
   std::unique_ptr<noise::NoiseHandler> noise_;

@@ -242,8 +242,15 @@ void WsClient::run() {
       net::ConnectOptions co;
       co.proxy = opts_.proxy;
       co.tlsCaFile = opts_.tlsCaFile;
+      const auto began = net::Clock::now();
+      auto since = [](net::Clock::time_point t) {
+        return static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(net::Clock::now() - t).count());
+      };
       stream = net::connect(u.host, u.port, u.scheme == "wss", co, deadline);
+      tcpTlsMs = since(began);
+      const auto upgrading = net::Clock::now();
       rx = upgrade(*stream, u, opts_, deadline);
+      upgradeMs = since(upgrading);
     }
     const ScopeExit detach([this] {  // send() stops touching the stream when it goes away
       std::lock_guard<std::mutex> lk(ioMtx_);
