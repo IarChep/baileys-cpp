@@ -208,19 +208,40 @@ class TcpStream final : public Stream {
   int fd_;
 };
 
+// How long one address gets while others are left to try.
+constexpr int kPerAddressMs = 6'000;
+
 std::unique_ptr<Stream> tcpConnect(const std::string& host, uint16_t port, Deadline deadline) {
+  std::vector<sock::Address> addrs = sock::resolve(host, port, sock::Family::Any);
+  // IPv4 first, each address on a share of the deadline: a network whose IPv6
+  // route is dead (a phone's mobile data often) would otherwise hold the whole
+  // deadline on the first address and never reach the IPv4 one.
+  std::stable_partition(addrs.begin(), addrs.end(), [](const sock::Address& a) { return a.family == sock::Family::V4; });
   std::string lastError = "no address";
-  for (const sock::Address& a : sock::resolve(host, port, sock::Family::Any)) {
+  bool timedOut = false;
+  for (size_t i = 0; i < addrs.size(); ++i) {
+    const sock::Address& a = addrs[i];
     const sock::Fd fd = sock::open(a.family);
     if (fd < 0) {
       lastError = sock::errorText(sock::lastError());
+      timedOut = false;
       continue;
     }
     int err = sock::connect(fd, a);
     if (sock::connectPending(err)) {
-      if (!waitFd(fd, true, deadline)) {
+      const Deadline until = i + 1 < addrs.size() ? std::min(deadline, deadlineIn(kPerAddressMs)) : deadline;
+      bool ready;
+      try {
+        ready = waitFd(fd, true, until);
+      } catch (...) {  // cancelled
         sock::close(fd);
-        throw NetError("connecting to " + host + ":" + std::to_string(port) + " timed out");
+        throw;
+      }
+      if (!ready) {
+        sock::close(fd);
+        timedOut = true;
+        if (Clock::now() >= deadline) break;
+        continue;
       }
       err = sock::socketError(fd);
     }
@@ -229,8 +250,10 @@ std::unique_ptr<Stream> tcpConnect(const std::string& host, uint16_t port, Deadl
       return std::make_unique<TcpStream>(fd);
     }
     lastError = sock::errorText(err);
+    timedOut = false;
     sock::close(fd);
   }
+  if (timedOut) throw NetError("connecting to " + host + ":" + std::to_string(port) + " timed out");
   throw NetError("cannot connect to " + host + ":" + std::to_string(port) + ": " + lastError);
 }
 

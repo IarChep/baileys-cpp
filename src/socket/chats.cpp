@@ -1,6 +1,7 @@
 #include "socket/chats.h"
 
 #include <algorithm>
+#include <future>
 
 #include "binary/jid.h"
 #include "binary/node_utils.h"
@@ -166,22 +167,23 @@ void ChatsSocket::onConnectionUpdate(const ConnectionUpdate& u) {
 }
 
 void ChatsSocket::executeInitQueries() {
-  // fetchProps, fetchBlocklist, fetchPrivacySettings (Promise.all in Baileys)
-  try {
-    fetchProps();
-  } catch (const std::exception& e) {
-    log::warn(std::string("init queries (props): ") + e.what());
-  }
-  try {
-    fetchBlocklist();
-  } catch (const std::exception& e) {
-    log::warn(std::string("init queries (blocklist): ") + e.what());
-  }
-  try {
-    fetchPrivacySettings();
-  } catch (const std::exception& e) {
-    log::warn(std::string("init queries (privacy): ") + e.what());
-  }
+  // fetchProps, fetchBlocklist, fetchPrivacySettings (Promise.all in Baileys):
+  // really together - one round trip, not three, and the worker is held for that.
+  auto run = [](const char* what, auto&& fn) {
+    return std::async(std::launch::async, [what, fn]() {
+      try {
+        fn();
+      } catch (const std::exception& e) {
+        log::warn(std::string("init queries (") + what + "): " + e.what());
+      }
+    });
+  };
+  std::future<void> props = run("props", [this]() { fetchProps(); });
+  std::future<void> blocklist = run("blocklist", [this]() { fetchBlocklist(); });
+  std::future<void> privacy = run("privacy", [this]() { fetchPrivacySettings(); });
+  props.wait();
+  blocklist.wait();
+  privacy.wait();
 }
 
 // ============================================================== messages + history

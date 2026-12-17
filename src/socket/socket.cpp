@@ -3,6 +3,7 @@
 #include <math.h>  // ::llround: older libstdc++ builds lack std::llround
 #include <cctype>
 #include <cstdio>
+#include <future>
 
 #include "auth/prekeys.h"
 #include "auth/validate_connection.h"
@@ -743,13 +744,18 @@ void WASocket::handleSuccess(const BinaryNode& n) {
   // socket.ts CB:success
   try {
     updateServerTimeOffset(n);
-    uploadPreKeysToServerIfRequired();
-    sendPassiveIq("active");
+    // The passive iq needs nothing of the pre-key check and the digest: asked together they
+    // cost two round trips instead of three, which shows on a slow link where "open" waits
+    // for all of them. The pre-keys stay on this thread: their creds update is persisted
+    // inline only from the worker.
+    std::future<void> passive = std::async(std::launch::async, [this]() { sendPassiveIq("active"); });
+    uploadPreKeysToServerIfRequired();  // handles its own errors
     try {
       digestKeyBundle();
     } catch (const std::exception& e) {
       logError("failed to run digest after login", e);
     }
+    passive.get();
   } catch (const std::exception& e) {
     logError("failed to send initial passive iq", e);
   }

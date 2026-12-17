@@ -7,7 +7,11 @@
 #include <psa/crypto.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
+#include <filesystem>
+#include <map>
+#include <memory>
 #include <mutex>
 
 #include "crypto/cipher.h"
@@ -34,6 +38,45 @@ int randomCallback(void*, unsigned char* out, size_t len) {
   return 0;
 }
 
+// The CA bundle, parsed once and shared by every TLS connection. A bundle of ~140
+// certificates takes a phone's CPU hundreds of ms to parse, and the WebSocket and
+// each download parsed it again; on a slow link the connect should wait for the
+// network only. Read-only after parsing, so connections may verify against it at
+// once. Keyed by the PEM text or by the file's path and time, so a bundle replaced
+// on disk is read again.
+struct CaChain {
+  CaChain() { mbedtls_x509_crt_init(&crt); }
+  ~CaChain() { mbedtls_x509_crt_free(&crt); }
+  CaChain(const CaChain&) = delete;
+  CaChain& operator=(const CaChain&) = delete;
+  mbedtls_x509_crt crt;
+};
+
+std::shared_ptr<const CaChain> loadCaChain(const std::string& caFile) {
+  static std::mutex mtx;
+  static std::map<std::string, std::shared_ptr<const CaChain>> cache;
+  const bool pem = caFile.rfind("-----BEGIN", 0) == 0;
+  std::string key = caFile;
+  if (!pem) {
+    std::error_code ec;
+    const auto t = std::filesystem::last_write_time(caFile, ec);
+    if (!ec)
+      key += "|" + std::to_string(static_cast<long long>(
+                       std::chrono::duration_cast<std::chrono::milliseconds>(t.time_since_epoch()).count()));
+  }
+  std::lock_guard<std::mutex> lk(mtx);
+  if (auto it = cache.find(key); it != cache.end()) return it->second;
+  auto chain = std::make_shared<CaChain>();
+  int rc;
+  if (pem)  // PEM text; the length includes the NUL
+    rc = mbedtls_x509_crt_parse(&chain->crt, reinterpret_cast<const unsigned char*>(caFile.c_str()), caFile.size() + 1);
+  else rc = mbedtls_x509_crt_parse_file(&chain->crt, caFile.c_str());
+  // > 0: some certificates of a system bundle did not parse; fine while at least one did.
+  if (rc < 0 || chain->crt.version == 0) throw NetError("cannot load TLS CA bundle " + caFile + ": " + mbedError(rc));
+  cache[key] = chain;
+  return chain;
+}
+
 class TlsStream final : public Stream {
  public:
   TlsStream(std::unique_ptr<Stream> inner, const std::string& host, const std::string& caFile, Deadline deadline)
@@ -41,7 +84,6 @@ class TlsStream final : public Stream {
     initPsaOnce();
     mbedtls_ssl_init(&ssl_);
     mbedtls_ssl_config_init(&conf_);
-    mbedtls_x509_crt_init(&ca_);
     try {
       setup(host, caFile);
       handshake(host, deadline);
@@ -118,13 +160,8 @@ class TlsStream final : public Stream {
     if (caFile == "NONE") {
       mbedtls_ssl_conf_authmode(&conf_, MBEDTLS_SSL_VERIFY_NONE);
     } else {
-      if (caFile.rfind("-----BEGIN", 0) == 0)  // PEM text; the length includes the NUL
-        rc = mbedtls_x509_crt_parse(&ca_, reinterpret_cast<const unsigned char*>(caFile.c_str()), caFile.size() + 1);
-      else rc = mbedtls_x509_crt_parse_file(&ca_, caFile.c_str());
-      // > 0: some certificates of a system bundle did not parse; fine while
-      // at least one did.
-      if (rc < 0 || ca_.version == 0) throw NetError("cannot load TLS CA bundle " + caFile + ": " + mbedError(rc));
-      mbedtls_ssl_conf_ca_chain(&conf_, &ca_, nullptr);
+      ca_ = loadCaChain(caFile);
+      mbedtls_ssl_conf_ca_chain(&conf_, const_cast<mbedtls_x509_crt*>(&ca_->crt), nullptr);
       // An IP address may not go into SNI (RFC 6066 3), and mbedTLS matches
       // names only through the SNI host name: for IPs the chain is checked
       // in the handshake and the address after it (verifyIpHost).
@@ -146,7 +183,8 @@ class TlsStream final : public Stream {
   void verifyIpHost(const std::string& host) {
     const mbedtls_x509_crt* peer = mbedtls_ssl_get_peer_cert(&ssl_);
     uint32_t flags = 0;
-    const int rc = peer ? mbedtls_x509_crt_verify(const_cast<mbedtls_x509_crt*>(peer), &ca_, nullptr, host.c_str(),
+    const int rc = peer ? mbedtls_x509_crt_verify(const_cast<mbedtls_x509_crt*>(peer),
+                                                  const_cast<mbedtls_x509_crt*>(&ca_->crt), nullptr, host.c_str(),
                                                   &flags, nullptr, nullptr)
                         : -1;
     if (rc == 0) return;
@@ -212,13 +250,12 @@ class TlsStream final : public Stream {
   void release() {
     mbedtls_ssl_free(&ssl_);
     mbedtls_ssl_config_free(&conf_);
-    mbedtls_x509_crt_free(&ca_);
   }
 
   std::unique_ptr<Stream> inner_;
   mbedtls_ssl_context ssl_;
   mbedtls_ssl_config conf_;
-  mbedtls_x509_crt ca_;
+  std::shared_ptr<const CaChain> ca_;  // null when verification is off
   size_t pendingLen_ = 0;  // length of a buffered record still being flushed
   bool verifyIp_ = false;  // IP host: name checked after the handshake
 };
