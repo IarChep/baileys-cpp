@@ -109,6 +109,7 @@ class WASocket {
   // connect() to "open".
   struct ConnectTimings {
     int dnsMs = -1, tcpMs = -1, tlsMs = -1, upgradeMs = -1, noiseMs = -1, loginMs = -1, totalMs = -1;
+    int attempts = 0;  // connects started before this one stood (more than 1: a stalled one was repeated)
   };
   ConnectTimings connectTimings() const;
   void sendNode(const binary::BinaryNode& node);

@@ -245,15 +245,34 @@ void WsClient::run() {
       auto since = [](net::Clock::time_point t) {
         return static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(net::Clock::now() - t).count());
       };
-      net::ConnectOptions::Times times;
-      co.times = &times;
-      stream = net::connect(u.host, u.port, u.scheme == "wss", co, deadline);
-      dnsMs = times.dnsMs;
-      tcpMs = times.tcpMs;
-      tlsMs = times.tlsMs;
-      const auto upgrading = net::Clock::now();
-      rx = upgrade(*stream, u, opts_, deadline);
-      upgradeMs = since(upgrading);
+      // A mobile link now and then stalls one step (a DNS answer, the TLS handshake, the upgrade)
+      // for 4-9 s - a lost packet and its slow retransmission - where the whole connect takes
+      // about 1.5 s. The first two tries are given up after kTryMs and begun again on a new
+      // connection (a new TCP connection does not wait for the old one's retransmits); the last
+      // has what is left of the deadline, so a slow but working link is not made worse.
+      constexpr int kTryMs[] = {5'000, 6'000};
+      for (int attempt = 0;; ++attempt) {
+        attempts = attempt + 1;
+        const bool last = attempt >= 2;
+        const net::Deadline until = last ? deadline : std::min(deadline, net::deadlineIn(kTryMs[attempt]));
+        net::ConnectOptions::Times times;
+        co.times = &times;
+        try {
+          stream = net::connect(u.host, u.port, u.scheme == "wss", co, until);
+          dnsMs = times.dnsMs;
+          tcpMs = times.tcpMs;
+          tlsMs = times.tlsMs;
+          const auto upgrading = net::Clock::now();
+          rx = upgrade(*stream, u, opts_, until);
+          upgradeMs = since(upgrading);
+          break;
+        } catch (const net::NetError& e) {
+          const bool timedOut = std::string(e.what()).find("timed out") != std::string::npos;
+          if (last || stop_ || !timedOut || net::Clock::now() >= deadline) throw;
+          stream.reset();
+          log::info(std::string("WebSocket connect stalled (") + e.what() + "), trying again");
+        }
+      }
     }
     const ScopeExit detach([this] {  // send() stops touching the stream when it goes away
       std::lock_guard<std::mutex> lk(ioMtx_);

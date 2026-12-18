@@ -562,6 +562,58 @@ TEST(Net, ProxyFailuresAreReported) {
   EXPECT_NE(get(s.url("/length"), o).error.find("unsupported proxy scheme"), std::string::npos);
 }
 
+// ============================================================ address hints and stalls
+
+// A remembered address is dialled without asking DNS (a name that cannot resolve still connects);
+// only an address is accepted as a hint.
+TEST(Net, AddressHintSkipsDns) {
+  TcpServer s([](int) {});
+  net::setAddressHint("hinted.invalid", "127.0.0.1");
+  net::setAddressHint("bad.invalid", "not an address");
+  net::setAddressHint("bad.invalid", "hinted.invalid");
+  EXPECT_EQ(net::addressHint("bad.invalid"), "");
+  net::ConnectOptions::Times t;
+  net::ConnectOptions co;
+  co.times = &t;
+  auto st = net::connect("hinted.invalid", s.port(), false, co, net::deadlineIn(5000));
+  ASSERT_TRUE(st != nullptr);
+  EXPECT_EQ(t.dnsMs, 0);
+  EXPECT_EQ(net::addressHint("hinted.invalid"), "127.0.0.1");
+}
+
+// A remembered address that does not answer gives way to the lookup, and what answers is remembered.
+TEST(Net, DeadAddressHintFallsBackToDns) {
+  TcpServer s([](int) {});
+  net::setAddressHint("localhost", "127.0.0.9");  // nothing listens there
+  net::ConnectOptions::Times t;
+  net::ConnectOptions co;
+  co.times = &t;
+  auto st = net::connect("localhost", s.port(), false, co, net::deadlineIn(15000));
+  ASSERT_TRUE(st != nullptr);
+  EXPECT_GE(t.dnsMs, 0);
+  EXPECT_EQ(net::addressHint("localhost"), "127.0.0.1");
+}
+
+// A server that accepts and never answers the upgrade: the connect is begun again on a new
+// connection (kTryMs), not waited on until the deadline.
+TEST(Net, StalledWebSocketConnectIsTriedAgain) {
+  TcpServer silent([](int fd) {
+    char b;
+    while (::recv(fd, &b, 1, 0) > 0) {  // reads the request, answers nothing, holds the connection
+    }
+  });
+  socket::WsOptions o;
+  o.connectTimeoutMs = 12000;
+  socket::WsClient ws("ws://127.0.0.1:" + std::to_string(silent.port()) + "/", o);
+  WsProbe probe;
+  probe.attach(ws);
+  ws.connect();
+  ASSERT_TRUE(probe.waitFor([&] { return probe.closed; }, 40000));
+  EXPECT_FALSE(probe.opened);
+  EXPECT_GE(ws.attempts.load(), 2);
+  EXPECT_GE(silent.connections(), 2);
+}
+
 // ============================================================ WebSocket
 
 TEST(Net, WebSocketEchoPlainAndTls) {

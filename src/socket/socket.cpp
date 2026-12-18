@@ -169,6 +169,7 @@ WASocket::ConnectTimings WASocket::connectTimings() const {
   t.noiseMs = noiseMs_;
   t.loginMs = loginMs_;
   t.totalMs = totalMs_;
+  t.attempts = ws_ ? ws_->attempts.load() : 0;
   return t;
 }
 

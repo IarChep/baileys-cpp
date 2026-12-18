@@ -111,6 +111,13 @@ struct ConnectOptions {
   Times* times = nullptr;
 };
 
+// The address a host answered on last time, as text ("" none). A DNS lookup on a mobile link
+// sometimes stalls for 4-5 s, so tcpConnect tries this address first - without asking DNS - and
+// resolves only when it does not answer. Kept for the process; an app that wants it across starts
+// saves addressHint() after a connect and hands it back with setAddressHint() before the next one.
+[[nodiscard]] std::string addressHint(const std::string& host);
+void setAddressHint(const std::string& host, const std::string& ip);
+
 // Opens a stream to host:port, through opts.proxy when set, with TLS on top
 // when `tls` (SNI + certificate and host name verification). Throws NetError.
 [[nodiscard]] std::unique_ptr<Stream> connect(const std::string& host, uint16_t port, bool tls,
