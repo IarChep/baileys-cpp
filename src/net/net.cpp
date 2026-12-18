@@ -211,8 +211,16 @@ class TcpStream final : public Stream {
 // How long one address gets while others are left to try.
 constexpr int kPerAddressMs = 6'000;
 
-std::unique_ptr<Stream> tcpConnect(const std::string& host, uint16_t port, Deadline deadline) {
+int msSince(Clock::time_point t) {
+  return static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t).count());
+}
+
+std::unique_ptr<Stream> tcpConnect(const std::string& host, uint16_t port, Deadline deadline,
+                                   ConnectOptions::Times* times = nullptr) {
+  const auto began = Clock::now();
   std::vector<sock::Address> addrs = sock::resolve(host, port, sock::Family::Any);
+  if (times) times->dnsMs = msSince(began);
+  const auto dialing = Clock::now();
   // IPv4 first, each address on a share of the deadline: a network whose IPv6
   // route is dead (a phone's mobile data often) would otherwise hold the whole
   // deadline on the first address and never reach the IPv4 one.
@@ -247,6 +255,7 @@ std::unique_ptr<Stream> tcpConnect(const std::string& host, uint16_t port, Deadl
     }
     if (err == 0) {
       sock::setNoDelay(fd);
+      if (times) times->tcpMs = msSince(dialing);
       return std::make_unique<TcpStream>(fd);
     }
     lastError = sock::errorText(err);
@@ -398,7 +407,7 @@ std::unique_ptr<Stream> connect(const std::string& host, uint16_t port, bool tls
                                 Deadline deadline) {
   std::unique_ptr<Stream> s;
   if (opts.proxy.empty()) {
-    s = tcpConnect(host, port, deadline);
+    s = tcpConnect(host, port, deadline, opts.times);
   } else {
     const Url proxy = parseUrl(opts.proxy);
     static const char* kSchemes[] = {"http", "https", "socks", "socks5", "socks5h", "socks4", "socks4a"};
@@ -418,7 +427,11 @@ std::unique_ptr<Stream> connect(const std::string& host, uint16_t port, bool tls
       throw NetError("unsupported proxy scheme: " + proxy.scheme);
     }
   }
-  if (tls) s = startTls(std::move(s), host, resolveTlsCaFile(opts.tlsCaFile), deadline);
+  if (tls) {
+    const auto handshaking = Clock::now();
+    s = startTls(std::move(s), host, resolveTlsCaFile(opts.tlsCaFile), deadline);
+    if (opts.times) opts.times->tlsMs = msSince(handshaking);
+  }
   return s;
 }
 

@@ -103,11 +103,12 @@ class WASocket {
 
   // ---- socket.ts API ----
   std::string generateMessageTag();
-  // Where a connection's time went, for the app's log (-1: not reached yet): TCP + TLS
-  // (DNS too), the WebSocket upgrade, the Noise handshake, the login's own queries
-  // (pre-keys, passive, digest), and all of it from connect() to "open".
+  // Where a connection's time went, for the app's log (-1: not reached yet): the DNS lookup,
+  // the TCP connect, the TLS handshake, the WebSocket upgrade, the Noise handshake, the login's
+  // own query (passive; the pre-key check and the digest follow "open"), and all of it from
+  // connect() to "open".
   struct ConnectTimings {
-    int tcpTlsMs = -1, upgradeMs = -1, noiseMs = -1, loginMs = -1, totalMs = -1;
+    int dnsMs = -1, tcpMs = -1, tlsMs = -1, upgradeMs = -1, noiseMs = -1, loginMs = -1, totalMs = -1;
   };
   ConnectTimings connectTimings() const;
   void sendNode(const binary::BinaryNode& node);

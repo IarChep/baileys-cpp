@@ -242,12 +242,15 @@ void WsClient::run() {
       net::ConnectOptions co;
       co.proxy = opts_.proxy;
       co.tlsCaFile = opts_.tlsCaFile;
-      const auto began = net::Clock::now();
       auto since = [](net::Clock::time_point t) {
         return static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(net::Clock::now() - t).count());
       };
+      net::ConnectOptions::Times times;
+      co.times = &times;
       stream = net::connect(u.host, u.port, u.scheme == "wss", co, deadline);
-      tcpTlsMs = since(began);
+      dnsMs = times.dnsMs;
+      tcpMs = times.tcpMs;
+      tlsMs = times.tlsMs;
       const auto upgrading = net::Clock::now();
       rx = upgrade(*stream, u, opts_, deadline);
       upgradeMs = since(upgrading);

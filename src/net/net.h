@@ -103,6 +103,12 @@ struct ConnectOptions {
   // CA bundle for TLS (see resolveTlsCaFile), used for the target and for an
   // https:// proxy. Empty = system bundle.
   std::string tlsCaFile;
+  // Filled when set, for the app's log: the DNS lookup, the TCP connect and the TLS handshake of
+  // this call (-1: not reached). On a slow link they tell which of the three is the long one.
+  struct Times {
+    int dnsMs = -1, tcpMs = -1, tlsMs = -1;
+  };
+  Times* times = nullptr;
 };
 
 // Opens a stream to host:port, through opts.proxy when set, with TLS on top

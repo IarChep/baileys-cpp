@@ -52,10 +52,9 @@ class WsClient {
   void connect();
   void send(const Bytes& data);  // one BINARY frame; dropped unless open
   [[nodiscard]] bool isOpen() const noexcept;
-  // How long the connect took, for the app's log: TCP + TLS (the DNS lookup too),
-  // then the WebSocket upgrade. -1 until reached.
-  std::atomic<int> tcpTlsMs{-1};
-  std::atomic<int> upgradeMs{-1};
+  // How long the connect took, for the app's log: the DNS lookup, the TCP connect, the TLS
+  // handshake, then the WebSocket upgrade. -1 until reached.
+  std::atomic<int> dnsMs{-1}, tcpMs{-1}, tlsMs{-1}, upgradeMs{-1};
   // Sends a close frame (1000), waits briefly for the server's, and joins
   // the I/O thread.
   void close();

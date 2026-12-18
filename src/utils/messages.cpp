@@ -160,8 +160,9 @@ proto::Message prepareWAMessageMedia(const MediaMessageInput& in, const MediaTyp
   const FieldDescriptor* field = fieldByJsonName(m, mediaType + "Message");
   if (!field) throw WaError("Invalid media type: " + mediaType, 400);
 
-  // media from a URL is uploaded once per cache lifetime (mediaCache)
-  const std::string cacheKey = !in.media.url.empty() && opts.mediaCache ? mediaType + ":" + in.media.url : "";
+  // media from a URL, or with a caller's cacheKey, is uploaded once per cache lifetime (mediaCache)
+  const std::string cacheSource = !in.cacheKey.empty() ? "key:" + in.cacheKey : in.media.url;
+  const std::string cacheKey = !cacheSource.empty() && opts.mediaCache ? mediaType + ":" + cacheSource : "";
   bool cacheHit = false;
   if (!cacheKey.empty()) {
     if (auto cached = opts.mediaCache->get(cacheKey);

@@ -105,6 +105,11 @@ struct MediaMessageInput {
   bool ptv = false;                 // video: round video note
   std::optional<Bytes> waveform;    // voice notes
   bool isAnimated = false;          // stickers
+  // For media that is not a URL (a local file): what the upload is remembered by in
+  // MessageGenerationOptions::mediaCache, so that sending it again - after the connection
+  // dropped once it was uploaded - reuses the upload. Empty: no caching (URL media is keyed by
+  // its URL). The caller makes it change when the content does (path, size, time).
+  std::string cacheKey;
 };
 
 struct MediaUploadResult {
