@@ -92,18 +92,24 @@ TEST(E2E, PairThenReloginFromDisk) {
     sock.ev.on<socket::CredsUpdate>([&](const socket::CredsUpdate&) { auth.saveCreds(); });
     sock.ev.on<socket::ConnectionUpdate>(std::ref(up));
     sock.connect();
-    // "open" is emitted after pre-keys, passive/active and digest are done.
+    // "open" is emitted after pre-keys and passive/active are done; the digest follows it.
     // The first login writes 812 pre-key files, each synced to disk, which a
     // busy disk (a parallel ctest right after a build) can stretch past 10 s.
     EXPECT_TRUE(up.waitFor([&] { return up.open; }, 60s)) << "relogin never reached open";
     EXPECT_TRUE(up.qrs.empty());  // no QR on relogin
     EXPECT_EQ(sock.creds().me->lid, std::optional<std::string>("123456789@lid"));
+    // The digest is asked right after "open", on the worker: before the socket goes.
+    EXPECT_TRUE(up.waitFor(
+        [&] {
+          std::lock_guard<std::mutex> lk(server.mtx_);
+          return server.gotDigest;
+        },
+        10s));
   }
   // Server said 0 pre-keys -> INITIAL_PREKEY_COUNT uploaded and persisted.
   {
     std::lock_guard<std::mutex> lk(server.mtx_);
     EXPECT_EQ(server.uploadedPreKeys, socket::kInitialPreKeyCount);
-    EXPECT_TRUE(server.gotDigest);
   }
   auth::MultiFileAuthState reread(folder);
   EXPECT_EQ(reread.state().creds.nextPreKeyId, socket::kInitialPreKeyCount + 1);
@@ -2342,6 +2348,16 @@ TEST(E2E, MediaCacheUploadsUrlMediaOnce) {
   (void)utils::prepareWAMessageMedia(local, "image", opts);
   (void)utils::prepareWAMessageMedia(local, "image", opts);
   EXPECT_EQ(uploads, 3);
+  // A local file with the caller's cacheKey is: sent again after a dropped connection, it is not
+  // uploaded again; a changed file (another key) is.
+  local.cacheKey = "file:/photos/a.bmp|1024|1000";
+  const proto::Message c1 = utils::prepareWAMessageMedia(local, "image", opts);
+  const proto::Message c2 = utils::prepareWAMessageMedia(local, "image", opts);
+  EXPECT_EQ(uploads, 4);
+  EXPECT_EQ(c1.imagemessage().mediakey(), c2.imagemessage().mediakey());
+  local.cacheKey = "file:/photos/a.bmp|1024|2000";
+  (void)utils::prepareWAMessageMedia(local, "image", opts);
+  EXPECT_EQ(uploads, 5);
 }
 
 // Config::agent (WebSocket proxy), fetchAgent (HTTP proxy) and

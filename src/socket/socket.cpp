@@ -3,6 +3,7 @@
 #include <math.h>  // ::llround: older libstdc++ builds lack std::llround
 #include <cctype>
 #include <cstdio>
+#include <future>
 
 #include "auth/prekeys.h"
 #include "auth/validate_connection.h"
@@ -32,6 +33,10 @@ constexpr uint8_t kNoiseWaHeader[] = {87, 65, 6, 3};
 std::string generateMdTagPrefix() {
   Bytes b = crypto::randomBytes(4);
   return std::to_string((b[0] << 8) | b[1]) + "." + std::to_string((b[2] << 8) | b[3]) + "-";
+}
+
+int64_t steadyMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
 }
 
 int64_t unixMs() {
@@ -105,6 +110,7 @@ WASocket::WASocket(auth::Config cfg, auth::AuthState& authState)
 
   // I/O thread callbacks: never let an exception escape.
   ws_->onOpen = [this]() {
+    wsOpenAtMs_ = steadyMs();
     std::lock_guard<std::mutex> lk(noiseMtx_);
     try {
       validateConnectionLocked();
@@ -154,7 +160,21 @@ utils::HttpOptions WASocket::httpOptions() const {
   return http;
 }
 
+WASocket::ConnectTimings WASocket::connectTimings() const {
+  ConnectTimings t;
+  t.dnsMs = ws_ ? ws_->dnsMs.load() : -1;
+  t.tcpMs = ws_ ? ws_->tcpMs.load() : -1;
+  t.tlsMs = ws_ ? ws_->tlsMs.load() : -1;
+  t.upgradeMs = ws_ ? ws_->upgradeMs.load() : -1;
+  t.noiseMs = noiseMs_;
+  t.loginMs = loginMs_;
+  t.totalMs = totalMs_;
+  t.attempts = ws_ ? ws_->attempts.load() : 0;
+  return t;
+}
+
 void WASocket::connect() {
+  connectAtMs_ = steadyMs();
   worker_ = std::thread([this]() {
     setThreadName("wa-worker");
     log::ThreadSinkScope logScope(&logSink_);
@@ -355,6 +375,7 @@ void WASocket::onFrameLocked(Bytes frame) {
     std::string fstr = finish.SerializeAsString();
     sendFrameLocked(Bytes(fstr.begin(), fstr.end()));
     noise_->finishInit();
+    noiseMs_ = static_cast<int>(steadyMs() - wsOpenAtMs_);
     {
       std::lock_guard<std::mutex> lk(stateMtx_);
       handshakeDone_ = true;
@@ -741,23 +762,33 @@ void WASocket::handlePairSuccess(const BinaryNode& n) {
 
 void WASocket::handleSuccess(const BinaryNode& n) {
   // socket.ts CB:success
+  successAtMs_ = steadyMs();
   try {
     updateServerTimeOffset(n);
-    uploadPreKeysToServerIfRequired();
-    sendPassiveIq("active");
-    try {
-      digestKeyBundle();
-    } catch (const std::exception& e) {
-      logError("failed to run digest after login", e);
-    }
+    // The passive iq needs nothing of the pre-key check: asked together they cost one round trip
+    // instead of two, which shows on a slow link where "open" waits for both. The pre-keys stay on
+    // this thread: their creds update is persisted inline only from the worker.
+    std::future<void> passive = std::async(std::launch::async, [this]() { sendPassiveIq("active"); });
+    uploadPreKeysToServerIfRequired();  // handles its own errors
+    passive.get();
   } catch (const std::exception& e) {
     logError("failed to send initial passive iq", e);
   }
   updateCreds([&](auth::AuthCreds& c) {
     if (c.me) c.me->lid = attr(n, "lid");
   });
+  loginMs_ = static_cast<int>(steadyMs() - successAtMs_);
+  totalMs_ = static_cast<int>(steadyMs() - connectAtMs_);
   ev.emit(ConnectionUpdate{.connection = "open"});
   sendUnifiedSession();
+  // The digest only checks the server's key bundle: a round trip that "open" no longer waits for.
+  post([this]() {
+    try {
+      digestKeyBundle();
+    } catch (const std::exception& e) {
+      logError("failed to run digest after login", e);
+    }
+  });
 
   const std::optional<auth::Me> me = user();
   if (auto lid = attr(n, "lid"); lid && me && !me->id.empty()) {

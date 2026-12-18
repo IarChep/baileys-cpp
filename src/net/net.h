@@ -103,7 +103,20 @@ struct ConnectOptions {
   // CA bundle for TLS (see resolveTlsCaFile), used for the target and for an
   // https:// proxy. Empty = system bundle.
   std::string tlsCaFile;
+  // Filled when set, for the app's log: the DNS lookup, the TCP connect and the TLS handshake of
+  // this call (-1: not reached). On a slow link they tell which of the three is the long one.
+  struct Times {
+    int dnsMs = -1, tcpMs = -1, tlsMs = -1;
+  };
+  Times* times = nullptr;
 };
+
+// The address a host answered on last time, as text ("" none). A DNS lookup on a mobile link
+// sometimes stalls for 4-5 s, so tcpConnect tries this address first - without asking DNS - and
+// resolves only when it does not answer. Kept for the process; an app that wants it across starts
+// saves addressHint() after a connect and hands it back with setAddressHint() before the next one.
+[[nodiscard]] std::string addressHint(const std::string& host);
+void setAddressHint(const std::string& host, const std::string& ip);
 
 // Opens a stream to host:port, through opts.proxy when set, with TLS on top
 // when `tls` (SNI + certificate and host name verification). Throws NetError.
