@@ -63,7 +63,7 @@ std::shared_ptr<const CaChain> loadCaChain(const std::string& caFile) {
     std::error_code ec, ec2;
     const auto time = std::filesystem::last_write_time(caFile, ec);
     const auto size = std::filesystem::file_size(caFile, ec2);
-    if (!ec && !ec2) stamp = std::to_string(size) + "|" + std::to_string(time.time_since_epoch().count());
+    if (!ec && !ec2) stamp = std::to_string(size) + "|" + std::to_string(static_cast<long long>(time.time_since_epoch().count()));
   }
   std::lock_guard<std::mutex> lk(mtx);
   if (auto it = cache.find(caFile); it != cache.end() && it->second.stamp == stamp) return it->second.chain;
