@@ -60,6 +60,8 @@ class ChatsSocket : public WASocket {
   void updateProfileStatus(const std::string& status);
   void updateProfileName(const std::string& name);
   std::vector<USyncResultItem> fetchStatus(const std::vector<std::string>& jids);
+  // The verified names of businesses and bots (USyncResultItem::verifiedName; none for a person).
+  std::vector<USyncResultItem> fetchVerifiedNames(const std::vector<std::string>& jids);
   std::vector<USyncResultItem> fetchDisappearingDuration(const std::vector<std::string>& jids);
   std::optional<WABusinessProfile> getBusinessProfile(const std::string& jid);
   std::vector<BotListInfo> getBotListV2();

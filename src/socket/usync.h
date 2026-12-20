@@ -41,7 +41,7 @@ struct USyncUser {
   }
 };
 
-enum class USyncProtocol { Contact, Devices, Status, DisappearingMode, Bot, Lid, Username };
+enum class USyncProtocol { Contact, Devices, Status, DisappearingMode, Bot, Lid, Username, Business };
 
 struct DeviceListData {
   uint32_t id = 0;
@@ -85,6 +85,9 @@ struct USyncResultItem {
   std::optional<BotProfileInfo> bot;
   std::optional<std::string> lid;
   std::optional<std::string> username;
+  // <business><verified_name>: the VerifiedNameCertificate's name (a business or a bot); not in
+  // Baileys - whatsmeow's GetUserInfo asks for it.
+  std::optional<std::string> verifiedName;
 };
 
 struct USyncQueryResult {
@@ -118,6 +121,7 @@ class USyncQuery {
   USyncQuery& withBotProfileProtocol() { return with(USyncProtocol::Bot); }
   USyncQuery& withLIDProtocol() { return with(USyncProtocol::Lid); }
   USyncQuery& withUsernameProtocol() { return with(USyncProtocol::Username); }
+  USyncQuery& withBusinessProtocol() { return with(USyncProtocol::Business); }
 
   // socket.ts executeUSyncQuery: the <iq xmlns="usync"> request (sid = message tag).
   binary::BinaryNode toNode(const std::string& sid) const;

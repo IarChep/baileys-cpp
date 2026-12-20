@@ -14,7 +14,7 @@ set(_mlow_seeds ${_mlow_dir}/tables/lsf_seed.bin ${_mlow_dir}/tables/pitch_seed.
 set(_mlow_inc ${CMAKE_CURRENT_BINARY_DIR}/tables.inc)
 if(BAILEYS_MLOW_TABLES_GENERATOR)
   set(_mlow_gen ${BAILEYS_MLOW_TABLES_GENERATOR})
-  set(_mlow_gen_dep "")
+  set(_mlow_gen_dep ${BAILEYS_MLOW_TABLES_GENERATOR})  # a file another step may make: ordered after it
 elseif((CMAKE_CROSSCOMPILING AND NOT CMAKE_CROSSCOMPILING_EMULATOR) OR BAILEYS_MLOW_HOST_GENERATOR)
   # (BAILEYS_MLOW_HOST_GENERATOR=ON takes this path in a native build: how it is tested)
   include(ExternalProject)
