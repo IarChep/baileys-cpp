@@ -9,6 +9,7 @@
 #include "wa_proto.h"
 #include "common.h"
 #include "logger.h"
+#include "net/net.h"
 #include "signal/repository.h"
 #include "types/contact.h"
 #include "types/message.h"
@@ -74,6 +75,10 @@ struct Config {
   //   socks5://  socks5h://  socks4://  socks4a://   (h/a: the proxy resolves names)
   // Empty = direct connection.
   std::string agent;
+  // IP versions for the WebSocket and every HTTP request: Any (both, raced Happy Eyeballs style),
+  // V4 or V6 only - for the host, the proxy, and a SOCKS target resolved here (net::IpFamily).
+  // Not in Baileys (Node's `family` option of its agents).
+  net::IpFamily ipFamily = net::IpFamily::Any;
   // SocketConfig.fetchAgent: proxy for HTTP requests (media upload and
   // download, history/app-state blobs, link previews), same URL forms.
   std::string fetchAgent;

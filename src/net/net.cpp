@@ -227,6 +227,22 @@ bool sameIp(const sock::Address& a, const sock::Address& b) {
   return a.family == b.family && std::memcmp(a.ip, b.ip, a.family == sock::Family::V4 ? 4 : 16) == 0;
 }
 
+sock::Family sockFamily(IpFamily f) {
+  return f == IpFamily::V4 ? sock::Family::V4 : f == IpFamily::V6 ? sock::Family::V6 : sock::Family::Any;
+}
+
+bool allowed(const sock::Address& a, IpFamily f) { return f == IpFamily::Any || a.family == sockFamily(f); }
+
+const char* familyName(IpFamily f) { return f == IpFamily::V4 ? "IPv4" : "IPv6"; }
+
+// `host` when it is an IP literal - after checking it is of an allowed version.
+std::optional<sock::Address> literalAllowed(const std::string& host, IpFamily f) {
+  std::optional<sock::Address> ip = sock::parseIp(host);
+  if (ip && !allowed(*ip, f))
+    throw NetError("cannot connect to " + host + ": only " + familyName(f) + " is allowed (ipFamily)");
+  return ip;
+}
+
 // The address as an IP literal sock::parseIp reads back.
 std::string ipText(const sock::Address& a) {
   char buf[48];
@@ -337,12 +353,13 @@ std::unique_ptr<Stream> race(const std::vector<sock::Address>& all, Deadline dea
 }
 
 std::unique_ptr<Stream> tcpConnect(const std::string& host, uint16_t port, Deadline deadline,
-                                   const std::shared_ptr<AddressCache>& cache, ConnectTimes* times) {
+                                   const std::shared_ptr<AddressCache>& cache, IpFamily family, ConnectTimes* times) {
   const std::string to = host + ":" + std::to_string(port);
-  const bool literal = sock::parseIp(host).has_value();
+  const bool literal = literalAllowed(host, family).has_value();
   std::optional<sock::Address> remembered;
   if (!literal && cache) {
     if (const std::optional<std::string> ip = cache->get(host)) remembered = sock::parseIp(*ip);
+    if (remembered && !allowed(*remembered, family)) remembered.reset();  // remembered under another setting
   }
   RaceFailure failure;
   if (remembered) {  // no DNS lookup first
@@ -358,8 +375,11 @@ std::unique_ptr<Stream> tcpConnect(const std::string& host, uint16_t port, Deadl
   }
 
   const auto resolving = Clock::now();
-  std::vector<sock::Address> addrs = sock::resolve(host, port, sock::Family::Any);
+  std::vector<sock::Address> addrs = sock::resolve(host, port, sockFamily(family));
   if (times) times->dnsMs = msSince(resolving);
+  addrs.erase(std::remove_if(addrs.begin(), addrs.end(), [&](const sock::Address& a) { return !allowed(a, family); }),
+              addrs.end());  // a backend that ignores the hint
+  if (addrs.empty()) throw NetError("cannot resolve " + host + ": no " + familyName(family) + " address (ipFamily)");
   if (remembered)  // it has had its turn
     addrs.erase(
         std::remove_if(addrs.begin(), addrs.end(), [&](const sock::Address& a) { return sameIp(a, *remembered); }),
@@ -414,7 +434,7 @@ void httpConnect(Stream& s, const Url& proxy, const std::string& host, uint16_t 
   if (code < 200 || code >= 300) throw NetError("proxy refused CONNECT " + target + ": " + statusLine);
 }
 
-void socks5Connect(Stream& s, const Url& proxy, const std::string& host, uint16_t port, bool remoteDns,
+void socks5Connect(Stream& s, const Url& proxy, const std::string& host, uint16_t port, bool remoteDns, IpFamily family,
                    Deadline deadline) {
   const bool auth = !proxy.user.empty() || !proxy.password.empty();
   const std::vector<uint8_t> hello = auth ? std::vector<uint8_t>{5, 2, 0, 2} : std::vector<uint8_t>{5, 1, 0};
@@ -441,7 +461,7 @@ void socks5Connect(Stream& s, const Url& proxy, const std::string& host, uint16_
     req.push_back(a.family == sock::Family::V4 ? 1 : 4);
     req.insert(req.end(), a.ip, a.ip + (a.family == sock::Family::V4 ? 4 : 16));
   };
-  if (const auto ip = sock::parseIp(host)) {
+  if (const auto ip = literalAllowed(host, family)) {
     pushAddress(*ip);
   } else if (remoteDns) {
     if (host.size() > 255) throw NetError("host name too long for SOCKS5");
@@ -449,10 +469,17 @@ void socks5Connect(Stream& s, const Url& proxy, const std::string& host, uint16_
     req.push_back(static_cast<uint8_t>(host.size()));
     req.insert(req.end(), host.begin(), host.end());
   } else {
-    const auto addrs = sock::resolve(host, port, sock::Family::Any);
-    const auto v4 = std::find_if(addrs.begin(), addrs.end(),  // IPv4 first: more proxies support it
-                                 [](const sock::Address& a) { return a.family == sock::Family::V4; });
-    pushAddress(v4 != addrs.end() ? *v4 : addrs.front());
+    const auto addrs = sock::resolve(host, port, sockFamily(family));
+    // IPv4 first when either will do: more proxies support it
+    const auto v4 =
+        std::find_if(addrs.begin(), addrs.end(), [](const sock::Address& a) { return a.family == sock::Family::V4; });
+    const auto pick =
+        family == IpFamily::Any && v4 != addrs.end()
+            ? v4
+            : std::find_if(addrs.begin(), addrs.end(), [&](const sock::Address& a) { return allowed(a, family); });
+    if (pick == addrs.end())
+      throw NetError("cannot resolve " + host + ": no " + familyName(family) + " address (ipFamily)");
+    pushAddress(*pick);
   }
   req.push_back(static_cast<uint8_t>(port >> 8));
   req.push_back(static_cast<uint8_t>(port & 0xff));
@@ -482,12 +509,12 @@ void socks5Connect(Stream& s, const Url& proxy, const std::string& host, uint16_
   readExact(s, rest.data(), rest.size(), deadline);
 }
 
-void socks4Connect(Stream& s, const Url& proxy, const std::string& host, uint16_t port, bool socks4a,
+void socks4Connect(Stream& s, const Url& proxy, const std::string& host, uint16_t port, bool socks4a, IpFamily family,
                    Deadline deadline) {
   std::vector<uint8_t> req{4, 1, static_cast<uint8_t>(port >> 8), static_cast<uint8_t>(port & 0xff)};
   sock::Address v4{};
   bool sendHost = false;
-  if (const auto ip = sock::parseIp(host); ip && ip->family == sock::Family::V4) {
+  if (const auto ip = literalAllowed(host, family); ip && ip->family == sock::Family::V4) {
     v4 = *ip;
   } else if (socks4a) {
     sendHost = true;
@@ -531,22 +558,25 @@ std::unique_ptr<Stream> connect(const std::string& host, uint16_t port, bool tls
   const std::shared_ptr<AddressCache> cache = opts.addressCache ? opts.addressCache : defaultAddressCache();
   std::unique_ptr<Stream> s;
   if (opts.proxy.empty()) {
-    s = tcpConnect(host, port, deadline, cache, times);
+    s = tcpConnect(host, port, deadline, cache, opts.ipFamily, times);
   } else {
     const Url proxy = parseUrl(opts.proxy);
     static const char* kSchemes[] = {"http", "https", "socks", "socks5", "socks5h", "socks4", "socks4a"};
     if (std::find(std::begin(kSchemes), std::end(kSchemes), proxy.scheme) == std::end(kSchemes))
       throw NetError("unsupported proxy scheme: " + proxy.scheme);
-    s = tcpConnect(proxy.host, proxy.port, deadline, cache, times);  // the times to the proxy
+    // SOCKS4 carries an IPv4 address; with 4a the proxy resolves the name, so the version is its choice
+    if (proxy.scheme == "socks4" && opts.ipFamily == IpFamily::V6)
+      throw NetError("SOCKS4 carries IPv4 only, but only IPv6 is allowed (ipFamily); use socks4a:// or socks5://");
+    s = tcpConnect(proxy.host, proxy.port, deadline, cache, opts.ipFamily, times);  // the times to the proxy
     if (proxy.scheme == "http") {
       httpConnect(*s, proxy, host, port, deadline);
     } else if (proxy.scheme == "https") {
       s = startTls(std::move(s), proxy.host, resolveTlsCaFile(opts.tlsCaFile), deadline);
       httpConnect(*s, proxy, host, port, deadline);
     } else if (proxy.scheme == "socks5" || proxy.scheme == "socks5h" || proxy.scheme == "socks") {
-      socks5Connect(*s, proxy, host, port, proxy.scheme != "socks5", deadline);
+      socks5Connect(*s, proxy, host, port, proxy.scheme != "socks5", opts.ipFamily, deadline);
     } else if (proxy.scheme == "socks4" || proxy.scheme == "socks4a") {
-      socks4Connect(*s, proxy, host, port, proxy.scheme == "socks4a", deadline);
+      socks4Connect(*s, proxy, host, port, proxy.scheme == "socks4a", opts.ipFamily, deadline);
     } else {
       throw NetError("unsupported proxy scheme: " + proxy.scheme);
     }

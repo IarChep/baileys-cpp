@@ -10,6 +10,7 @@
 
 #include "common.h"
 #include "logger.h"
+#include "net/net.h"
 #include "utils/cache_store.h"
 
 namespace wa::net {
@@ -42,6 +43,7 @@ struct WsOptions {
   std::vector<int> connectAttemptMs{5'000, 6'000};
   // host -> the address that answered last time (net::AddressCache); unset = the process's.
   std::shared_ptr<utils::CacheStore<std::string>> addressCache;
+  net::IpFamily ipFamily = net::IpFamily::Any;  // IPv4/IPv6 only (net::IpFamily)
   log::Sink logger;                            // what the I/O thread (and the callbacks on it) log; empty = global
 };
 

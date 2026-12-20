@@ -106,6 +106,7 @@ WASocket::WASocket(auth::Config cfg, auth::AuthState& authState)
   wsOpts.headers = cfg_.options.headers;
   wsOpts.connectTimeoutMs = cfg_.connectTimeoutMs;
   wsOpts.addressCache = cfg_.addressCache;
+  wsOpts.ipFamily = cfg_.ipFamily;
   wsOpts.logger = logSink_;
   ws_ = std::make_unique<WsClient>(cfg_.waWebSocketUrl, wsOpts);
 
@@ -159,6 +160,7 @@ utils::HttpOptions WASocket::httpOptions() const {
   http.proxy = cfg_.fetchAgent;
   http.headers = cfg_.options.headers;
   http.addressCache = cfg_.addressCache;
+  http.ipFamily = cfg_.ipFamily;
   return http;
 }
 

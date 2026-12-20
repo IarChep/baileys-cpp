@@ -184,7 +184,9 @@ HttpResult httpRequest(const std::string& method, const std::string& url, const 
       co.proxy = opts.proxy;
       co.tlsCaFile = opts.tlsCaFile;
       co.addressCache = opts.addressCache;
-      const std::string poolKey = u.scheme + "://" + net::hostHeader(u) + "|" + opts.proxy + "|" + opts.tlsCaFile;
+      co.ipFamily = opts.ipFamily;
+      const std::string poolKey = u.scheme + "://" + net::hostHeader(u) + "|" + opts.proxy + "|" + opts.tlsCaFile +
+                                  "|" + std::to_string(static_cast<int>(opts.ipFamily));
       std::unique_ptr<net::Stream> s = opts.keepAlive ? takeIdle(poolKey) : nullptr;
       const bool reused = s != nullptr;
       if (!s) s = net::connect(u.host, u.port, u.scheme == "https", co, net::deadlineIn(timeoutMs));

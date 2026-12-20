@@ -264,6 +264,8 @@ void downloadContentFromMessage(const DownloadableMessage& media, const MediaTyp
   http.keepAlive = true;  // media hosts serve many downloads: one TLS handshake
   http.tlsCaFile = opts.tlsCaFile;
   http.proxy = opts.proxy;
+  http.addressCache = opts.addressCache;
+  http.ipFamily = opts.ipFamily.value_or(net::IpFamily::Any);
   http.timeoutSecs = opts.timeoutSecs;
   http.headers = opts.headers;
   http.headers["Origin"] = kDefaultOrigin;

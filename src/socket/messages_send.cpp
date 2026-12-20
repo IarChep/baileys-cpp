@@ -691,6 +691,8 @@ WAMessage MessagesSendSocket::sendMessage(const std::string& jid, const utils::A
   gen.jid = jid;
   gen.tlsCaFile = config().tlsCaFile;
   if (gen.proxy.empty()) gen.proxy = config().fetchAgent;
+  if (!gen.addressCache) gen.addressCache = config().addressCache;
+  if (!gen.ipFamily) gen.ipFamily = config().ipFamily;
   if (gen.httpHeaders.empty()) gen.httpHeaders = config().options.headers;
   if (!gen.mediaCache) gen.mediaCache = config().mediaCache;
   if (!gen.videoThumbnailer) gen.videoThumbnailer = config().videoThumbnailer;
@@ -705,6 +707,8 @@ WAMessage MessagesSendSocket::sendMessage(const std::string& jid, const utils::A
       o.thumbnailWidth = config().linkPreviewImageThumbnailWidth;
       o.tlsCaFile = config().tlsCaFile;
       o.proxy = config().fetchAgent;
+      o.addressCache = config().addressCache;
+      o.ipFamily = config().ipFamily;
       o.headers = config().options.headers;
       if (config().generateHighQualityLinkPreview)
         o.uploadImage = [this](const Bytes& data, const utils::MediaType& type, const std::string& sha) {
@@ -898,6 +902,8 @@ void MessagesSendSocket::downloadMediaMessage(const WAMessage& message, const ut
   if (!message.hasMessage()) throw WaError("No message present", 400);
   if (opts.tlsCaFile.empty()) opts.tlsCaFile = config().tlsCaFile;
   if (opts.proxy.empty()) opts.proxy = config().fetchAgent;
+  if (!opts.addressCache) opts.addressCache = config().addressCache;
+  if (!opts.ipFamily) opts.ipFamily = config().ipFamily;
   for (const auto& [k, v] : config().options.headers) opts.headers.emplace(k, v);
   opts.scheme = config().mediaUrlScheme;
   const utils::MediaContent media = utils::assertMediaContent(message.message());

@@ -681,6 +681,41 @@ TEST(Net, BadRememberedAddressFallsBackToDns) {
   EXPECT_FALSE(cache->get("127.0.0.1"));
 }
 
+// ConnectOptions::ipFamily: only that IP version is dialled. A literal of the other one fails
+// before any packet, a remembered address of the other one is passed over, and SOCKS4 (IPv4 in
+// its request) is refused for IPv6 unless the proxy resolves the name (socks4a).
+TEST(Net, IpFamilyLimitsTheAddresses) {
+  TcpServer s([](int) {});  // IPv4 loopback only
+  auto cache = utils::makeMemoryCacheStore<std::string>(std::chrono::hours(1));
+  net::ConnectOptions co;
+  co.addressCache = cache;
+  co.ipFamily = net::IpFamily::V4;
+  EXPECT_TRUE(net::connect("127.0.0.1", s.port(), false, co, net::deadlineIn(5000)) != nullptr);
+  EXPECT_TRUE(net::connect("localhost", s.port(), false, co, net::deadlineIn(5000)) != nullptr);
+  EXPECT_EQ(cache->get("localhost"), std::optional<std::string>("127.0.0.1"));
+
+  co.ipFamily = net::IpFamily::V6;
+  try {
+    (void)net::connect("127.0.0.1", s.port(), false, co, net::deadlineIn(5000));
+    ADD_FAILURE() << "an IPv4 literal connected under V6";
+  } catch (const net::NetError& e) {
+    EXPECT_NE(std::string(e.what()).find("only IPv6"), std::string::npos) << e.what();
+  }
+  cache->set("remembered.invalid", "127.0.0.1");  // IPv4: not dialled under V6, and the name does not resolve
+  EXPECT_THROW((void)net::connect("remembered.invalid", s.port(), false, co, net::deadlineIn(5000)), net::NetError);
+  co.ipFamily = net::IpFamily::V4;
+  EXPECT_TRUE(net::connect("remembered.invalid", s.port(), false, co, net::deadlineIn(5000)) != nullptr);
+
+  co.ipFamily = net::IpFamily::V6;
+  co.proxy = "socks4://127.0.0.1:" + std::to_string(s.port());
+  try {
+    (void)net::connect("example.com", 443, false, co, net::deadlineIn(5000));
+    ADD_FAILURE() << "SOCKS4 used under V6";
+  } catch (const net::NetError& e) {
+    EXPECT_NE(std::string(e.what()).find("SOCKS4 carries IPv4 only"), std::string::npos) << e.what();
+  }
+}
+
 // A server that accepts and never answers the upgrade: each attempt is given up after its
 // WsOptions::connectAttemptMs and begun again on a new connection; the last has the rest.
 TEST(Net, StalledWebSocketConnectIsTriedAgain) {

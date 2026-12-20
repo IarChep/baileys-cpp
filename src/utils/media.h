@@ -123,6 +123,10 @@ struct MediaDownloadOptions {
   std::string scheme = "https";  // tests serve media over plain http
   std::string tlsCaFile;
   std::string proxy;  // Config::fetchAgent
+  // How to reach the host: as Config::addressCache / Config::ipFamily, which the socket fills in
+  // when unset; outside a socket unset is the process's cache and either IP version.
+  std::shared_ptr<CacheStore<std::string>> addressCache;
+  std::optional<net::IpFamily> ipFamily;
   int timeoutSecs = 60;
   std::map<std::string, std::string> headers;
   // Encrypted bytes received so far, as they arrive (the sink's plaintext

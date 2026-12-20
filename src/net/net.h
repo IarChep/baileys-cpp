@@ -28,6 +28,17 @@ namespace sock {
 struct Address;
 }
 
+// Which IP versions connect() may use: every address the library dials or picks itself - the
+// host, a proxy, the target behind a SOCKS proxy that is resolved here (socks5://, socks4://).
+// Where the proxy resolves the name (socks5h://, socks4a://, http(s)://) it picks the address.
+// A host that resolves to no address of the version, or is a literal of the other one, fails
+// with NetError.
+enum class IpFamily : uint8_t {
+  Any,  // both, raced (connectFirst)
+  V4,   // IPv4 only
+  V6,   // IPv6 only
+};
+
 using Clock = std::chrono::steady_clock;
 using Deadline = Clock::time_point;
 [[nodiscard]] inline Deadline deadlineIn(int ms) { return Clock::now() + std::chrono::milliseconds(ms); }
@@ -117,6 +128,7 @@ struct ConnectOptions {
   std::string tlsCaFile;
   // host -> the address it answered on last time (see AddressCache). Unset = defaultAddressCache().
   std::shared_ptr<utils::CacheStore<std::string>> addressCache;
+  IpFamily ipFamily = IpFamily::Any;
 };
 
 // host -> the address that answered on it last time, as an IP literal. connect() dials that address

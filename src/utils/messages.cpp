@@ -177,6 +177,8 @@ proto::Message prepareWAMessageMedia(const MediaMessageInput& in, const MediaTyp
   HttpOptions fetch;
   fetch.tlsCaFile = opts.tlsCaFile;
   fetch.proxy = opts.proxy;
+  fetch.addressCache = opts.addressCache;
+  fetch.ipFamily = opts.ipFamily.value_or(net::IpFamily::Any);
   fetch.headers = opts.httpHeaders;
   const Bytes plain = cacheHit ? Bytes{} : readMediaInput(in.media, fetch);
 

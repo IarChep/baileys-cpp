@@ -190,6 +190,10 @@ struct MessageGenerationOptions {
   std::string jid;                                 // the chat; newsletters get unencrypted media
   std::string tlsCaFile;                           // for MediaInput::url
   std::string proxy;                               // for MediaInput::url (Config::fetchAgent)
+  // How to reach the host: as Config::addressCache / Config::ipFamily, which the socket fills in
+  // when unset; outside a socket unset is the process's cache and either IP version.
+  std::shared_ptr<CacheStore<std::string>> addressCache;
+  std::optional<net::IpFamily> ipFamily;
   std::map<std::string, std::string> httpHeaders;  // for MediaInput::url (Config::options.headers)
   // Media encrypted with another type's keys (e.g. "thumbnail-link").
   std::string mediaTypeOverride;

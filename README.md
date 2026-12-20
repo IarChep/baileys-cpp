@@ -293,6 +293,7 @@ Proxies, extra headers, caches, the Signal layer and logging are options too:
 wa::auth::Config cfg;
 cfg.agent = "socks5h://user:pass@proxy.example:1080";  // the WebSocket
 cfg.fetchAgent = "http://proxy.example:3128";          // uploads, downloads, link previews
+cfg.ipFamily = wa::net::IpFamily::V4;                  // IPv4 only (V6: IPv6 only; Any: both, the default)
 cfg.options.headers["X-Trace"] = "1";                  // handshake + every HTTP request
 cfg.userDevicesCache = std::make_shared<MyRedisCache<std::vector<wa::JidWithDevice>>>();  // a utils::CacheStore
 cfg.makeSignalRepository = [](auto creds, auto& keys, auto pnToLid) {
@@ -301,6 +302,12 @@ cfg.makeSignalRepository = [](auto creds, auto& keys, auto pnToLid) {
 cfg.logger = [](wa::log::Level level, const std::string& msg) { /* this socket's logs */ };
 cfg.addressCache = std::make_shared<MyDiskCache<std::string>>();  // host -> last IP, kept across starts
 ```
+
+`ipFamily` applies to the WebSocket and every HTTP request, and to every
+address the library picks itself: the host, the proxy, and the target behind
+`socks5://` / `socks4://`. Where the proxy resolves the name (`socks5h://`,
+`socks4a://`, `http(s)://`), the proxy picks the address; `socks4://` cannot
+carry IPv6 and is refused under `V6`. Call media (VoIP relays) is not affected.
 
 After "open", `sock->connectTimings()` has the DNS lookup, TCP connect, TLS
 handshake, WebSocket upgrade, Noise handshake and login times of the

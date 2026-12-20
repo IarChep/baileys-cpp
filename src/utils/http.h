@@ -7,6 +7,7 @@
 #include <memory>
 #include <string>
 
+#include "net/net.h"
 #include "utils/cache_store.h"
 
 // Small HTTP/1.1 client (TLS via mbedTLS, proxies via net::connect), used
@@ -32,6 +33,7 @@ struct HttpOptions {
   bool keepAlive = false;
   // host -> the address that answered last time (net::AddressCache); unset = the process's.
   std::shared_ptr<CacheStore<std::string>> addressCache;
+  net::IpFamily ipFamily = net::IpFamily::Any;  // IPv4/IPv6 only (net::IpFamily)
   // Upload progress: body bytes written so far, of the whole body (64 KiB steps).
   std::function<void(uint64_t sent, uint64_t total)> onSent;
 };

@@ -145,6 +145,32 @@ TEST(E2E, LoggedOutFailureStopsReconnecting) {
   EXPECT_EQ(sock.lastDisconnectReason(), socket::kLoggedOut);
 }
 
+// Config::ipFamily reaches the WebSocket: under V6 the fake server's IPv4 address is refused
+// before any packet; under V4 the connection goes through (and the server logs it out).
+TEST(E2E, IpFamilyReachesTheWebSocket) {
+  FakeWaServer server(Scenario::LoggedOut);
+  auth::AuthState state{auth::initAuthCreds(), std::make_shared<auth::MemoryKeyStore>()};
+  state.creds.me = auth::Me{.id = FakeWaServer::kJid};
+  state.creds.registered = true;
+  auth::Config cfg = testConfig(server);
+  cfg.ipFamily = net::IpFamily::V6;
+  {
+    socket::WASocket sock(cfg, state);
+    sock.connect();
+    (void)sock.waitForClose();
+    EXPECT_NE(sock.lastDisconnectReason(), std::optional<int>(socket::kLoggedOut));
+    EXPECT_EQ(sock.connectTimings().tcpMs, -1);
+  }
+  cfg.ipFamily = net::IpFamily::V4;
+  {
+    socket::WASocket sock(cfg, state);
+    sock.connect();
+    EXPECT_EQ(sock.waitForClose(), socket::NextAction::Exit);
+    EXPECT_EQ(sock.lastDisconnectReason(), std::optional<int>(socket::kLoggedOut));
+    EXPECT_GE(sock.connectTimings().tcpMs, 0);
+  }
+}
+
 TEST(E2E, WrongCertRootIsFatal) {
   FakeWaServer server(Scenario::Normal);
   auth::Config cfg = testConfig(server);

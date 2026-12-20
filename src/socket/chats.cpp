@@ -392,6 +392,8 @@ utils::MediaDownloadOptions ChatsSocket::mediaDownloadOptions() const {
   utils::MediaDownloadOptions opts;
   opts.tlsCaFile = config().tlsCaFile;
   opts.proxy = config().fetchAgent;
+  opts.addressCache = config().addressCache;
+  opts.ipFamily = config().ipFamily;
   opts.headers = config().options.headers;
   opts.scheme = config().mediaUrlScheme;
   return opts;

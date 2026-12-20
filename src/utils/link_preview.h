@@ -17,6 +17,10 @@ struct UrlInfoOptions {
   int timeoutMs = 3000;
   std::string tlsCaFile;
   std::string proxy;  // Config::fetchAgent
+  // How to reach the host: as Config::addressCache / Config::ipFamily, which the socket fills in
+  // when unset; outside a socket unset is the process's cache and either IP version.
+  std::shared_ptr<CacheStore<std::string>> addressCache;
+  std::optional<net::IpFamily> ipFamily;
   std::map<std::string, std::string> headers;
   // Set (generateHighQualityLinkPreview) to upload the full image as the
   // preview's high-quality thumbnail.

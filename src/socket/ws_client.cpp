@@ -248,6 +248,7 @@ void WsClient::run() {
       co.proxy = opts_.proxy;
       co.tlsCaFile = opts_.tlsCaFile;
       co.addressCache = opts_.addressCache;
+      co.ipFamily = opts_.ipFamily;
       for (size_t attempt = 0;; ++attempt) {
         const bool last = attempt >= opts_.connectAttemptMs.size();
         const net::Deadline until =
