@@ -1,5 +1,7 @@
 Baileys/
 .remember/
+# build: a directory, or a symlink to a larger disk (README, Building)
+/build
 build/
 *.o
 *.a
