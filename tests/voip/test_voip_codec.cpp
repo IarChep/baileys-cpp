@@ -161,7 +161,9 @@ TEST(OpusPacket, TheTocBehindTheBugReadsAsSilkWidebandSixtyMilliseconds) {
 TEST(OpusPacket, NoPacketTheMlowDecoderAcceptsCanBeMistakenForA960SampleOpusPacket) {
   for (uint8_t toc : {0x10, 0x11, 0x12, 0x13, 0x50, 0x51, 0x52, 0x53})
     for (size_t len = 1; len < 400; ++len)
-      if (auto shape = opusPacketShape(packet(toc, len))) EXPECT_NE(shape->totalSamples(16000), 960u);
+      if (auto shape = opusPacketShape(packet(toc, len))) {
+        EXPECT_NE(shape->totalSamples(16000), 960u);
+      }
 }
 
 TEST(OpusPacket, CodeOneRequiresAnEvenBody) {

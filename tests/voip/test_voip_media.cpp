@@ -452,6 +452,7 @@ TEST(VoipTsan, HangupDuringMediaStartup) {
 }
 
 TEST(VoipTsan, SwapSinkDuringPlayback) {
+  std::atomic<int> writes{0};  // before the media: its sink may still run while they stop
   FakeRelay relay(2);
   relay.start();
   auto callA = engineLessCall(kY), callB = engineLessCall(kX);
@@ -460,7 +461,6 @@ TEST(VoipTsan, SwapSinkDuringPlayback) {
   evB.hook(pb);
   auto a = startRelayMedia(params(kX, kY, relay.ports[0], callA));
   auto b = startRelayMedia(std::move(pb));
-  std::atomic<int> writes{0};
   for (int i = 0; i < kStress; ++i) {
     callB->setSink(pcmSink([&](std::span<const float>) { ++writes; }));
     callA->setSource(std::make_shared<Sine>(200 + i % 7 * 100));
@@ -706,10 +706,10 @@ TEST(VoipMedia, LoopbackVideoBothWaysWithAudio) {
 }
 
 TEST(VoipMedia, LostVideoPacketAsksForKeyframeOnce) {
+  std::atomic<int> asks{0};  // before the media: its handler may still run while they stop
   VideoPair v;
   v.relay.dropVideoPacket = 5;  // AUs 0..3 take packets 0, 1, 2-3, 4-6: the middle of AU 3
   ASSERT_TRUE(v.start());
-  std::atomic<int> asks{0};
   v.evA.on<CallKeyframeRequest>([&](const CallKeyframeRequest&) { ++asks; });
   v.send(30);
   std::vector<Bytes> want;
@@ -727,7 +727,9 @@ TEST(VoipMedia, LostVideoPacketAsksForKeyframeOnce) {
     }
   }
   EXPECT_GE(asks.load(), 1) << "the sender's encoder was asked for a keyframe";
-  if (!kLossyBuild) EXPECT_TRUE(v.waitFor(*v.seenByA, 30)) << "the other direction is untouched";
+  if (!kLossyBuild) {
+    EXPECT_TRUE(v.waitFor(*v.seenByA, 30)) << "the other direction is untouched";
+  }
 }
 
 TEST(VoipTsan, SendVideoAndSwapVideoSinkDuringCall) {
