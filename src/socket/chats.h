@@ -112,6 +112,15 @@ class ChatsSocket : public WASocket {
   void handleDirty(const binary::BinaryNode& node);
   void onConnectionUpdate(const ConnectionUpdate& u);
   void executeInitQueries();
+  // fetchProps / fetchBlocklist / fetchPrivacySettings in halves - the iq, then what its reply
+  // does - so that executeInitQueries() sends the three together.
+  binary::BinaryNode propsIq();
+  std::map<std::string, std::string> applyProps(const binary::BinaryNode& result);
+  static binary::BinaryNode blocklistIq();
+  static std::vector<std::string> blocklistFrom(const binary::BinaryNode& result);
+  static binary::BinaryNode privacyIq();
+  std::map<std::string, std::string> applyPrivacySettings(const binary::BinaryNode& result);
+  std::optional<std::map<std::string, std::string>> cachedPrivacySettings() const;
   void processHistorySync(const proto::Message_HistorySyncNotification& hist, const WAMessage& msg, bool isLatest);
   bool shouldSyncHistory(const proto::Message_HistorySyncNotification& hist) const;
   void doAppStateSync();

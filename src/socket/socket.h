@@ -79,11 +79,12 @@ int statusCodeFromStreamError(const binary::BinaryNode& node);
 // connection attempt; create a new one with the same AuthState to reconnect.
 //
 // THREADING
-//   - IXWebSocket's thread: Noise decrypt, node decode, and routing of replies
-//     to waiting query() calls. It never runs handlers or listeners.
+//   - the WebSocket's I/O thread (wa-ws): Noise decrypt, node decode, and routing
+//     of replies to waiting query()/awaitQuery() calls. It never runs handlers or
+//     listeners.
 //   - worker thread: runs stanza handlers (onNode) and emits all events.
-//     Handlers and listeners may block on query().
-//   - any thread: sendNode()/query() and the public API.
+//     Handlers and listeners may block on query() / awaitQuery().
+//   - any thread: sendNode()/query()/sendQuery() and the public API.
 class WASocket {
  public:
   WASocket(auth::Config cfg, auth::AuthState& auth);
@@ -103,20 +104,43 @@ class WASocket {
 
   // ---- socket.ts API ----
   std::string generateMessageTag();
-  // Where a connection's time went, for the app's log (-1: not reached yet): the DNS lookup,
-  // the TCP connect, the TLS handshake, the WebSocket upgrade, the Noise handshake, the login's
-  // own query (passive; the pre-key check and the digest follow "open"), and all of it from
-  // connect() to "open".
+  // Where the connection's time went, for the app's log (-1: not reached yet): the DNS lookup
+  // (0: the remembered address answered, see Config::addressCache), the TCP connect, the TLS
+  // handshake and the WebSocket upgrade of the attempt that stood, the Noise handshake, the login
+  // (CB:success to "open": pre-keys, passive iq, digest), and all of it from connect() to "open".
   struct ConnectTimings {
     int dnsMs = -1, tcpMs = -1, tlsMs = -1, upgradeMs = -1, noiseMs = -1, loginMs = -1, totalMs = -1;
-    int attempts = 0;  // connects started before this one stood (more than 1: a stalled one was repeated)
+    int attempts = 0;  // WebSocket connects: more than 1 when a stalled one was begun again
   };
-  ConnectTimings connectTimings() const;
+  [[nodiscard]] ConnectTimings connectTimings() const;
   void sendNode(const binary::BinaryNode& node);
   // Sends `node` (an id is generated if missing) and waits for the stanza with
   // the same id. Throws WaError on timeout (408), connection loss (428) or an
   // <error/> child in the reply.
   binary::BinaryNode query(binary::BinaryNode node, std::optional<std::chrono::milliseconds> timeout = std::nullopt);
+  // query() in two halves: sendQuery() sends and returns at once, awaitQuery() waits for the
+  // reply (the timeout counts from the send). Queries sent one after another before the first is
+  // awaited travel together - Baileys' Promise.all over queries - without a thread per query.
+  // A PendingQuery dropped without awaitQuery() has its reply ignored.
+  class PendingQuery {
+   public:
+    PendingQuery(PendingQuery&& o) noexcept;
+    PendingQuery& operator=(PendingQuery&&) = delete;
+    PendingQuery(const PendingQuery&) = delete;
+    ~PendingQuery();
+
+   private:
+    friend class WASocket;
+    PendingQuery(WASocket* owner, std::string id, std::future<binary::BinaryNode> reply,
+                 std::chrono::steady_clock::time_point deadline);
+    WASocket* owner_;  // null once moved from or awaited
+    std::string id_;
+    std::future<binary::BinaryNode> reply_;
+    std::chrono::steady_clock::time_point deadline_;
+  };
+  [[nodiscard]] PendingQuery sendQuery(binary::BinaryNode node,
+                                       std::optional<std::chrono::milliseconds> timeout = std::nullopt);
+  binary::BinaryNode awaitQuery(PendingQuery& q);
   void end(int statusCode, const std::string& error, std::optional<NextAction> action = std::nullopt);
   void logout(const std::string& msg = "");
 

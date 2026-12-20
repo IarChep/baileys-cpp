@@ -1,7 +1,6 @@
 #include "socket/chats.h"
 
 #include <algorithm>
-#include <future>
 
 #include "binary/jid.h"
 #include "binary/node_utils.h"
@@ -167,23 +166,33 @@ void ChatsSocket::onConnectionUpdate(const ConnectionUpdate& u) {
 }
 
 void ChatsSocket::executeInitQueries() {
-  // fetchProps, fetchBlocklist, fetchPrivacySettings (Promise.all in Baileys):
-  // really together - one round trip, not three, and the worker is held for that.
-  auto run = [](const char* what, auto&& fn) {
-    return std::async(std::launch::async, [what, fn]() {
-      try {
-        fn();
-      } catch (const std::exception& e) {
-        log::warn(std::string("init queries (") + what + "): " + e.what());
-      }
-    });
+  // chats.ts: Promise.all([fetchProps(), fetchBlocklist(), fetchPrivacySettings()]). The three
+  // go out together - one round trip, not three - and each reply is taken on its own: a failure
+  // is logged and the others still apply.
+  auto send = [this](const char* what, const std::function<BinaryNode()>& iq) -> std::optional<PendingQuery> {
+    try {
+      return sendQuery(iq());
+    } catch (const std::exception& e) {
+      log::warn(std::string("init queries (") + what + "): " + e.what());
+      return std::nullopt;
+    }
   };
-  std::future<void> props = run("props", [this]() { fetchProps(); });
-  std::future<void> blocklist = run("blocklist", [this]() { fetchBlocklist(); });
-  std::future<void> privacy = run("privacy", [this]() { fetchPrivacySettings(); });
-  props.wait();
-  blocklist.wait();
-  privacy.wait();
+  auto take = [this](const char* what, std::optional<PendingQuery>& q,
+                     const std::function<void(const BinaryNode&)>& apply) {
+    if (!q) return;
+    try {
+      apply(awaitQuery(*q));
+    } catch (const std::exception& e) {
+      log::warn(std::string("init queries (") + what + "): " + e.what());
+    }
+  };
+  std::optional<PendingQuery> props = send("props", [this] { return propsIq(); });
+  std::optional<PendingQuery> blocklist = send("blocklist", [] { return blocklistIq(); });
+  std::optional<PendingQuery> privacy =  // fetchPrivacySettings(): only when not known yet
+      cachedPrivacySettings() ? std::optional<PendingQuery>() : send("privacy", [] { return privacyIq(); });
+  take("props", props, [this](const BinaryNode& r) { applyProps(r); });
+  take("blocklist", blocklist, [](const BinaryNode& r) { (void)blocklistFrom(r); });
+  take("privacy", privacy, [this](const BinaryNode& r) { applyPrivacySettings(r); });
 }
 
 // ============================================================== messages + history
@@ -702,13 +711,23 @@ void ChatsSocket::handlePresenceUpdate(const BinaryNode& n) {
 
 // ============================================================== privacy
 
+std::optional<std::map<std::string, std::string>> ChatsSocket::cachedPrivacySettings() const {
+  std::lock_guard<std::mutex> lk(privacyMtx_);
+  return privacySettings_;
+}
+
+BinaryNode ChatsSocket::privacyIq() {
+  return node("iq", {{"xmlns", "privacy"}, {"to", kSWhatsAppNet}, {"type", "get"}},
+              std::vector<BinaryNode>{node("privacy")});
+}
+
 std::map<std::string, std::string> ChatsSocket::fetchPrivacySettings(bool force) {
-  {
-    std::lock_guard<std::mutex> lk(privacyMtx_);
-    if (privacySettings_ && !force) return *privacySettings_;
-  }
-  BinaryNode r = query(node("iq", {{"xmlns", "privacy"}, {"to", kSWhatsAppNet}, {"type", "get"}},
-                            std::vector<BinaryNode>{node("privacy")}));
+  if (!force)
+    if (auto cached = cachedPrivacySettings()) return *cached;
+  return applyPrivacySettings(query(privacyIq()));
+}
+
+std::map<std::string, std::string> ChatsSocket::applyPrivacySettings(const BinaryNode& r) {
   const auto& kids = binary::getAllChildren(r);
   std::map<std::string, std::string> settings =
       kids.empty() ? std::map<std::string, std::string>{} : binary::reduceToDictionary(kids[0], "category");
@@ -853,8 +872,13 @@ std::optional<std::string> ChatsSocket::createCallLink(const std::string& type, 
 
 // ============================================================== blocklist
 
-std::vector<std::string> ChatsSocket::fetchBlocklist() {
-  const BinaryNode result = query(node("iq", {{"xmlns", "blocklist"}, {"to", kSWhatsAppNet}, {"type", "get"}}));
+BinaryNode ChatsSocket::blocklistIq() {
+  return node("iq", {{"xmlns", "blocklist"}, {"to", kSWhatsAppNet}, {"type", "get"}});
+}
+
+std::vector<std::string> ChatsSocket::fetchBlocklist() { return blocklistFrom(query(blocklistIq())); }
+
+std::vector<std::string> ChatsSocket::blocklistFrom(const BinaryNode& result) {
   std::vector<std::string> out;
   if (const BinaryNode* list = binary::getChild(result, "list"))
     for (const BinaryNode* item : binary::getChildren(*list, "item")) out.push_back(binary::attrOr(*item, "jid"));
@@ -886,11 +910,15 @@ void ChatsSocket::updateBlockStatus(const std::string& jid, const std::string& a
 
 // ============================================================== props, dirty bits
 
-std::map<std::string, std::string> ChatsSocket::fetchProps() {
+BinaryNode ChatsSocket::propsIq() {
   BinaryNode props = node("props", {{"protocol", "1"}});
   if (auto hash = creds().lastPropHash) props.attrs["hash"] = *hash;
-  const BinaryNode result =
-      query(node("iq", {{"to", kSWhatsAppNet}, {"xmlns", "abt"}, {"type", "get"}}, std::vector<BinaryNode>{props}));
+  return node("iq", {{"to", kSWhatsAppNet}, {"xmlns", "abt"}, {"type", "get"}}, std::vector<BinaryNode>{props});
+}
+
+std::map<std::string, std::string> ChatsSocket::fetchProps() { return applyProps(query(propsIq())); }
+
+std::map<std::string, std::string> ChatsSocket::applyProps(const BinaryNode& result) {
   std::map<std::string, std::string> out;
   const BinaryNode* propsNode = binary::getChild(result, "props");
   if (propsNode) {

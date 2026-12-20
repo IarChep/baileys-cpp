@@ -4,7 +4,10 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
+
+#include "utils/cache_store.h"
 
 // Small HTTP/1.1 client (TLS via mbedTLS, proxies via net::connect), used
 // for media upload/download, link previews and version fetches. One
@@ -27,6 +30,8 @@ struct HttpOptions {
   // Reuse connections (per scheme, host, port, proxy and CA bundle; a few idle
   // ones kept for a minute): no TCP + TLS handshake per request.
   bool keepAlive = false;
+  // host -> the address that answered last time (net::AddressCache); unset = the process's.
+  std::shared_ptr<CacheStore<std::string>> addressCache;
   // Upload progress: body bytes written so far, of the whole body (64 KiB steps).
   std::function<void(uint64_t sent, uint64_t total)> onSent;
 };

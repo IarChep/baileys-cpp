@@ -153,6 +153,9 @@ struct Config {
   std::shared_ptr<utils::CacheStore<WACallEvent>> callOfferCache;
   // message id -> placeholder resend requested for it (1 h)
   std::shared_ptr<utils::CacheStore<std::optional<WAMessage>>> placeholderResendCache;
+  // host -> the IP address it answered on last time, dialled before (and instead of) a DNS lookup
+  // (net::AddressCache). Unset = net::defaultAddressCache(), the process's (6 h). Not in Baileys.
+  std::shared_ptr<utils::CacheStore<std::string>> addressCache;
 
   // SocketConfig.makeSignalRepository: builds the socket's Signal layer.
   // Unset = signal::SignalRepository (the libsignal port). Return a subclass

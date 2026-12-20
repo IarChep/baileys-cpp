@@ -100,7 +100,8 @@ struct PollFd {
 // Waits until one of `fds` is ready. > 0: entries ready; 0: timed out; < 0:
 // failed (lastError()). timeoutMs < 0: forever. A connect that fails while
 // waited on for kWritable must be reported (kWritable or kError), not left to
-// the deadline. The library passes at most 2 entries.
+// the deadline. The library passes at most 5 entries (a connect race of 4
+// sockets and the cancel fd); a backend should take at least 8.
 [[nodiscard]] int poll(PollFd* fds, int n, int timeoutMs) noexcept;
 
 // The wake pair, how another thread interrupts a poll(): readEnd becomes

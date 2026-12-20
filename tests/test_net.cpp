@@ -13,6 +13,7 @@
 #include <fstream>
 
 #include "net/net.h"
+#include "net/sockets.h"
 #include "net_test_util.h"
 #include "socket/ws_client.h"
 #include "utils/http.h"
@@ -562,40 +563,126 @@ TEST(Net, ProxyFailuresAreReported) {
   EXPECT_NE(get(s.url("/length"), o).error.find("unsupported proxy scheme"), std::string::npos);
 }
 
-// ============================================================ address hints and stalls
+// ============================================================ connect: race, remembered address, stalls
 
-// A remembered address is dialled without asking DNS (a name that cannot resolve still connects);
-// only an address is accepted as a hint.
-TEST(Net, AddressHintSkipsDns) {
+// A loopback port nothing listens on: a connect to it is refused at once.
+uint16_t refusingPort() {
   TcpServer s([](int) {});
-  net::setAddressHint("hinted.invalid", "127.0.0.1");
-  net::setAddressHint("bad.invalid", "not an address");
-  net::setAddressHint("bad.invalid", "hinted.invalid");
-  EXPECT_EQ(net::addressHint("bad.invalid"), "");
-  net::ConnectOptions::Times t;
+  return s.port();  // closed again when `s` goes
+}
+
+net::sock::Address loopback(uint16_t port) {
+  net::sock::Address a = *net::sock::parseIp("127.0.0.1");
+  a.port = port;
+  return a;
+}
+
+#ifdef __linux__
+// A listener whose accept queue is full: Linux drops the SYNs that follow, so a connect to it
+// neither succeeds nor fails - an address on a dead route, as far as the client can tell.
+struct Blackhole {
+  Blackhole() {
+    fd = static_cast<int>(::socket(AF_INET, SOCK_STREAM, 0));
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof a);
+    ::listen(fd, 0);
+    socklen_t len = sizeof a;
+    ::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &len);
+    port = ntohs(a.sin_port);
+    filler = static_cast<int>(::socket(AF_INET, SOCK_STREAM, 0));  // takes the one place in the queue
+    ::connect(filler, reinterpret_cast<sockaddr*>(&a), sizeof a);
+  }
+  ~Blackhole() {
+    nettest::closeSock(filler);
+    nettest::closeSock(fd);
+  }
+  int fd = -1, filler = -1;
+  uint16_t port = 0;
+};
+#endif
+
+int msSince(net::Clock::time_point t) {
+  return static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(net::Clock::now() - t).count());
+}
+
+// A refused address costs nothing: the next one is dialled at once.
+TEST(Net, ConnectFirstMovesOnFromARefusal) {
+  TcpServer s([](int) {});
+  size_t winner = 9;
+  const auto began = net::Clock::now();
+  auto st = net::connectFirst({loopback(refusingPort()), loopback(s.port())}, net::deadlineIn(5000), &winner);
+  ASSERT_TRUE(st != nullptr);
+  EXPECT_EQ(winner, 1u);
+  EXPECT_LT(msSince(began), 2000);
+  EXPECT_THROW((void)net::connectFirst({loopback(refusingPort())}, net::deadlineIn(5000)), net::NetError);
+}
+
+#ifdef __linux__
+// An address that never answers holds the race for 250 ms, not for the deadline (RFC 8305).
+TEST(Net, ConnectFirstDoesNotWaitOutADeadAddress) {
+  Blackhole dead;
+  TcpServer s([](int) {});
+  size_t winner = 9;
+  const auto began = net::Clock::now();
+  auto st = net::connectFirst({loopback(dead.port), loopback(s.port())}, net::deadlineIn(10000), &winner);
+  ASSERT_TRUE(st != nullptr);
+  EXPECT_EQ(winner, 1u);
+  EXPECT_GE(msSince(began), 200);  // the second waited its turn
+  EXPECT_LT(msSince(began), 3000);
+}
+
+// Only dead addresses: NetTimeout at the deadline, so a caller can tell a stall from a refusal.
+TEST(Net, ConnectFirstTimesOutAsNetTimeout) {
+  Blackhole dead;
+  const auto began = net::Clock::now();
+  EXPECT_THROW((void)net::connectFirst({loopback(dead.port)}, net::deadlineIn(400)), net::NetTimeout);
+  EXPECT_GE(msSince(began), 350);
+  EXPECT_LT(msSince(began), 3000);
+}
+#endif
+
+// A remembered address is dialled without asking DNS: a name that cannot resolve still connects.
+TEST(Net, RememberedAddressSkipsDns) {
+  TcpServer s([](int) {});
+  auto cache = utils::makeMemoryCacheStore<std::string>(std::chrono::hours(1));
+  cache->set("remembered.invalid", "127.0.0.1");
   net::ConnectOptions co;
-  co.times = &t;
-  auto st = net::connect("hinted.invalid", s.port(), false, co, net::deadlineIn(5000));
+  co.addressCache = cache;
+  net::ConnectTimes t;
+  auto st = net::connect("remembered.invalid", s.port(), false, co, net::deadlineIn(5000), &t);
   ASSERT_TRUE(st != nullptr);
   EXPECT_EQ(t.dnsMs, 0);
-  EXPECT_EQ(net::addressHint("hinted.invalid"), "127.0.0.1");
+  EXPECT_GE(t.tcpMs, 0);
+  EXPECT_EQ(t.tlsMs, -1);
+  EXPECT_EQ(cache->get("remembered.invalid"), std::optional<std::string>("127.0.0.1"));
 }
 
-// A remembered address that does not answer gives way to the lookup, and what answers is remembered.
-TEST(Net, DeadAddressHintFallsBackToDns) {
+// A remembered address that does not answer, or is not an address at all, gives way to the
+// lookup; what answers is remembered. A literal host is never stored.
+TEST(Net, BadRememberedAddressFallsBackToDns) {
   TcpServer s([](int) {});
-  net::setAddressHint("localhost", "127.0.0.9");  // nothing listens there
-  net::ConnectOptions::Times t;
+  for (const char* bad : {"127.0.0.9", "not an address"}) {  // 127.0.0.9: nothing listens, refused
+    auto cache = utils::makeMemoryCacheStore<std::string>(std::chrono::hours(1));
+    cache->set("localhost", bad);
+    net::ConnectOptions co;
+    co.addressCache = cache;
+    net::ConnectTimes t;
+    auto st = net::connect("localhost", s.port(), false, co, net::deadlineIn(10000), &t);
+    ASSERT_TRUE(st != nullptr) << bad;
+    EXPECT_GE(t.dnsMs, 0) << bad;
+    EXPECT_EQ(cache->get("localhost"), std::optional<std::string>("127.0.0.1")) << bad;
+  }
+  auto cache = utils::makeMemoryCacheStore<std::string>(std::chrono::hours(1));
   net::ConnectOptions co;
-  co.times = &t;
-  auto st = net::connect("localhost", s.port(), false, co, net::deadlineIn(15000));
-  ASSERT_TRUE(st != nullptr);
-  EXPECT_GE(t.dnsMs, 0);
-  EXPECT_EQ(net::addressHint("localhost"), "127.0.0.1");
+  co.addressCache = cache;
+  (void)net::connect("127.0.0.1", s.port(), false, co, net::deadlineIn(5000));
+  EXPECT_FALSE(cache->get("127.0.0.1"));
 }
 
-// A server that accepts and never answers the upgrade: the connect is begun again on a new
-// connection (kTryMs), not waited on until the deadline.
+// A server that accepts and never answers the upgrade: each attempt is given up after its
+// WsOptions::connectAttemptMs and begun again on a new connection; the last has the rest.
 TEST(Net, StalledWebSocketConnectIsTriedAgain) {
   TcpServer silent([](int fd) {
     char b;
@@ -603,15 +690,33 @@ TEST(Net, StalledWebSocketConnectIsTriedAgain) {
     }
   });
   socket::WsOptions o;
-  o.connectTimeoutMs = 12000;
+  o.connectTimeoutMs = 1500;
+  o.connectAttemptMs = {300, 300};
   socket::WsClient ws("ws://127.0.0.1:" + std::to_string(silent.port()) + "/", o);
   WsProbe probe;
   probe.attach(ws);
+  const auto began = net::Clock::now();
   ws.connect();
-  ASSERT_TRUE(probe.waitFor([&] { return probe.closed; }, 40000));
+  ASSERT_TRUE(probe.waitFor([&] { return probe.closed; }, 10000));
   EXPECT_FALSE(probe.opened);
-  EXPECT_GE(ws.attempts.load(), 2);
-  EXPECT_GE(silent.connections(), 2);
+  EXPECT_GE(msSince(began), 1400);  // the last attempt waited out the deadline
+  const socket::WsClient::ConnectTimes t = ws.connectTimes();
+  EXPECT_EQ(t.attempts, 3);
+  EXPECT_GE(t.tcpMs, 0);
+  EXPECT_EQ(t.upgradeMs, -1);
+  EXPECT_EQ(silent.connections(), 3);
+}
+
+// A refusal is no stall: the connect fails at once, without another attempt.
+TEST(Net, RefusedWebSocketConnectIsNotRepeated) {
+  socket::WsOptions o;
+  o.connectTimeoutMs = 5000;
+  socket::WsClient ws("ws://127.0.0.1:" + std::to_string(refusingPort()) + "/", o);
+  WsProbe probe;
+  probe.attach(ws);
+  ws.connect();
+  ASSERT_TRUE(probe.waitFor([&] { return probe.closed; }, 5000));
+  EXPECT_EQ(ws.connectTimes().attempts, 1);
 }
 
 // ============================================================ WebSocket

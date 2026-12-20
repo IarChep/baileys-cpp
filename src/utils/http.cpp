@@ -183,6 +183,7 @@ HttpResult httpRequest(const std::string& method, const std::string& url, const 
       net::ConnectOptions co;
       co.proxy = opts.proxy;
       co.tlsCaFile = opts.tlsCaFile;
+      co.addressCache = opts.addressCache;
       const std::string poolKey = u.scheme + "://" + net::hostHeader(u) + "|" + opts.proxy + "|" + opts.tlsCaFile;
       std::unique_ptr<net::Stream> s = opts.keepAlive ? takeIdle(poolKey) : nullptr;
       const bool reused = s != nullptr;

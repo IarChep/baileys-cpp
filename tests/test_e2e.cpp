@@ -92,24 +92,18 @@ TEST(E2E, PairThenReloginFromDisk) {
     sock.ev.on<socket::CredsUpdate>([&](const socket::CredsUpdate&) { auth.saveCreds(); });
     sock.ev.on<socket::ConnectionUpdate>(std::ref(up));
     sock.connect();
-    // "open" is emitted after pre-keys and passive/active are done; the digest follows it.
+    // "open" is emitted after pre-keys, passive/active and digest are done.
     // The first login writes 812 pre-key files, each synced to disk, which a
     // busy disk (a parallel ctest right after a build) can stretch past 10 s.
     EXPECT_TRUE(up.waitFor([&] { return up.open; }, 60s)) << "relogin never reached open";
     EXPECT_TRUE(up.qrs.empty());  // no QR on relogin
     EXPECT_EQ(sock.creds().me->lid, std::optional<std::string>("123456789@lid"));
-    // The digest is asked right after "open", on the worker: before the socket goes.
-    EXPECT_TRUE(up.waitFor(
-        [&] {
-          std::lock_guard<std::mutex> lk(server.mtx_);
-          return server.gotDigest;
-        },
-        10s));
   }
   // Server said 0 pre-keys -> INITIAL_PREKEY_COUNT uploaded and persisted.
   {
     std::lock_guard<std::mutex> lk(server.mtx_);
     EXPECT_EQ(server.uploadedPreKeys, socket::kInitialPreKeyCount);
+    EXPECT_TRUE(server.gotDigest);
   }
   auth::MultiFileAuthState reread(folder);
   EXPECT_EQ(reread.state().creds.nextPreKeyId, socket::kInitialPreKeyCount + 1);
@@ -2207,6 +2201,39 @@ TEST(E2E, SocketUtilities) {
       [](const socket::ConnectionUpdate& u) { return u.connection == "open"; }, std::chrono::seconds(10));
   EXPECT_EQ(open.connection, std::optional<std::string>("open"));
   sock->waitForSocketOpen();
+
+  // connectTimings(): every step of this connect was reached, and the first attempt stood
+  const socket::WASocket::ConnectTimings times = sock->connectTimings();
+  EXPECT_GE(times.dnsMs, 0);
+  EXPECT_GE(times.tcpMs, 0);
+  EXPECT_GE(times.upgradeMs, 0);
+  EXPECT_GE(times.noiseMs, 0);
+  EXPECT_GE(times.loginMs, 0);
+  EXPECT_GE(times.totalMs, times.loginMs);
+  EXPECT_EQ(times.attempts, 1);
+
+  // sendQuery()/awaitQuery(): both queries are out before either is awaited, the replies are
+  // taken in any order, and one never answered times out counting from its send.
+  auto iq = [](const char* xmlns, bool typed) {
+    BinaryNode n = binary::node("iq", {{"to", "s.whatsapp.net"}, {"xmlns", xmlns}});
+    if (typed) n.attrs["type"] = "get";  // the fake server answers typed iqs it does not know with a result
+    return n;
+  };
+  socket::WASocket::PendingQuery qa = sock->sendQuery(iq("test:a", true));
+  socket::WASocket::PendingQuery qb = sock->sendQuery(iq("test:b", true));
+  ASSERT_TRUE(server.waitForNode([](const BinaryNode& n) { return binary::attrOr(n, "xmlns") == "test:b"; }));
+  const BinaryNode rb = sock->awaitQuery(qb);
+  const BinaryNode ra = sock->awaitQuery(qa);
+  EXPECT_EQ(binary::attrOr(ra, "type"), "result");
+  EXPECT_NE(binary::attrOr(ra, "id"), binary::attrOr(rb, "id"));
+  EXPECT_THROW((void)sock->awaitQuery(qa), WaError);  // already taken
+  socket::WASocket::PendingQuery silent = sock->sendQuery(iq("test:silent", false), std::chrono::milliseconds(200));
+  try {
+    (void)sock->awaitQuery(silent);
+    ADD_FAILURE() << "an unanswered query returned";
+  } catch (const WaError& e) {
+    EXPECT_EQ(e.statusCode, socket::kTimedOut);
+  }
 
   wam::BinaryInfo info;
   info.events.push_back({"WamDroppedEvent", {{"droppedEventCode", int64_t(1)}}, {}});

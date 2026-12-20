@@ -3,7 +3,7 @@
 #include <math.h>  // ::llround: older libstdc++ builds lack std::llround
 #include <cctype>
 #include <cstdio>
-#include <future>
+#include <utility>
 
 #include "auth/prekeys.h"
 #include "auth/validate_connection.h"
@@ -105,6 +105,7 @@ WASocket::WASocket(auth::Config cfg, auth::AuthState& authState)
   wsOpts.origin = utils::kDefaultOrigin;
   wsOpts.headers = cfg_.options.headers;
   wsOpts.connectTimeoutMs = cfg_.connectTimeoutMs;
+  wsOpts.addressCache = cfg_.addressCache;
   wsOpts.logger = logSink_;
   ws_ = std::make_unique<WsClient>(cfg_.waWebSocketUrl, wsOpts);
 
@@ -157,20 +158,20 @@ utils::HttpOptions WASocket::httpOptions() const {
   http.tlsCaFile = cfg_.tlsCaFile;
   http.proxy = cfg_.fetchAgent;
   http.headers = cfg_.options.headers;
+  http.addressCache = cfg_.addressCache;
   return http;
 }
 
 WASocket::ConnectTimings WASocket::connectTimings() const {
-  ConnectTimings t;
-  t.dnsMs = ws_ ? ws_->dnsMs.load() : -1;
-  t.tcpMs = ws_ ? ws_->tcpMs.load() : -1;
-  t.tlsMs = ws_ ? ws_->tlsMs.load() : -1;
-  t.upgradeMs = ws_ ? ws_->upgradeMs.load() : -1;
-  t.noiseMs = noiseMs_;
-  t.loginMs = loginMs_;
-  t.totalMs = totalMs_;
-  t.attempts = ws_ ? ws_->attempts.load() : 0;
-  return t;
+  const WsClient::ConnectTimes ws = ws_->connectTimes();
+  return ConnectTimings{.dnsMs = ws.dnsMs,
+                        .tcpMs = ws.tcpMs,
+                        .tlsMs = ws.tlsMs,
+                        .upgradeMs = ws.upgradeMs,
+                        .noiseMs = noiseMs_,
+                        .loginMs = loginMs_,
+                        .totalMs = totalMs_,
+                        .attempts = ws.attempts};
 }
 
 void WASocket::connect() {
@@ -419,11 +420,26 @@ void WASocket::onFrameLocked(Bytes frame) {
 
 std::string WASocket::generateMessageTag() { return tagPrefix_ + std::to_string(epoch_++); }
 
-BinaryNode WASocket::query(BinaryNode n, std::optional<std::chrono::milliseconds> timeout) {
+WASocket::PendingQuery::PendingQuery(WASocket* owner, std::string id, std::future<BinaryNode> reply,
+                                     std::chrono::steady_clock::time_point deadline)
+    : owner_(owner), id_(std::move(id)), reply_(std::move(reply)), deadline_(deadline) {}
+
+WASocket::PendingQuery::PendingQuery(PendingQuery&& o) noexcept
+    : owner_(std::exchange(o.owner_, nullptr)),
+      id_(std::move(o.id_)),
+      reply_(std::move(o.reply_)),
+      deadline_(o.deadline_) {}
+
+WASocket::PendingQuery::~PendingQuery() {
+  if (!owner_) return;
+  std::lock_guard<std::mutex> lk(owner_->pendingMtx_);
+  owner_->pending_.erase(id_);
+}
+
+WASocket::PendingQuery WASocket::sendQuery(BinaryNode n, std::optional<std::chrono::milliseconds> timeout) {
   if (!n.attrs.count("id")) n.attrs["id"] = generateMessageTag();
   const std::string id = n.attrs["id"];
   auto waiter = std::make_shared<std::promise<BinaryNode>>();
-  std::future<BinaryNode> result = waiter->get_future();
   {
     std::lock_guard<std::mutex> lk(stateMtx_);
     if (closed_) throw WaError("Connection Closed", kConnectionClosed);
@@ -432,24 +448,26 @@ BinaryNode WASocket::query(BinaryNode n, std::optional<std::chrono::milliseconds
     std::lock_guard<std::mutex> lk(pendingMtx_);
     pending_[id] = waiter;
   }
-  auto forget = [&]() {
-    std::lock_guard<std::mutex> lk(pendingMtx_);
-    pending_.erase(id);
-  };
-  try {
-    sendNode(n);
-  } catch (...) {
-    forget();
-    throw;
-  }
-  const auto limit = timeout.value_or(std::chrono::milliseconds(cfg_.defaultQueryTimeoutMs));
-  if (result.wait_for(limit) != std::future_status::ready) {
-    forget();
-    throw WaError("Timed Out", kTimedOut);
-  }
-  BinaryNode reply = result.get();  // rethrows failPendingQueries()
+  // From here the destructor takes the id out of pending_ again unless the reply is awaited.
+  PendingQuery q(
+      this, id, waiter->get_future(),
+      std::chrono::steady_clock::now() + timeout.value_or(std::chrono::milliseconds(cfg_.defaultQueryTimeoutMs)));
+  sendNode(n);
+  return q;
+}
+
+BinaryNode WASocket::awaitQuery(PendingQuery& q) {
+  if (!q.reply_.valid()) throw WaError("query already awaited", 400);
+  if (q.reply_.wait_until(q.deadline_) != std::future_status::ready) throw WaError("Timed Out", kTimedOut);
+  q.owner_ = nullptr;                 // answered: dispatch took it out of pending_
+  BinaryNode reply = q.reply_.get();  // rethrows failPendingQueries()
   binary::assertNodeErrorFree(reply);
   return reply;
+}
+
+BinaryNode WASocket::query(BinaryNode n, std::optional<std::chrono::milliseconds> timeout) {
+  PendingQuery q = sendQuery(std::move(n), timeout);
+  return awaitQuery(q);
 }
 
 void WASocket::failPendingQueries(int statusCode, const std::string& message) {
@@ -765,12 +783,13 @@ void WASocket::handleSuccess(const BinaryNode& n) {
   successAtMs_ = steadyMs();
   try {
     updateServerTimeOffset(n);
-    // The passive iq needs nothing of the pre-key check: asked together they cost one round trip
-    // instead of two, which shows on a slow link where "open" waits for both. The pre-keys stay on
-    // this thread: their creds update is persisted inline only from the worker.
-    std::future<void> passive = std::async(std::launch::async, [this]() { sendPassiveIq("active"); });
-    uploadPreKeysToServerIfRequired();  // handles its own errors
-    passive.get();
+    uploadPreKeysToServerIfRequired();
+    sendPassiveIq("active");
+    try {
+      digestKeyBundle();
+    } catch (const std::exception& e) {
+      logError("failed to run digest after login", e);
+    }
   } catch (const std::exception& e) {
     logError("failed to send initial passive iq", e);
   }
@@ -781,14 +800,6 @@ void WASocket::handleSuccess(const BinaryNode& n) {
   totalMs_ = static_cast<int>(steadyMs() - connectAtMs_);
   ev.emit(ConnectionUpdate{.connection = "open"});
   sendUnifiedSession();
-  // The digest only checks the server's key bundle: a round trip that "open" no longer waits for.
-  post([this]() {
-    try {
-      digestKeyBundle();
-    } catch (const std::exception& e) {
-      logError("failed to run digest after login", e);
-    }
-  });
 
   const std::optional<auth::Me> me = user();
   if (auto lid = attr(n, "lid"); lid && me && !me->id.empty()) {

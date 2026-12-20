@@ -6,9 +6,11 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "common.h"
 #include "logger.h"
+#include "utils/cache_store.h"
 
 namespace wa::net {
 class Stream;
@@ -31,6 +33,15 @@ struct WsOptions {
   std::string origin;                          // Origin header (Baileys: https://web.whatsapp.com)
   std::map<std::string, std::string> headers;  // extra handshake headers
   int connectTimeoutMs = 20'000;               // TCP + proxy + TLS + upgrade
+  // A mobile link now and then stalls one step of a connect (the TCP connect, the TLS handshake,
+  // the upgrade) for 4-9 s - a lost packet and its slow retransmission - where the whole connect
+  // takes about 1.5 s. An attempt that times out (a refusal does not) is given up after these
+  // and begun again on a new connection, which does not wait for the old one's retransmits; the
+  // attempt after the last has what is left of connectTimeoutMs, so a slow but working link is
+  // not made worse. Empty: one attempt.
+  std::vector<int> connectAttemptMs{5'000, 6'000};
+  // host -> the address that answered last time (net::AddressCache); unset = the process's.
+  std::shared_ptr<utils::CacheStore<std::string>> addressCache;
   log::Sink logger;                            // what the I/O thread (and the callbacks on it) log; empty = global
 };
 
@@ -52,10 +63,13 @@ class WsClient {
   void connect();
   void send(const Bytes& data);  // one BINARY frame; dropped unless open
   [[nodiscard]] bool isOpen() const noexcept;
-  // How long the connect took, for the app's log: the DNS lookup, the TCP connect, the TLS
-  // handshake, then the WebSocket upgrade. -1 until reached.
-  std::atomic<int> dnsMs{-1}, tcpMs{-1}, tlsMs{-1}, upgradeMs{-1};
-  std::atomic<int> attempts{0};  // connects started: more than one when a stalled one was given up
+  // Where the connect's time went, for the app's log: the last attempt's DNS lookup, TCP connect,
+  // TLS handshake and WebSocket upgrade (-1: not reached), and how many attempts there were.
+  struct ConnectTimes {
+    int dnsMs = -1, tcpMs = -1, tlsMs = -1, upgradeMs = -1;
+    int attempts = 0;  // more than 1: a stalled attempt was begun again (WsOptions::connectAttemptMs)
+  };
+  [[nodiscard]] ConnectTimes connectTimes() const;
   // Sends a close frame (1000), waits briefly for the server's, and joins
   // the I/O thread.
   void close();
@@ -79,6 +93,8 @@ class WsClient {
   std::atomic<bool> stop_{false};
   // Guards the stream (a TLS session is not thread-safe) and the output
   // buffer: the I/O thread reads/writes under it, send() writes under it.
+  mutable std::mutex timesMtx_;
+  ConnectTimes times_;  // under timesMtx_
   std::mutex ioMtx_;
   net::Stream* stream_ = nullptr;  // set while the connection is open
   std::string out_;                // encoded frames not yet written

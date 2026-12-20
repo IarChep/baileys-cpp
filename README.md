@@ -73,10 +73,17 @@ SOCKS5/5h, with credentials. `options.headers` are added to the WebSocket
 handshake and HTTP requests. Compared with the IXWebSocket client it replaced,
 it matches or beats it in every benchmark (same latency, several times the
 throughput on small messages) and sends what Baileys sends
-([bench/README.md](bench/README.md)). The socket's caches (`msgRetryCounterCache`,
-`userDevicesCache`, `callOfferCache`, `placeholderResendCache`, as
-`utils::CacheStore`), its Signal layer (`makeSignalRepository`) and its logger
-(`Config::logger`) can be replaced.
+([bench/README.md](bench/README.md)). Connecting is tuned for slow mobile
+links: the addresses of a host are raced Happy Eyeballs style (RFC 8305: the
+families alternate, a new attempt every 250 ms, the first to answer wins), the
+address that answered last time is dialled before any DNS lookup
+(`Config::addressCache`), the CA bundle is parsed once per process, a stalled
+WebSocket connect is begun again on a fresh connection, and
+`connectTimings()` tells where a connect's time went. The socket's caches
+(`msgRetryCounterCache`, `userDevicesCache`, `callOfferCache`,
+`placeholderResendCache`, `addressCache`, as `utils::CacheStore`), its Signal
+layer (`makeSignalRepository`) and its logger (`Config::logger`) can be
+replaced.
 
 ## Dependencies
 
@@ -271,7 +278,14 @@ Events are the structs in `src/types/events.h` (`MessagesUpsert`,
 one per Baileys event name.
 
 Listeners run on the socket's worker thread. They may call `sock.query(...)`
-and other blocking methods.
+and other blocking methods. Queries that do not depend on each other can go
+out together, like Baileys' `Promise.all`, without a thread each:
+
+```cpp
+auto a = sock->sendQuery(iqA);  // sent at once
+auto b = sock->sendQuery(iqB);
+BinaryNode ra = sock->awaitQuery(a), rb = sock->awaitQuery(b);  // one round trip for both
+```
 
 Proxies, extra headers, caches, the Signal layer and logging are options too:
 
@@ -285,7 +299,15 @@ cfg.makeSignalRepository = [](auto creds, auto& keys, auto pnToLid) {
   return std::make_unique<MySignalRepository>(creds, keys, pnToLid);  // subclass of signal::SignalRepository
 };
 cfg.logger = [](wa::log::Level level, const std::string& msg) { /* this socket's logs */ };
+cfg.addressCache = std::make_shared<MyDiskCache<std::string>>();  // host -> last IP, kept across starts
 ```
+
+After "open", `sock->connectTimings()` has the DNS lookup, TCP connect, TLS
+handshake, WebSocket upgrade, Noise handshake and login times of the
+connection, and how many connect attempts it took. A local file sent as media
+can carry `MediaMessageInput::cacheKey` (say its path, size and time): with
+`mediaCache` set, sending it again - after a dropped connection - reuses the
+upload, as media from a URL already does.
 
 ### Video thumbnails
 

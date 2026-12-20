@@ -7,7 +7,6 @@
 #include <psa/crypto.h>
 
 #include <algorithm>
-#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <map>
@@ -38,12 +37,11 @@ int randomCallback(void*, unsigned char* out, size_t len) {
   return 0;
 }
 
-// The CA bundle, parsed once and shared by every TLS connection. A bundle of ~140
-// certificates takes a phone's CPU hundreds of ms to parse, and the WebSocket and
-// each download parsed it again; on a slow link the connect should wait for the
-// network only. Read-only after parsing, so connections may verify against it at
-// once. Keyed by the PEM text or by the file's path and time, so a bundle replaced
-// on disk is read again.
+// The CA bundle, parsed once and shared by every TLS connection: a bundle of ~140 certificates
+// takes a phone's CPU hundreds of ms to parse, and the WebSocket and each download parsed it
+// again. Read-only once parsed, so connections verify against it at the same time (mbedTLS only
+// reads a CA chain). One entry per PEM text or file; a file is parsed again once its size or
+// time changes, and the old chain lives on in the connections still using it.
 struct CaChain {
   CaChain() { mbedtls_x509_crt_init(&crt); }
   ~CaChain() { mbedtls_x509_crt_free(&crt); }
@@ -53,19 +51,22 @@ struct CaChain {
 };
 
 std::shared_ptr<const CaChain> loadCaChain(const std::string& caFile) {
+  struct Entry {
+    std::string stamp;  // a file's size and time; "" for PEM text
+    std::shared_ptr<const CaChain> chain;
+  };
   static std::mutex mtx;
-  static std::map<std::string, std::shared_ptr<const CaChain>> cache;
+  static std::map<std::string, Entry> cache;  // PEM text or file path -> the parsed bundle
   const bool pem = caFile.rfind("-----BEGIN", 0) == 0;
-  std::string key = caFile;
+  std::string stamp;
   if (!pem) {
-    std::error_code ec;
-    const auto t = std::filesystem::last_write_time(caFile, ec);
-    if (!ec)
-      key += "|" + std::to_string(static_cast<long long>(
-                       std::chrono::duration_cast<std::chrono::milliseconds>(t.time_since_epoch()).count()));
+    std::error_code ec, ec2;
+    const auto time = std::filesystem::last_write_time(caFile, ec);
+    const auto size = std::filesystem::file_size(caFile, ec2);
+    if (!ec && !ec2) stamp = std::to_string(size) + "|" + std::to_string(time.time_since_epoch().count());
   }
   std::lock_guard<std::mutex> lk(mtx);
-  if (auto it = cache.find(key); it != cache.end()) return it->second;
+  if (auto it = cache.find(caFile); it != cache.end() && it->second.stamp == stamp) return it->second.chain;
   auto chain = std::make_shared<CaChain>();
   int rc;
   if (pem)  // PEM text; the length includes the NUL
@@ -73,7 +74,7 @@ std::shared_ptr<const CaChain> loadCaChain(const std::string& caFile) {
   else rc = mbedtls_x509_crt_parse_file(&chain->crt, caFile.c_str());
   // > 0: some certificates of a system bundle did not parse; fine while at least one did.
   if (rc < 0 || chain->crt.version == 0) throw NetError("cannot load TLS CA bundle " + caFile + ": " + mbedError(rc));
-  cache[key] = chain;
+  cache[caFile] = Entry{stamp, chain};
   return chain;
 }
 
@@ -183,10 +184,10 @@ class TlsStream final : public Stream {
   void verifyIpHost(const std::string& host) {
     const mbedtls_x509_crt* peer = mbedtls_ssl_get_peer_cert(&ssl_);
     uint32_t flags = 0;
-    const int rc = peer ? mbedtls_x509_crt_verify(const_cast<mbedtls_x509_crt*>(peer),
-                                                  const_cast<mbedtls_x509_crt*>(&ca_->crt), nullptr, host.c_str(),
-                                                  &flags, nullptr, nullptr)
-                        : -1;
+    const int rc =
+        peer ? mbedtls_x509_crt_verify(const_cast<mbedtls_x509_crt*>(peer), const_cast<mbedtls_x509_crt*>(&ca_->crt),
+                                       nullptr, host.c_str(), &flags, nullptr, nullptr)
+             : -1;
     if (rc == 0) return;
     char info[512] = "no peer certificate";
     if (flags) mbedtls_x509_crt_verify_info(info, sizeof info, "", flags);
@@ -200,9 +201,9 @@ class TlsStream final : public Stream {
       const int rc = mbedtls_ssl_handshake(&ssl_);
       if (rc == 0) return;
       if (rc == MBEDTLS_ERR_SSL_WANT_READ) {
-        if (!inner_->hasPending() && !waitFd(fd(), false, deadline)) throw NetError("TLS handshake timed out");
+        if (!inner_->hasPending() && !waitFd(fd(), false, deadline)) throw NetTimeout("TLS handshake timed out");
       } else if (rc == MBEDTLS_ERR_SSL_WANT_WRITE) {
-        if (!waitFd(fd(), true, deadline)) throw NetError("TLS handshake timed out");
+        if (!waitFd(fd(), true, deadline)) throw NetTimeout("TLS handshake timed out");
       } else if (rc == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) {
         continue;
       } else {

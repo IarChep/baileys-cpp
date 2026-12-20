@@ -6,6 +6,9 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
+
+#include "utils/cache_store.h"
 
 // Networking under the WebSocket and HTTP clients: TCP, proxies (Baileys'
 // `agent` / `fetchAgent`) and TLS (mbedTLS). POSIX sockets; every socket is
@@ -15,6 +18,15 @@ namespace wa::net {
 struct NetError : std::runtime_error {
   using std::runtime_error::runtime_error;
 };
+// A wait that ran into its deadline (connect, TLS handshake, read, write), as opposed to a refusal
+// or a broken connection: the caller may begin again on a fresh connection.
+struct NetTimeout : NetError {
+  using NetError::NetError;
+};
+
+namespace sock {
+struct Address;
+}
 
 using Clock = std::chrono::steady_clock;
 using Deadline = Clock::time_point;
@@ -103,25 +115,43 @@ struct ConnectOptions {
   // CA bundle for TLS (see resolveTlsCaFile), used for the target and for an
   // https:// proxy. Empty = system bundle.
   std::string tlsCaFile;
-  // Filled when set, for the app's log: the DNS lookup, the TCP connect and the TLS handshake of
-  // this call (-1: not reached). On a slow link they tell which of the three is the long one.
-  struct Times {
-    int dnsMs = -1, tcpMs = -1, tlsMs = -1;
-  };
-  Times* times = nullptr;
+  // host -> the address it answered on last time (see AddressCache). Unset = defaultAddressCache().
+  std::shared_ptr<utils::CacheStore<std::string>> addressCache;
 };
 
-// The address a host answered on last time, as text ("" none). A DNS lookup on a mobile link
-// sometimes stalls for 4-5 s, so tcpConnect tries this address first - without asking DNS - and
-// resolves only when it does not answer. Kept for the process; an app that wants it across starts
-// saves addressHint() after a connect and hands it back with setAddressHint() before the next one.
-[[nodiscard]] std::string addressHint(const std::string& host);
-void setAddressHint(const std::string& host, const std::string& ip);
+// host -> the address that answered on it last time, as an IP literal. connect() dials that address
+// first, without a DNS lookup - one on a mobile link now and then stalls for seconds - and resolves
+// only when it does not answer within 4 s; whichever address answers is stored back. Entries are
+// only ever read through sock::parseIp, so a stale or bad one costs a lookup, never a wrong host
+// (TLS still checks the name).
+using AddressCache = utils::CacheStore<std::string>;
+// The process-wide one, entries kept 6 h: shared by every socket and HTTP request, so that a new
+// socket after a reconnect finds the address the old one used. Apps that want it across starts
+// pass their own CacheStore.
+[[nodiscard]] std::shared_ptr<AddressCache> defaultAddressCache();
+
+// Where a connect()'s time went, for the app's log; -1: the step was not reached. dnsMs is 0 when
+// the remembered address answered without a lookup.
+struct ConnectTimes {
+  int dnsMs = -1, tcpMs = -1, tlsMs = -1;
+};
 
 // Opens a stream to host:port, through opts.proxy when set, with TLS on top
-// when `tls` (SNI + certificate and host name verification). Throws NetError.
+// when `tls` (SNI + certificate and host name verification). Throws NetError
+// (NetTimeout when the deadline passed). `times`, when set, is filled as the
+// steps go, also when one of them fails.
 [[nodiscard]] std::unique_ptr<Stream> connect(const std::string& host, uint16_t port, bool tls,
-                                              const ConnectOptions& opts, Deadline deadline);
+                                              const ConnectOptions& opts, Deadline deadline,
+                                              ConnectTimes* times = nullptr);
+
+// connect()'s TCP step over addresses already resolved, Happy Eyeballs style (RFC 8305): the
+// families interleaved, the first one's first; the next address dialled once the previous ones
+// have had 250 ms without an answer (or at once when one fails), up to 4 at a time; the first to
+// connect wins and the rest are closed. A dead route (IPv6 on many mobile networks) so costs
+// 250 ms, not the deadline. `winner`: the index in `addrs` that connected. Throws NetError
+// (NetTimeout when the deadline passed with attempts still pending).
+[[nodiscard]] std::unique_ptr<Stream> connectFirst(const std::vector<sock::Address>& addrs, Deadline deadline,
+                                                   size_t* winner = nullptr);
 
 // Wraps `inner` in a TLS client session for `host` (handshake done before
 // returning).

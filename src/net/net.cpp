@@ -4,10 +4,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
-#include <map>
-#include <mutex>
+#include <optional>
 #include <vector>
 
 #include "common.h"
@@ -129,10 +129,10 @@ size_t readSome(Stream& s, std::span<uint8_t> buf, Deadline deadline) {
       case Io::Ok: return r.n;
       case Io::Eof: return 0;
       case Io::WantRead:
-        if (!s.hasPending() && !waitFd(s.fd(), false, deadline)) throw NetError("read timed out");
+        if (!s.hasPending() && !waitFd(s.fd(), false, deadline)) throw NetTimeout("read timed out");
         break;
       case Io::WantWrite:
-        if (!waitFd(s.fd(), true, deadline)) throw NetError("read timed out");
+        if (!waitFd(s.fd(), true, deadline)) throw NetTimeout("read timed out");
         break;
     }
   }
@@ -146,10 +146,10 @@ void writeAll(Stream& s, std::span<const uint8_t> data, Deadline deadline) {
       case Io::Ok: off += r.n; break;
       case Io::Eof: throw NetError("connection closed while writing");
       case Io::WantWrite:
-        if (!waitFd(s.fd(), true, deadline)) throw NetError("write timed out");
+        if (!waitFd(s.fd(), true, deadline)) throw NetTimeout("write timed out");
         break;
       case Io::WantRead:
-        if (!s.hasPending() && !waitFd(s.fd(), false, deadline)) throw NetError("write timed out");
+        if (!s.hasPending() && !waitFd(s.fd(), false, deadline)) throw NetTimeout("write timed out");
         break;
     }
   }
@@ -210,130 +210,169 @@ class TcpStream final : public Stream {
   int fd_;
 };
 
-// How long one address gets while others are left to try.
-constexpr int kPerAddressMs = 6'000;
+// RFC 8305 5: the next address once the previous ones have had this long without an answer.
+constexpr auto kAttemptDelay = std::chrono::milliseconds(250);
+// Attempts at once: with the cancel fd, within the 8 entries every sock::poll backend takes.
+constexpr size_t kMaxAttempts = 4;
 // A remembered address that does not answer within this gives way to a DNS lookup.
-constexpr int kHintMs = 4'000;
-// A remembered address older than this (in the process) is looked up again.
-constexpr auto kHintTtl = std::chrono::hours(6);
-
-struct Hint {
-  std::string ip;
-  Clock::time_point at;
-};
-std::mutex g_hintMtx;
-std::map<std::string, Hint>& hints() {
-  static std::map<std::string, Hint> m;  // under g_hintMtx
-  return m;
-}
-
-std::string ipText(const sock::Address& a) {
-  char buf[64];
-  if (a.family == sock::Family::V4) {
-    std::snprintf(buf, sizeof buf, "%u.%u.%u.%u", a.ip[0], a.ip[1], a.ip[2], a.ip[3]);
-  } else {
-    std::snprintf(buf, sizeof buf, "%x:%x:%x:%x:%x:%x:%x:%x", (a.ip[0] << 8) | a.ip[1], (a.ip[2] << 8) | a.ip[3],
-                  (a.ip[4] << 8) | a.ip[5], (a.ip[6] << 8) | a.ip[7], (a.ip[8] << 8) | a.ip[9],
-                  (a.ip[10] << 8) | a.ip[11], (a.ip[12] << 8) | a.ip[13], (a.ip[14] << 8) | a.ip[15]);
-  }
-  return buf;
-}
+constexpr int kRememberedMs = 4'000;
+// How long the default address cache keeps an entry.
+constexpr auto kAddressTtl = std::chrono::hours(6);
 
 int msSince(Clock::time_point t) {
   return static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t).count());
 }
 
-// Dials `addrs` in turn. `more`: other candidates follow this list, so none may hold the whole deadline.
-std::unique_ptr<Stream> dialAddresses(const std::vector<sock::Address>& addrs, bool more, int perAddressMs,
-                                      Deadline deadline, std::string& lastError, bool& timedOut) {
-  for (size_t i = 0; i < addrs.size(); ++i) {
-    const sock::Address& a = addrs[i];
-    const sock::Fd fd = sock::open(a.family);
-    if (fd < 0) {
-      lastError = sock::errorText(sock::lastError());
-      timedOut = false;
-      continue;
-    }
-    int err = sock::connect(fd, a);
-    if (sock::connectPending(err)) {
-      const Deadline until = i + 1 < addrs.size() || more ? std::min(deadline, deadlineIn(perAddressMs)) : deadline;
-      bool ready;
-      try {
-        ready = waitFd(fd, true, until);
-      } catch (...) {  // cancelled
-        sock::close(fd);
-        throw;
-      }
-      if (!ready) {
-        sock::close(fd);
-        timedOut = true;
-        if (Clock::now() >= deadline) return nullptr;
+bool sameIp(const sock::Address& a, const sock::Address& b) {
+  return a.family == b.family && std::memcmp(a.ip, b.ip, a.family == sock::Family::V4 ? 4 : 16) == 0;
+}
+
+// The address as an IP literal sock::parseIp reads back.
+std::string ipText(const sock::Address& a) {
+  char buf[48];
+  if (a.family == sock::Family::V4) {
+    std::snprintf(buf, sizeof buf, "%u.%u.%u.%u", a.ip[0], a.ip[1], a.ip[2], a.ip[3]);
+  } else {
+    int n = 0;
+    for (int i = 0; i < 16; i += 2)
+      n += std::snprintf(buf + n, sizeof buf - n, i ? ":%x" : "%x", (a.ip[i] << 8) | a.ip[i + 1]);
+  }
+  return buf;
+}
+
+// RFC 8305 4: the order to dial `addrs` in, as indices - the families alternate, the resolver's
+// first family first, each in its own order.
+std::vector<size_t> interleaveFamilies(const std::vector<sock::Address>& addrs) {
+  std::vector<size_t> first, other, out;
+  for (size_t i = 0; i < addrs.size(); ++i) (addrs[i].family == addrs[0].family ? first : other).push_back(i);
+  for (size_t i = 0; i < first.size() || i < other.size(); ++i) {
+    if (i < first.size()) out.push_back(first[i]);
+    if (i < other.size()) out.push_back(other[i]);
+  }
+  return out;
+}
+
+// How a race ended without a connection.
+struct RaceFailure {
+  bool timedOut = false;  // the deadline passed with attempts pending
+  std::string lastError = "no address";
+};
+
+// Dials `addrs` as connectFirst() describes. nullptr (and `failure`) when none connected; throws
+// only NetError("cancelled") (CancelScope) or a failed poll.
+std::unique_ptr<Stream> race(const std::vector<sock::Address>& all, Deadline deadline, RaceFailure& failure,
+                             size_t* winner) {
+  const std::vector<size_t> order = interleaveFamilies(all);
+  struct Attempt {
+    sock::Fd fd;
+    size_t index;
+  };
+  std::vector<Attempt> live;
+  const ScopeExit closeLosers([&] {
+    for (const Attempt& a : live) sock::close(a.fd);
+  });
+  auto won = [&](sock::Fd fd, size_t index) {
+    sock::setNoDelay(fd);
+    if (winner) *winner = order[index];
+    return std::make_unique<TcpStream>(fd);
+  };
+  size_t next = 0;
+  Clock::time_point nextAt = Clock::now();
+  for (;;) {
+    const bool canStart = next < order.size() && live.size() < kMaxAttempts;
+    if (canStart && Clock::now() >= nextAt) {
+      const size_t i = next++;
+      const sock::Fd fd = sock::open(all[order[i]].family);
+      if (fd < 0) {
+        failure.lastError = sock::errorText(sock::lastError());
         continue;
       }
-      err = sock::socketError(fd);
+      const int err = sock::connect(fd, all[order[i]]);
+      if (err == 0) return won(fd, i);
+      if (!sock::connectPending(err)) {  // refused at once: the next one now
+        failure.lastError = sock::errorText(err);
+        sock::close(fd);
+        continue;
+      }
+      live.push_back({fd, i});
+      nextAt = Clock::now() + kAttemptDelay;
+      continue;
     }
-    if (err == 0) {
-      sock::setNoDelay(fd);
-      return std::make_unique<TcpStream>(fd);
+    if (live.empty()) return nullptr;  // every address failed
+    if (Clock::now() >= deadline) {
+      failure.timedOut = true;
+      return nullptr;
     }
-    lastError = sock::errorText(err);
-    timedOut = false;
-    sock::close(fd);
+    const Deadline wakeAt = canStart ? std::min(deadline, nextAt) : deadline;
+    const auto left = std::chrono::ceil<std::chrono::milliseconds>(wakeAt - Clock::now()).count();
+    sock::PollFd p[kMaxAttempts + 1];
+    const int n = static_cast<int>(live.size());
+    for (int k = 0; k < n; ++k) p[k] = {live[k].fd, sock::kWritable, 0};
+    if (tCancelFd >= 0) p[n] = {tCancelFd, sock::kReadable, 0};
+    const int rc =
+        sock::poll(p, n + (tCancelFd >= 0 ? 1 : 0), static_cast<int>(std::clamp<long long>(left, 0, 1 << 30)));
+    if (rc < 0) {
+      if (sock::interrupted(sock::lastError())) continue;
+      throw NetError("poll failed: " + sock::errorText(sock::lastError()));
+    }
+    if (rc == 0) continue;
+    if (tCancelFd >= 0 && p[n].revents) throw NetError("cancelled");
+    for (int k = n; k-- > 0;) {  // from the back: erasing keeps the lower indices
+      if (!p[k].revents) continue;
+      const Attempt a = live[k];
+      live.erase(live.begin() + k);
+      const int err = sock::socketError(a.fd);
+      if (err == 0) return won(a.fd, a.index);
+      failure.lastError = sock::errorText(err);
+      sock::close(a.fd);
+      nextAt = Clock::now();  // RFC 8305 5: a failure starts the next attempt at once
+    }
   }
-  return nullptr;
+}
+
+// `to`: "host:port", for the message.
+[[noreturn]] void throwRaceFailure(const RaceFailure& f, const std::string& to) {
+  if (f.timedOut) throw NetTimeout("connecting to " + to + " timed out");
+  throw NetError("cannot connect to " + to + ": " + f.lastError);
 }
 
 std::unique_ptr<Stream> tcpConnect(const std::string& host, uint16_t port, Deadline deadline,
-                                   ConnectOptions::Times* times = nullptr) {
-  std::string lastError = "no address";
-  bool timedOut = false;
+                                   const std::shared_ptr<AddressCache>& cache, ConnectTimes* times) {
+  const std::string to = host + ":" + std::to_string(port);
   const bool literal = sock::parseIp(host).has_value();
-  const auto began = Clock::now();
-
-  // The address that answered last time, without a DNS lookup first.
-  std::string hinted;
-  if (!literal) {
-    std::lock_guard<std::mutex> lk(g_hintMtx);
-    auto it = hints().find(host);
-    if (it != hints().end() && Clock::now() - it->second.at < kHintTtl) hinted = it->second.ip;
+  std::optional<sock::Address> remembered;
+  if (!literal && cache) {
+    if (const std::optional<std::string> ip = cache->get(host)) remembered = sock::parseIp(*ip);
   }
-  std::optional<sock::Address> hint = hinted.empty() ? std::nullopt : sock::parseIp(hinted);
-  auto remember = [&](const std::unique_ptr<Stream>& s, const sock::Address& a) {
-    if (s && !literal) setAddressHint(host, ipText(a));
-  };
-  if (hint) {
-    hint->port = port;
+  RaceFailure failure;
+  if (remembered) {  // no DNS lookup first
+    remembered->port = port;
     if (times) times->dnsMs = 0;
     const auto dialing = Clock::now();
-    if (auto s = dialAddresses({*hint}, true, kHintMs, deadline, lastError, timedOut)) {
+    if (auto s = race({*remembered}, std::min(deadline, deadlineIn(kRememberedMs)), failure, nullptr)) {
       if (times) times->tcpMs = msSince(dialing);
-      remember(s, *hint);  // its age starts again
+      cache->set(host, ipText(*remembered));  // its age starts again
       return s;
     }
+    if (Clock::now() >= deadline) throwRaceFailure(failure, to);
   }
 
+  const auto resolving = Clock::now();
   std::vector<sock::Address> addrs = sock::resolve(host, port, sock::Family::Any);
-  if (times) times->dnsMs = msSince(began);
+  if (times) times->dnsMs = msSince(resolving);
+  if (remembered)  // it has had its turn
+    addrs.erase(
+        std::remove_if(addrs.begin(), addrs.end(), [&](const sock::Address& a) { return sameIp(a, *remembered); }),
+        addrs.end());
+  if (addrs.empty()) throwRaceFailure(failure, to);
+  failure = {};
   const auto dialing = Clock::now();
-  // IPv4 first, each address on a share of the deadline: a network whose IPv6
-  // route is dead (a phone's mobile data often) would otherwise hold the whole
-  // deadline on the first address and never reach the IPv4 one.
-  std::stable_partition(addrs.begin(), addrs.end(), [](const sock::Address& a) { return a.family == sock::Family::V4; });
-  if (hint)  // the remembered one has had its turn
-    addrs.erase(std::remove_if(addrs.begin(), addrs.end(),
-                               [&](const sock::Address& a) { return ipText(a) == hinted; }),
-                addrs.end());
-  for (size_t i = 0; i < addrs.size(); ++i) {
-    const std::vector<sock::Address> one{addrs[i]};
-    if (auto s = dialAddresses(one, i + 1 < addrs.size(), kPerAddressMs, deadline, lastError, timedOut)) {
-      if (times) times->tcpMs = msSince(dialing);
-      remember(s, addrs[i]);
-      return s;
-    }
-    if (Clock::now() >= deadline) break;
-  }
-  if (timedOut) throw NetError("connecting to " + host + ":" + std::to_string(port) + " timed out");
-  throw NetError("cannot connect to " + host + ":" + std::to_string(port) + ": " + lastError);
+  size_t winner = 0;
+  auto s = race(addrs, deadline, failure, &winner);
+  if (!s) throwRaceFailure(failure, to);
+  if (times) times->tcpMs = msSince(dialing);
+  if (!literal && cache) cache->set(host, ipText(addrs[winner]));
+  return s;
 }
 
 // ---------------------------------------------------------------- proxies
@@ -473,29 +512,32 @@ void socks4Connect(Stream& s, const Url& proxy, const std::string& host, uint16_
 
 }  // namespace
 
-std::string addressHint(const std::string& host) {
-  std::lock_guard<std::mutex> lk(g_hintMtx);
-  auto it = hints().find(host);
-  return it == hints().end() ? std::string() : it->second.ip;
+std::shared_ptr<AddressCache> defaultAddressCache() {
+  static const std::shared_ptr<AddressCache> cache = utils::makeMemoryCacheStore<std::string>(kAddressTtl);
+  return cache;
 }
 
-void setAddressHint(const std::string& host, const std::string& ip) {
-  if (host.empty() || !sock::parseIp(ip)) return;  // only an address, never a name
-  std::lock_guard<std::mutex> lk(g_hintMtx);
-  hints()[host] = Hint{ip, Clock::now()};
+std::unique_ptr<Stream> connectFirst(const std::vector<sock::Address>& addrs, Deadline deadline, size_t* winner) {
+  RaceFailure failure;
+  if (auto s = race(addrs, deadline, failure, winner)) return s;
+  std::string to = "no address";
+  if (!addrs.empty()) to = ipText(addrs[0]) + ":" + std::to_string(addrs[0].port);
+  if (addrs.size() > 1) to += " (and " + std::to_string(addrs.size() - 1) + " more)";
+  throwRaceFailure(failure, to);
 }
 
 std::unique_ptr<Stream> connect(const std::string& host, uint16_t port, bool tls, const ConnectOptions& opts,
-                                Deadline deadline) {
+                                Deadline deadline, ConnectTimes* times) {
+  const std::shared_ptr<AddressCache> cache = opts.addressCache ? opts.addressCache : defaultAddressCache();
   std::unique_ptr<Stream> s;
   if (opts.proxy.empty()) {
-    s = tcpConnect(host, port, deadline, opts.times);
+    s = tcpConnect(host, port, deadline, cache, times);
   } else {
     const Url proxy = parseUrl(opts.proxy);
     static const char* kSchemes[] = {"http", "https", "socks", "socks5", "socks5h", "socks4", "socks4a"};
     if (std::find(std::begin(kSchemes), std::end(kSchemes), proxy.scheme) == std::end(kSchemes))
       throw NetError("unsupported proxy scheme: " + proxy.scheme);
-    s = tcpConnect(proxy.host, proxy.port, deadline);
+    s = tcpConnect(proxy.host, proxy.port, deadline, cache, times);  // the times to the proxy
     if (proxy.scheme == "http") {
       httpConnect(*s, proxy, host, port, deadline);
     } else if (proxy.scheme == "https") {
@@ -512,7 +554,7 @@ std::unique_ptr<Stream> connect(const std::string& host, uint16_t port, bool tls
   if (tls) {
     const auto handshaking = Clock::now();
     s = startTls(std::move(s), host, resolveTlsCaFile(opts.tlsCaFile), deadline);
-    if (opts.times) opts.times->tlsMs = msSince(handshaking);
+    if (times) times->tlsMs = msSince(handshaking);
   }
   return s;
 }
