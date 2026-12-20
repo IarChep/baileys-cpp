@@ -3,7 +3,7 @@ type: object
 cluster: core
 universe: live
 status: verified
-verified: 2026-12-20 @ bc5a480
+verified: 2026-12-20 @ 1bab8f1
 entity: src/crypto/cipher.h
 description: Crypto primitives - SHA, HMAC, HKDF, AES-GCM/CBC/CTR (mbedTLS) and X25519/XEdDSA
 ---

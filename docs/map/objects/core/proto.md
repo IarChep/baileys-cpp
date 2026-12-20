@@ -3,7 +3,7 @@ type: object
 cluster: core
 universe: live
 status: verified
-verified: 2026-12-20 @ bc5a480
+verified: 2026-12-20 @ 1bab8f1
 entity: proto/WAProto.proto
 description: WAProto - the generated protobuf types (proto::), included only through wa_proto.h
 ---

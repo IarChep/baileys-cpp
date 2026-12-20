@@ -3,7 +3,7 @@ type: object
 cluster: net
 universe: live
 status: verified
-verified: 2026-12-20 @ bc5a480
+verified: 2026-12-20 @ 1bab8f1
 entity: src/net/tls.cpp
 description: TLS client sessions over a Stream (mbedTLS) and the CA bundle parsed once per process
 ---

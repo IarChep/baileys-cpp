@@ -3,7 +3,7 @@ type: object
 cluster: auth
 universe: live
 status: verified
-verified: 2026-12-20 @ bc5a480
+verified: 2026-12-20 @ 1bab8f1
 entity: src/auth/prekeys.h
 description: Pre-key generation, the signed pre-key node and the encrypt/set upload stanza
 ---
@@ -24,7 +24,7 @@ are stored before upload and the creds counters move only after success.
 - `PreKeyUpdate` (counters to apply): `src/auth/prekeys.h:10`
 - `xmppSignedPreKey`, `xmppPreKey`: `src/auth/prekeys.h:15`
 - `getNextPreKeys`, `getNextPreKeysNode`: `src/auth/prekeys.h:18`, `src/auth/prekeys.h:24`
-- Counts: `src/socket/socket.h:68`; upload on login `src/socket/socket.cpp:948`, `src/socket/socket.cpp:968`
+- Counts: `src/socket/socket.h:68`; upload on login `src/socket/socket.cpp:955`, `src/socket/socket.cpp:975`
 
 ## Connected to
 

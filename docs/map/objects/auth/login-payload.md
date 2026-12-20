@@ -3,7 +3,7 @@ type: object
 cluster: auth
 universe: live
 status: verified
-verified: 2026-12-20 @ bc5a480
+verified: 2026-12-20 @ 1bab8f1
 entity: src/auth/validate_connection.h
 description: ClientPayload for registration/login, pairing QR string, pairing code, pair-success handling
 ---
@@ -24,7 +24,7 @@ The server decides "new device" vs "known device" from the payload alone: regist
 - QR data (`https://wa.me/settings/linked_devices#...`): `src/auth/validate_connection.h:18`
 - Platform ids from `Config::browser`: `src/auth/validate_connection.h:23`
 - Pairing code (Crockford, PBKDF2 key, ephemeral): `src/auth/validate_connection.h:30`
-- `configureSuccessfulPairing` (ADV HMAC, account signature, device signature): `src/auth/validate_connection.h:61`; used at `src/socket/socket.cpp:764`
+- `configureSuccessfulPairing` (ADV HMAC, account signature, device signature): `src/auth/validate_connection.h:61`; used at `src/socket/socket.cpp:771`
 
 ## Connected to
 

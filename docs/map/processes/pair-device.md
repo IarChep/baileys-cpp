@@ -2,7 +2,7 @@
 type: process
 universe: live
 status: verified
-verified: 2026-12-20 @ bc5a480
+verified: 2026-12-20 @ 1bab8f1
 description: First login: QR or pairing code, pair-success, creds saved, restart (515)
 consumes:
   - ../objects/auth/auth-state.md
@@ -27,9 +27,9 @@ The 515 restart is how WhatsApp ends pairing: the same connection never becomes 
 ## Steps
 
 1. Registration payload, since `creds.me` is unset: `src/socket/socket.cpp:371`.
-2. `pair-device` stanza with refs: `src/socket/socket.cpp:713`; the QR thread rotates them (60 s, then 20 s): `src/socket/socket.cpp:741`, `src/socket/socket.cpp:750`.
-3. Or a pairing code: `requestPairingCode` `src/socket/socket.cpp:599`.
-4. `pair-success`: `configureSuccessfulPairing` verifies HMAC and signatures, `updateCreds` stores `me`/`account`, `ConnectionUpdate{isNewLogin}`: `src/socket/socket.cpp:760`, `src/auth/validate_connection.h:61`.
+2. `pair-device` stanza with refs: `src/socket/socket.cpp:720`; the QR thread rotates them (60 s, then 20 s): `src/socket/socket.cpp:748`, `src/socket/socket.cpp:757`.
+3. Or a pairing code: `requestPairingCode` `src/socket/socket.cpp:606`.
+4. `pair-success`: `configureSuccessfulPairing` verifies HMAC and signatures, `updateCreds` stores `me`/`account`, `ConnectionUpdate{isNewLogin}`: `src/socket/socket.cpp:767`, `src/auth/validate_connection.h:61`.
 5. Server closes with 515 (`kRestartRequired`, `src/socket/socket.h:61`); policy says Reconnect: `src/socket/socket.cpp:59`.
 
 ## If you change this

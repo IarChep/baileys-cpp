@@ -3,7 +3,7 @@ type: object
 cluster: net
 universe: live
 status: verified
-verified: 2026-12-20 @ bc5a480
+verified: 2026-12-20 @ 1bab8f1
 entity: src/utils/http.h
 description: HTTP/1.1 client for media, link previews and version fetch; keep-alive pool
 ---
@@ -25,7 +25,7 @@ reused under another.
 - `HttpOptions` (headers, CA, timeout, redirects, proxy, decompress, keepAlive, addressCache, ipFamily, onSent): `src/utils/http.h:22`
 - `HttpResult`, `httpRequest`: `src/utils/http.h:51`, `src/utils/http.h:61`
 - Idle pool, 60 s: `src/utils/http.cpp:131`, `src/utils/http.cpp:143`, `src/utils/http.cpp:159`; pool key `src/utils/http.cpp:188`
-- The socket's defaults from `Config`: `WASocket::httpOptions` (`src/socket/socket.h:232`)
+- The socket's defaults from `Config`: `WASocket::httpOptions` (`src/socket/socket.h:236`)
 
 ## Connected to
 

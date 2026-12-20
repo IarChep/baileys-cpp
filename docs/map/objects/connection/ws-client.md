@@ -3,7 +3,7 @@ type: object
 cluster: connection
 universe: live
 status: verified
-verified: 2026-12-20 @ bc5a480
+verified: 2026-12-20 @ 1bab8f1
 entity: src/socket/ws_client.h
 description: WsClient - the WebSocket (RFC 6455) under the socket, its I/O thread and stalled-connect retries
 ---
@@ -32,7 +32,7 @@ aborts a connect in progress through the wake pair and `CancelScope`.
 ## Connected to
 
 - **owns:** the I/O thread, the stream, the wake pair
-- **owned-by:** [wasocket](wasocket.md) (`ws_`: `src/socket/socket.h:296`)
+- **owned-by:** [wasocket](wasocket.md) (`ws_`: `src/socket/socket.h:300`)
 - **joins:** [net-connect](../net/net-connect.md), [noise-handler](noise-handler.md) (bytes go there via `onBytes`)
 - **looks-like-but-is-not:** IXWebSocket in `third_party/`: the client this replaced, now leftover (tests' echo server and `bench/` only)
 

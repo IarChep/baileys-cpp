@@ -3,7 +3,7 @@ type: object
 cluster: messages
 universe: live
 status: verified
-verified: 2026-12-20 @ bc5a480
+verified: 2026-12-20 @ 1bab8f1
 entity: src/utils/link_preview.h
 description: Link previews, image/video thumbnails, profile pictures, audio duration and waveform
 ---

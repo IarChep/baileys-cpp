@@ -3,7 +3,7 @@ type: object
 cluster: connection
 universe: live
 status: verified
-verified: 2026-12-20 @ bc5a480
+verified: 2026-12-20 @ 1bab8f1
 entity: src/socket/socket.h
 description: WASocket - one connection - threads, queries, stanza routing, login handlers, timers, end
 ---
@@ -23,15 +23,15 @@ routed to waiting queries from the I/O thread and never wait on the worker.
 
 ## Shape
 
-- Threads: I/O (wa-ws), worker, scheduler, timer, QR: `src/socket/socket.h:81`, `src/socket/socket.h:323`, `src/socket/socket.h:331`, `src/socket/socket.h:342`
+- Threads: I/O (wa-ws), worker, scheduler, timer, QR: `src/socket/socket.h:81`, `src/socket/socket.h:332`, `src/socket/socket.h:340`, `src/socket/socket.h:351`
 - `connect()` starts them: `src/socket/socket.cpp:179`; WebSocket callbacks wired in the constructor: `src/socket/socket.cpp:114`
 - Noise handshake and incoming frames: `src/socket/socket.cpp:354`; replies to pending queries are resolved there, everything else is posted to the worker
-- `query` = `sendQuery` + `awaitQuery` (several in flight without threads): `src/socket/socket.h:120`, `src/socket/socket.h:125`, `src/socket/socket.cpp:441`, `src/socket/socket.cpp:461`
-- Stanza routing by Baileys' `CB:` keys: `onNode` `src/socket/socket.h:214`, `dispatch` `src/socket/socket.cpp:558`, registrations `src/socket/socket.cpp:681`
-- Login: `handlePairSuccess` `src/socket/socket.cpp:760`, `handleSuccess` (pre-keys, passive, digest, "open") `src/socket/socket.cpp:783`
-- `updateCreds` (persisted inline on the worker): `src/socket/socket.cpp:585`
-- Timers: handshake deadline and keep-alive `src/socket/socket.cpp:1006`; `schedule` / `post` `src/socket/socket.h:237`, `src/socket/socket.h:246`
-- `end()` fails pending queries and emits "close": `src/socket/socket.cpp:217`, `src/socket/socket.cpp:475`
+- `query` = `sendQuery` + `awaitQuery` (several in flight without threads; a `PendingQuery` may outlive the socket, it holds the pending table weakly): `src/socket/socket.h:120`, `src/socket/socket.h:129`, `src/socket/socket.cpp:439`, `src/socket/socket.cpp:459`
+- Stanza routing by Baileys' `CB:` keys: `onNode` `src/socket/socket.h:218`, `dispatch` `src/socket/socket.cpp:565`, registrations `src/socket/socket.cpp:688`
+- Login: `handlePairSuccess` `src/socket/socket.cpp:767`, `handleSuccess` (pre-keys, passive, digest, "open") `src/socket/socket.cpp:790`
+- `updateCreds` (persisted inline on the worker): `src/socket/socket.cpp:592`
+- Timers: handshake deadline and keep-alive `src/socket/socket.cpp:1013`; `schedule` / `post` `src/socket/socket.h:241`, `src/socket/socket.h:250`
+- `end()` fails pending queries and emits "close": `src/socket/socket.cpp:217`, `src/socket/socket.cpp:479`
 - `DisconnectReason` codes: `src/socket/socket.h:54`; `connectTimings()`: `src/socket/socket.h:111`
 
 ## Connected to

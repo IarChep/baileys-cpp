@@ -3,7 +3,7 @@ type: object
 cluster: social
 universe: live
 status: verified
-verified: 2026-12-20 @ bc5a480
+verified: 2026-12-20 @ 1bab8f1
 entity: src/socket/usync.h
 description: USync queries - devices, contacts, LIDs, status, disappearing mode; onWhatsApp
 ---
@@ -24,7 +24,7 @@ and parses.
 - `USyncUser` builder: `src/socket/usync.h:12`
 - Result types: `src/socket/usync.h:46`, `src/socket/usync.h:90`
 - `USyncQuery`, `toNode`, `parseResult`: `src/socket/usync.h:95`, `src/socket/usync.h:123`, `src/socket/usync.h:125`
-- Execution and `onWhatsApp` on the socket: `src/socket/socket.h:199`, `src/socket/socket.h:206`
+- Execution and `onWhatsApp` on the socket: `src/socket/socket.h:203`, `src/socket/socket.h:210`
 
 ## Connected to
 

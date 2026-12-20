@@ -3,7 +3,7 @@ type: object
 cluster: signal
 universe: live
 status: verified
-verified: 2026-12-20 @ bc5a480
+verified: 2026-12-20 @ 1bab8f1
 entity: src/signal/lid_mapping.h
 description: Phone-number <-> LID user mappings, cached, resolved through USync when unknown
 ---

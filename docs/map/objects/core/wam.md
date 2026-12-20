@@ -3,7 +3,7 @@ type: object
 cluster: core
 universe: live
 status: verified
-verified: 2026-12-20 @ bc5a480
+verified: 2026-12-20 @ 1bab8f1
 entity: src/wam/wam.h
 description: WAM analytics buffers (encodeWAM) sent with sendWAMBuffer
 ---
@@ -21,7 +21,7 @@ hand, so names and ids track upstream; encoding throws on an unknown name exactl
 
 - `EventInput`, `BinaryInfo`, `encodeWAM`: `src/wam/wam.h:19`, `src/wam/wam.h:33`
 - Generated tables (`constants.cpp`): `src/wam/wam.h:35`; generator `tests/interop/gen_wam_constants.mjs`
-- Sent by `WASocket::sendWAMBuffer`: `src/socket/socket.h:186`
+- Sent by `WASocket::sendWAMBuffer`: `src/socket/socket.h:190`
 
 ## Connected to
 

@@ -2,7 +2,7 @@
 type: process
 universe: live
 status: verified
-verified: 2026-12-20 @ bc5a480
+verified: 2026-12-20 @ 1bab8f1
 description: Build, ctest, check.sh quick, then merge a branch
 consumes:
   - ../objects/build/cmake-options.md

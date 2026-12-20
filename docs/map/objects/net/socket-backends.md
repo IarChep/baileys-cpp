@@ -3,7 +3,7 @@ type: object
 cluster: net
 universe: live
 status: verified
-verified: 2026-12-20 @ bc5a480
+verified: 2026-12-20 @ 1bab8f1
 entity: src/net/sockets.h
 description: The OS socket seam - resolve, TCP, UDP, poll, wake pair; posix, win32, symbian backends
 ---

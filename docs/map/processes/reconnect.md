@@ -2,7 +2,7 @@
 type: process
 universe: live
 status: verified
-verified: 2026-12-20 @ bc5a480
+verified: 2026-12-20 @ 1bab8f1
 description: A closed socket is replaced by a new one with the same AuthState
 consumes:
   - ../objects/connection/wasocket.md
@@ -25,7 +25,7 @@ Baileys has no in-socket reconnection and neither does this port: one socket per
 
 ## Steps
 
-1. `end()`: `src/socket/socket.cpp:217`; pending queries fail: `src/socket/socket.cpp:475`.
+1. `end()`: `src/socket/socket.cpp:217`; pending queries fail: `src/socket/socket.cpp:479`.
 2. Code -> action: `actionForDisconnect` `src/socket/socket.cpp:50`; `NextAction` `src/socket/socket.h:73`.
 3. `waitForClose()`: `src/socket/socket.cpp:206`.
 4. The app's loop: `examples/common/example.cpp:179`, `examples/common/example.cpp:190`.

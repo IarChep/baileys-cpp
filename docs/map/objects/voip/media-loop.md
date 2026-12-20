@@ -3,7 +3,7 @@ type: object
 cluster: voip
 universe: live
 status: verified
-verified: 2026-12-20 @ bc5a480
+verified: 2026-12-20 @ 1bab8f1
 entity: src/voip/media.h
 description: A call's media thread - relay link, STUN keepalive, 60 ms audio, video, playout
 ---

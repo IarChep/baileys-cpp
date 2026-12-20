@@ -3,7 +3,7 @@ type: object
 cluster: connection
 universe: live
 status: verified
-verified: 2026-12-20 @ bc5a480
+verified: 2026-12-20 @ 1bab8f1
 entity: src/utils/event_buffer.h
 description: Baileys' event buffer - ev.buffer/flush and consolidated EventBatch for ev.process
 ---
@@ -26,7 +26,7 @@ small events. Merging needs JS object order, hence `InsertionMap`.
 - `InsertionMap`: `src/utils/event_buffer.h:20`; `BufferedEventData`: `src/utils/event_buffer.h:83`
 - `EventBatch` for `eventBuffer().process()`: `src/utils/event_buffer.h:124`
 - `EventBuffer`: `src/utils/event_buffer.h:140`
-- The socket creates it: `src/socket/socket.cpp:81`; buffers on relogin `src/socket/socket.cpp:193`; flushes after offline notifications `src/socket/socket.cpp:706`
+- The socket creates it: `src/socket/socket.cpp:81`; buffers on relogin `src/socket/socket.cpp:193`; flushes after offline notifications `src/socket/socket.cpp:713`
 
 ## Connected to
 

@@ -3,7 +3,7 @@ type: object
 cluster: binary
 universe: live
 status: verified
-verified: 2026-12-20 @ bc5a480
+verified: 2026-12-20 @ 1bab8f1
 entity: src/binary/binary.h
 description: WABinary encode/decode - token dictionaries, nibble/hex packing, zlib frames
 ---

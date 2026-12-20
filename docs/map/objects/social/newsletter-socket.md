@@ -3,7 +3,7 @@ type: object
 cluster: social
 universe: live
 status: verified
-verified: 2026-12-20 @ bc5a480
+verified: 2026-12-20 @ 1bab8f1
 entity: src/socket/newsletter.h
 description: NewsletterSocket - WhatsApp channels over GraphQL (w:mex)
 ---

@@ -3,7 +3,7 @@ type: object
 cluster: auth
 universe: live
 status: verified
-verified: 2026-12-20 @ bc5a480
+verified: 2026-12-20 @ 1bab8f1
 entity: src/auth/creds.h
 description: AuthCreds (creds.json) - identity keys, registration, me, pre-key counters, account
 ---
@@ -24,7 +24,7 @@ opaque JSON (`processedHistoryMessages`, `additionalData`) stay raw text so they
 - `AuthCreds` fields (noise key, identity, signed pre-key, registrationId, `me`, `account`, pre-key counters, `lastPropHash`, `routingInfo`, ...): `src/auth/creds.h:40`
 - `initAuthCreds`, `signedKeyPair`: `src/auth/creds.h:68`
 - JSON both ways, M1 reader: `src/auth/creds.h:72`; file I/O (atomic, 0600): `src/auth/creds.h:77`
-- Mutated only through `WASocket::updateCreds`, which emits `CredsUpdate`: `src/socket/socket.cpp:585`
+- Mutated only through `WASocket::updateCreds`, which emits `CredsUpdate`: `src/socket/socket.cpp:592`
 
 ## Connected to
 

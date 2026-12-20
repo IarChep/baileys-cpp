@@ -3,7 +3,7 @@ type: object
 cluster: connection
 universe: live
 status: verified
-verified: 2026-12-20 @ bc5a480
+verified: 2026-12-20 @ 1bab8f1
 entity: src/noise/noise_handler.h
 description: Noise XX handshake (25519, AES-GCM, SHA-256) and transport framing over the WebSocket
 ---
@@ -25,7 +25,7 @@ sign its own chain. Frames may split across WebSocket messages, so decoding buff
 - Constructor: ephemeral key, header, routing info, cert root pin: `src/noise/noise_handler.h:14`
 - Pinned intermediate check: `src/noise/noise_handler.cpp:130`
 - `encodeFrame` / `decodeFrame` (reassembly): `src/noise/noise_handler.h:26`, `src/noise/noise_handler.h:29`
-- Driven under `noiseMtx_` by the socket: `src/socket/socket.h:294`, `src/socket/socket.cpp:354`
+- Driven under `noiseMtx_` by the socket: `src/socket/socket.h:298`, `src/socket/socket.cpp:354`
 
 ## Connected to
 
