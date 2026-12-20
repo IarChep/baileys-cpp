@@ -1,8 +1,8 @@
 Baileys/
 .remember/
-# build: a directory, or a symlink to a larger disk (README, Building)
+# build: a directory, or a symlink to a larger disk (README, Building). Only the top-level one:
+# docs/map/objects/build/ is part of the map.
 /build
-build/
 *.o
 *.a
 .superpowers/

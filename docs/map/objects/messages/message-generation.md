@@ -3,7 +3,7 @@ type: object
 cluster: messages
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/utils/messages.h
 description: AnyMessageContent -> proto::Message -> WAMessage (Baileys generateWAMessage and friends)
 ---
@@ -23,9 +23,9 @@ callbacks in `MessageGenerationOptions`, which keeps this file free of socket st
 ## Shape
 
 - Content structs (`UrlInfo`, `PollContent`, `EventContent`, `ProductContent`, ...): `src/utils/messages.h:28`
-- `AnyMessageContent`: `src/utils/messages.h:140`
-- `MessageGenerationOptions` (upload, getUrlInfo, addressCache, ipFamily, ...): `src/utils/messages.h:180`
-- `prepareWAMessageMedia`, `generateWAMessageContent`, `generateWAMessageFromContent`, `generateWAMessage`: `src/utils/messages.h:214`, `src/utils/messages.h:221`, `src/utils/messages.h:223`, `src/utils/messages.h:225`
+- `AnyMessageContent`: `src/utils/messages.h:141`
+- `MessageGenerationOptions` (upload, getUrlInfo, addressCache, ipFamily, ...): `src/utils/messages.h:181`
+- `prepareWAMessageMedia`, `generateWAMessageContent`, `generateWAMessageFromContent`, `generateWAMessage`: `src/utils/messages.h:215`, `src/utils/messages.h:222`, `src/utils/messages.h:224`, `src/utils/messages.h:226`
 - The socket fills the callbacks (link previews on): `src/socket/messages_send.cpp:704`
 
 ## Connected to

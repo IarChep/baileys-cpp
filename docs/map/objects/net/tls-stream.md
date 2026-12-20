@@ -3,7 +3,7 @@ type: object
 cluster: net
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/net/tls.cpp
 description: TLS client sessions over a Stream (mbedTLS) and the CA bundle parsed once per process
 ---
@@ -44,7 +44,7 @@ path, PEM text, `NONE`) or probed Linux paths, and is parsed once and shared rea
 
 | Surface | Role |
 |---|---|
-| apps | `Config::tlsCaFile` (README "TLS trust anchors") |
+| apps | `Config::tlsCaFile` (README "Writing an application", Configuration) |
 
 ## See
 

@@ -3,7 +3,7 @@ type: object
 cluster: messages
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/utils/history.h
 description: History sync blobs - download, inflate, decode, into chats/contacts/messages/LID mappings
 ---

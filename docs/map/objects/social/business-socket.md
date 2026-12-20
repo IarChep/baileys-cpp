@@ -3,7 +3,7 @@ type: object
 cluster: social
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/socket/business.h
 description: BusinessSocket - catalog, collections, orders, products, business profile
 ---

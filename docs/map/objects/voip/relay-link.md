@@ -3,7 +3,7 @@ type: object
 cluster: voip
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/voip/relay.h
 description: UDP to a WhatsApp relay, DTLS client, SCTP data channel, STUN over it
 ---

@@ -3,7 +3,7 @@ type: object
 cluster: auth
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/auth/creds.h
 description: AuthCreds (creds.json) - identity keys, registration, me, pre-key counters, account
 ---

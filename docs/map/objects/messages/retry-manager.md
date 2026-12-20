@@ -3,7 +3,7 @@ type: object
 cluster: messages
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/utils/message_retry_manager.h
 description: MessageRetryManager - recent sent messages for resend, session recreation, phone requests
 ---

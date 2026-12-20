@@ -3,7 +3,7 @@ type: object
 cluster: net
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/net/sockets.h
 description: The OS socket seam - resolve, TCP, UDP, poll, wake pair; posix, win32, symbian backends
 ---
@@ -38,7 +38,7 @@ Sockets are plain `int` fds so the rest of the library and its users stay platfo
 
 ## If you change this
 
-- **Hits:** all three backends must change together; `tests/test_sockets.cpp`; the README section "Socket backends"; Symbian and win32 are compile-checked only
+- **Hits:** all three backends must change together; `tests/test_sockets.cpp`; the README section "Porting to a platform"; Symbian and win32 are compile-checked only
 - **Does not hit:** [tls-stream](tls-stream.md)
 
 ## Surfaces

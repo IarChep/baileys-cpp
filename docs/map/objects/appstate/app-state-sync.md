@@ -3,7 +3,7 @@ type: object
 cluster: appstate
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/utils/chat_utils.h
 description: App-state sync (Syncd) - LTHash, patch MACs, encode/decode patches and snapshots, sync actions
 ---

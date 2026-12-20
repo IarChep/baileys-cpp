@@ -2,7 +2,7 @@
 type: process
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 description: Fetch and apply app-state patches; send chat modifications
 consumes:
   - ../objects/appstate/app-state-sync.md

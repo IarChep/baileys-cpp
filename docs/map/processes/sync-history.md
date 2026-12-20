@@ -2,7 +2,7 @@
 type: process
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 description: History sync notification to downloaded, inflated, emitted history
 consumes:
   - ../objects/messages/history-sync.md

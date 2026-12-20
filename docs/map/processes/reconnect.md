@@ -2,7 +2,7 @@
 type: process
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 description: A closed socket is replaced by a new one with the same AuthState
 consumes:
   - ../objects/connection/wasocket.md

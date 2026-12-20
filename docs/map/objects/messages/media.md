@@ -3,7 +3,7 @@ type: object
 cluster: messages
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/utils/media.h
 description: Media keys, encryption, upload/download, media retry (messages-media.ts)
 ---

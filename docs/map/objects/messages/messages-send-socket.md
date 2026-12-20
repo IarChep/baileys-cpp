@@ -3,7 +3,7 @@ type: object
 cluster: messages
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/socket/messages_send.h
 description: MessagesSendSocket - sendMessage, relay, device fan-out, sessions, receipts, media upload
 ---

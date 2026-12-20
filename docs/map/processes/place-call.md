@@ -2,7 +2,7 @@
 type: process
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 description: Offer or accept a call through relay and media threads to terminate
 consumes:
   - ../objects/voip/call-engine.md

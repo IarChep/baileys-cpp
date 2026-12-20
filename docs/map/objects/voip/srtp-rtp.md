@@ -3,7 +3,7 @@ type: object
 cluster: voip
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/voip/rtp.h
 description: RTP with WhatsApp's extension, RTCP, and the E2E SRTP key schedule
 ---

@@ -3,7 +3,7 @@ type: object
 cluster: voip
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/voip/codec.h
 description: Call audio - own MLow encoder/decoder and Opus, 60 ms frames, negotiation
 ---

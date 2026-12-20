@@ -2,7 +2,7 @@
 type: process
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 description: Encrypt and upload, or download and decrypt, media
 consumes:
   - ../objects/messages/media.md
@@ -25,7 +25,7 @@ The key travels only inside the Signal-encrypted message, so the CDN never sees 
 
 ## Steps
 
-1. Prepare and encrypt: `src/utils/messages.h:214`, `src/utils/media.h:78`.
+1. Prepare and encrypt: `src/utils/messages.h:215`, `src/utils/media.h:78`.
 2. Upload: `refreshMediaConn`, `waUploadToServer`: `src/socket/messages_send.h:101`, `src/socket/messages_send.cpp:793`.
 3. Download: `src/utils/media.h:153`, `src/utils/media.h:182`.
 4. Expired URL: `updateMediaMessage` and media retry: `src/socket/messages_send.h:108`, `src/utils/media.h:193`.

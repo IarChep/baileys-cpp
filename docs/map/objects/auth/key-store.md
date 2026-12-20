@@ -3,7 +3,7 @@ type: object
 cluster: auth
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/auth/keys.h
 description: SignalKeyStore - typed key data in Baileys' JSON; memory, file, cacheable and transactional stores
 ---

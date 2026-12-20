@@ -3,7 +3,7 @@ type: object
 cluster: signal
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/signal/session_cipher.h
 description: libsignal-node port - X3DH session builder, Double Ratchet cipher, session records in libsignal's JSON
 ---

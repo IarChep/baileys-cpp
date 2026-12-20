@@ -3,7 +3,7 @@ type: object
 cluster: voip
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/socket/calls.h
 description: CallsSocket - the top layer; offer/accept/reject/terminate calls, audio and video I/O
 ---

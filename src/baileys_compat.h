@@ -1,7 +1,7 @@
 #pragma once
 // Baileys' names for the public constants, for code ported from TypeScript
 // (`DEFAULT_ORIGIN` → `kDefaultOrigin`, ...). The library itself uses the
-// kCamelCase names (see "Code style" in README.md). Included by baileys.h.
+// kCamelCase names (see "Contributing" in README.md). Included by baileys.h.
 //
 // Not aliased: names short enough to collide with platform macros (Baileys'
 // QueryIds.CREATE / DELETE / ..., now mex::QueryIds::Create / Delete / ...).

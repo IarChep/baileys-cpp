@@ -3,7 +3,7 @@ type: object
 cluster: signal
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/signal/group/group_cipher.h
 description: Group messaging - sender keys, distribution messages, GroupCipher
 ---

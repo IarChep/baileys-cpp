@@ -2,7 +2,7 @@
 type: process
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 description: Bring a Baileys change into the C++ port with its vectors
 consumes:
   - ../objects/build/test-suites.md

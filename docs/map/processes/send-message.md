@@ -2,7 +2,7 @@
 type: process
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 description: Content to proto, devices and sessions, encrypt per device, relay, ack
 consumes:
   - ../objects/messages/message-generation.md
@@ -26,7 +26,7 @@ Every device must get its own copy, including our other devices (as a `deviceSen
 
 ## Steps
 
-1. `sendMessage`: `src/socket/messages_send.cpp:679`; content: `generateWAMessage` `src/utils/messages.h:225` (link previews `src/socket/messages_send.cpp:704`).
+1. `sendMessage`: `src/socket/messages_send.cpp:679`; content: `generateWAMessage` `src/utils/messages.h:226` (link previews `src/socket/messages_send.cpp:704`).
 2. `relayMessage`: `src/socket/messages_send.cpp:309`.
 3. Devices: `getUSyncDevices` `src/socket/messages_send.h:75`; sessions: `assertSessions` `src/socket/messages_send.h:79`.
 4. Per-device `<enc>`: `createParticipantNodes` `src/socket/messages_send.cpp:276`; groups: `encryptGroupMessage` `src/signal/repository.h:51`.

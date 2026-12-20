@@ -3,7 +3,7 @@ type: object
 cluster: connection
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/socket/make_socket.h
 description: makeWASocket and the inheritance chain WASocket -> Chats -> ... -> Communities -> Calls
 ---
@@ -23,7 +23,7 @@ ported method in the file that mirrors its TS source and lets later layers call 
 
 - `WASocketFull = CallsSocket`, `makeWASocket`: `src/socket/make_socket.h:9`, `src/socket/make_socket.h:11`
 - The chain, bottom to top: `WASocket` -> `ChatsSocket` `src/socket/chats.h:21` -> `GroupsSocket` `src/socket/groups.h:13` -> `NewsletterSocket` `src/socket/newsletter.h:13` -> `MessagesSendSocket` `src/socket/messages_send.h:50` -> `MessagesRecvSocket` `src/socket/messages_recv.h:17` -> `BusinessSocket` `src/socket/business.h:13` -> `CommunitiesSocket` `src/socket/communities.h:12` -> `CallsSocket` `src/socket/calls.h:28`
-- README's layer list stops at `CommunitiesSocket`; the code adds `CallsSocket` on top (the code wins)
+- README's layer diagram ends at `CallsSocket`, `WASocketFull` (`src/socket/make_socket.h:9`)
 
 ## Connected to
 

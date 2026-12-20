@@ -3,7 +3,7 @@ type: object
 cluster: core
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/common.h
 description: Bytes, ScopeExit, parseInt, thread names, base64/hex, the JSON wrapper and WaError
 ---

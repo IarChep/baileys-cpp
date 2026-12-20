@@ -3,7 +3,7 @@ type: object
 cluster: connection
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/noise/noise_handler.h
 description: Noise XX handshake (25519, AES-GCM, SHA-256) and transport framing over the WebSocket
 ---

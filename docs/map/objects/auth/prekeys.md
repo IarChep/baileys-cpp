@@ -3,7 +3,7 @@ type: object
 cluster: auth
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/auth/prekeys.h
 description: Pre-key generation, the signed pre-key node and the encrypt/set upload stanza
 ---

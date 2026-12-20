@@ -3,7 +3,7 @@ type: object
 cluster: appstate
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/socket/chats.h
 description: ChatsSocket - presence, privacy, profile, app-state resync/patch, message upsert, init queries
 ---

@@ -3,7 +3,7 @@ type: object
 cluster: connection
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/config.h
 description: auth::Config (Baileys SocketConfig) - every socket option, grouped as Baileys groups them
 ---
@@ -37,7 +37,7 @@ them; unset means the in-memory default.
 
 ## If you change this
 
-- **Hits:** the layer that reads the field; README "Using the library" option list; `examples/common/` (`--proxy`)
+- **Hits:** the layer that reads the field; README "Writing an application" (Configuration); `examples/common/` (`--proxy`)
 - **Does not hit:** `AuthState` ([auth-state](../auth/auth-state.md)): credentials are not config
 
 ## Surfaces

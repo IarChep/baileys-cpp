@@ -3,7 +3,7 @@ type: object
 cluster: voip
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/voip/call_engine.h
 description: The call engine - 1:1 signaling (offer/preaccept/accept/transport/terminate), call keys, stanzas
 ---

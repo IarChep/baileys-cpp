@@ -3,7 +3,7 @@ type: object
 cluster: net
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/utils/http.h
 description: HTTP/1.1 client for media, link previews and version fetch; keep-alive pool
 ---

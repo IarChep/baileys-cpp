@@ -3,7 +3,7 @@ type: object
 cluster: voip
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/sctp/association.h
 description: Own SCTP (RFC 9260) as a sans-I/O state machine, and WebRTC data channels on it
 ---

@@ -3,7 +3,7 @@ type: object
 cluster: connection
 universe: live
 status: verified
-verified: 2026-12-20 @ 2dfc885
+verified: 2026-12-20 @ ce5faeb
 entity: src/socket/ws_client.h
 description: WsClient - the WebSocket (RFC 6455) under the socket, its I/O thread and stalled-connect retries
 ---
