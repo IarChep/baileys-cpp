@@ -393,11 +393,11 @@ void WASocket::onFrameLocked(Bytes frame) {
   if (auto id = attr(n, "id")) {
     std::shared_ptr<std::promise<BinaryNode>> waiter;
     {
-      std::lock_guard<std::mutex> lk(pendingMtx_);
-      auto it = pending_.find(*id);
-      if (it != pending_.end()) {
+      std::lock_guard<std::mutex> lk(pending_->mtx);
+      auto it = pending_->waiting.find(*id);
+      if (it != pending_->waiting.end()) {
         waiter = it->second;
-        pending_.erase(it);
+        pending_->waiting.erase(it);
       }
     }
     if (waiter) {
@@ -422,20 +422,18 @@ void WASocket::onFrameLocked(Bytes frame) {
 
 std::string WASocket::generateMessageTag() { return tagPrefix_ + std::to_string(epoch_++); }
 
-WASocket::PendingQuery::PendingQuery(WASocket* owner, std::string id, std::future<BinaryNode> reply,
+WASocket::PendingQuery::PendingQuery(std::weak_ptr<PendingTable> table, std::string id, std::future<BinaryNode> reply,
                                      std::chrono::steady_clock::time_point deadline)
-    : owner_(owner), id_(std::move(id)), reply_(std::move(reply)), deadline_(deadline) {}
+    : table_(std::move(table)), id_(std::move(id)), reply_(std::move(reply)), deadline_(deadline) {}
 
 WASocket::PendingQuery::PendingQuery(PendingQuery&& o) noexcept
-    : owner_(std::exchange(o.owner_, nullptr)),
-      id_(std::move(o.id_)),
-      reply_(std::move(o.reply_)),
-      deadline_(o.deadline_) {}
+    : table_(std::move(o.table_)), id_(std::move(o.id_)), reply_(std::move(o.reply_)), deadline_(o.deadline_) {}
 
 WASocket::PendingQuery::~PendingQuery() {
-  if (!owner_) return;
-  std::lock_guard<std::mutex> lk(owner_->pendingMtx_);
-  owner_->pending_.erase(id_);
+  const auto table = table_.lock();  // null after the socket is gone
+  if (!table) return;
+  std::lock_guard<std::mutex> lk(table->mtx);
+  table->waiting.erase(id_);
 }
 
 WASocket::PendingQuery WASocket::sendQuery(BinaryNode n, std::optional<std::chrono::milliseconds> timeout) {
@@ -447,12 +445,12 @@ WASocket::PendingQuery WASocket::sendQuery(BinaryNode n, std::optional<std::chro
     if (closed_) throw WaError("Connection Closed", kConnectionClosed);
   }
   {
-    std::lock_guard<std::mutex> lk(pendingMtx_);
-    pending_[id] = waiter;
+    std::lock_guard<std::mutex> lk(pending_->mtx);
+    pending_->waiting[id] = waiter;
   }
   // From here the destructor takes the id out of pending_ again unless the reply is awaited.
   PendingQuery q(
-      this, id, waiter->get_future(),
+      pending_, id, waiter->get_future(),
       std::chrono::steady_clock::now() + timeout.value_or(std::chrono::milliseconds(cfg_.defaultQueryTimeoutMs)));
   sendNode(n);
   return q;
@@ -460,8 +458,14 @@ WASocket::PendingQuery WASocket::sendQuery(BinaryNode n, std::optional<std::chro
 
 BinaryNode WASocket::awaitQuery(PendingQuery& q) {
   if (!q.reply_.valid()) throw WaError("query already awaited", 400);
-  if (q.reply_.wait_until(q.deadline_) != std::future_status::ready) throw WaError("Timed Out", kTimedOut);
-  q.owner_ = nullptr;                 // answered: dispatch took it out of pending_
+  if (q.reply_.wait_until(q.deadline_) != std::future_status::ready) {
+    if (const auto table = std::exchange(q.table_, {}).lock()) {  // a late reply is ignored
+      std::lock_guard<std::mutex> lk(table->mtx);
+      table->waiting.erase(q.id_);
+    }
+    throw WaError("Timed Out", kTimedOut);
+  }
+  q.table_.reset();                   // answered: dispatch took it out of pending_
   BinaryNode reply = q.reply_.get();  // rethrows failPendingQueries()
   binary::assertNodeErrorFree(reply);
   return reply;
@@ -476,8 +480,11 @@ void WASocket::failPendingQueries(int statusCode, const std::string& message) {
   std::map<std::string, std::shared_ptr<std::promise<BinaryNode>>> pending;
   std::vector<std::shared_ptr<StanzaWaiter>> waiters;
   {
+    std::lock_guard<std::mutex> lk(pending_->mtx);
+    pending.swap(pending_->waiting);
+  }
+  {
     std::lock_guard<std::mutex> lk(pendingMtx_);
-    pending.swap(pending_);
     waiters.swap(stanzaWaiters_);
   }
   for (auto& [id, waiter] : pending) waiter->set_exception(std::make_exception_ptr(WaError(message, statusCode)));

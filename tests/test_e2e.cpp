@@ -2260,6 +2260,8 @@ TEST(E2E, SocketUtilities) {
   } catch (const WaError& e) {
     EXPECT_EQ(e.statusCode, socket::kTimedOut);
   }
+  // never awaited, and destroyed after the socket (sock.reset() below): must not touch it (ASan)
+  socket::WASocket::PendingQuery dropped = sock->sendQuery(iq("test:dropped", false));
 
   wam::BinaryInfo info;
   info.events.push_back({"WamDroppedEvent", {{"droppedEventCode", int64_t(1)}}, {}});

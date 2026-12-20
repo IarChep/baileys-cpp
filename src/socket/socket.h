@@ -121,7 +121,11 @@ class WASocket {
   // query() in two halves: sendQuery() sends and returns at once, awaitQuery() waits for the
   // reply (the timeout counts from the send). Queries sent one after another before the first is
   // awaited travel together - Baileys' Promise.all over queries - without a thread per query.
-  // A PendingQuery dropped without awaitQuery() has its reply ignored.
+  // A PendingQuery dropped without awaitQuery() has its reply ignored. It may outlive the socket.
+ private:
+  struct PendingTable;
+
+ public:
   class PendingQuery {
    public:
     PendingQuery(PendingQuery&& o) noexcept;
@@ -131,9 +135,9 @@ class WASocket {
 
    private:
     friend class WASocket;
-    PendingQuery(WASocket* owner, std::string id, std::future<binary::BinaryNode> reply,
+    PendingQuery(std::weak_ptr<PendingTable> table, std::string id, std::future<binary::BinaryNode> reply,
                  std::chrono::steady_clock::time_point deadline);
-    WASocket* owner_;  // null once moved from or awaited
+    std::weak_ptr<PendingTable> table_;  // empty once moved from, awaited or timed out
     std::string id_;
     std::future<binary::BinaryNode> reply_;
     std::chrono::steady_clock::time_point deadline_;
@@ -306,9 +310,14 @@ class WASocket {
   std::vector<SocketEndHandler> endHandlers_;  // guarded by stateMtx_
   std::condition_variable stateCv_;            // finished_, handshake, registration, stop
 
-  // pending query() calls by stanza id
-  std::mutex pendingMtx_;
-  std::map<std::string, std::shared_ptr<std::promise<binary::BinaryNode>>> pending_;
+  // pending query() calls by stanza id; shared so a PendingQuery that outlives the socket
+  // finds it gone instead of touching freed memory
+  struct PendingTable {
+    std::mutex mtx;
+    std::map<std::string, std::shared_ptr<std::promise<binary::BinaryNode>>> waiting;
+  };
+  std::shared_ptr<PendingTable> pending_ = std::make_shared<PendingTable>();
+  std::mutex pendingMtx_;  // stanzaWaiters_
   struct StanzaWaiter {
     std::function<bool(const binary::BinaryNode&)> pred;
     std::shared_ptr<std::promise<binary::BinaryNode>> promise;
