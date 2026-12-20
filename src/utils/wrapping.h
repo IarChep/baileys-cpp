@@ -1,7 +1,7 @@
 #pragma once
 // Explicit modular arithmetic on unsigned integers - Rust's wrapping_add /
 // wrapping_sub / wrapping_mul. Code built with the integer sanitizers
-// (src/sctp, src/voip; cmake/Sanitizers.cmake) treats every other unsigned
+// (src/sctp, src/voip; cmake/BaileysInstrument.cmake) treats every other unsigned
 // wrap or narrowing as a bug, so serial numbers (TSN, RTP sequence, ROC)
 // and hash/PRNG arithmetic go through these.
 #include <concepts>

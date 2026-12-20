@@ -10,13 +10,13 @@
 ## Library under load
 
 ```bash
-cmake -S . -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release -DBAILEYS_BUILD_BENCH=ON
-cmake --build build-rel --target load_bench micro_bench
-build-rel/bench/load_bench recv       --peers 200 --msgs 30 --store memory
-build-rel/bench/load_bench recv-group --groups 10 --senders 20 --msgs 25
-build-rel/bench/load_bench send-group --members 256 --devices 2
-build-rel/bench/load_bench history    --chats 1000 --msgs 20
-build-rel/bench/micro_bench           # app-state snapshot, media crypto, WABinary
+cmake --preset release -B build/bench -DBAILEYS_BUILD_BENCH=ON
+cmake --build build/bench --target load_bench micro_bench
+build/bench/bench/load_bench recv       --peers 200 --msgs 30 --store memory
+build/bench/bench/load_bench recv-group --groups 10 --senders 20 --msgs 25
+build/bench/bench/load_bench send-group --members 256 --devices 2
+build/bench/bench/load_bench history    --chats 1000 --msgs 20
+build/bench/bench/micro_bench           # app-state snapshot, media crypto, WABinary
 ```
 
 `load_bench` pairs a fresh account with the E2E tests' fake WhatsApp server
@@ -89,10 +89,10 @@ libsodium can take over the curve math.
 library. These programs compare the two and show what each puts on the wire.
 
 ```bash
-cmake -S . -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release -DBAILEYS_BUILD_BENCH=ON
-cmake --build build-rel --target net_bench wire_client
+cmake --preset release -B build/bench -DBAILEYS_BUILD_BENCH=ON
+cmake --build build/bench --target net_bench wire_client
 (cd tests/interop && npm ci)          # the servers are Node's ws/http/https
-bench/run.py build-rel 5              # 5 alternating runs per client, medians
+bench/run.py build/bench 5              # 5 alternating runs per client, medians
 ```
 
 - `net_bench ours|ix ws|wss|http|https PORT`: one client against the servers
@@ -194,11 +194,11 @@ Checked beyond the byte captures (tests/test_net.cpp):
 ## SCTP: src/sctp vs usrsctp
 
 ```bash
-cmake -S . -B build-rel -G Ninja -DCMAKE_BUILD_TYPE=Release -DBAILEYS_BUILD_BENCH=ON \
+cmake --preset release -B build/bench -DBAILEYS_BUILD_BENCH=ON \
       -DBAILEYS_SCTP_REFERENCE_TESTS=ON
-cmake --build build-rel --target sctp_bench
-build-rel/bench/sctp_bench --mib 1024     # also --only ours|usrsctp, --only-workload bulk1k|...
-SCTP_BENCH_PROFILE=samples.txt build-rel/bench/sctp_bench ...  # program counters, 1 kHz
+cmake --build build/bench --target sctp_bench
+build/bench/bench/sctp_bench --mib 1024     # also --only ours|usrsctp, --only-workload bulk1k|...
+SCTP_BENCH_PROFILE=samples.txt build/bench/bench/sctp_bench ...  # program counters, 1 kHz
 ```
 
 Both stacks run the same workload in one process pinned to one core, each side
@@ -242,10 +242,10 @@ packet, and the TSN bitmap only once there is a gap.
 ## MLow (src/voip/mlow) vs whatsapp-rust
 
 ```bash
-cmake -S . -B build-rel -DCMAKE_BUILD_TYPE=Release -DBAILEYS_MLOW_RUST_REFERENCE=ON \
+cmake --preset release -B build/bench -DBAILEYS_MLOW_RUST_REFERENCE=ON \
   -DBAILEYS_MLOW_FIXTURES=ON   # or -DBAILEYS_MLOW_FIXTURES_DIR=<local corpus>
-cmake --build build-rel --target mlow_bench
-build-rel/tests/voip/mlow/mlow_bench 20
+cmake --build build/bench --target mlow_bench
+build/bench/tests/voip/mlow/mlow_bench 20
 ```
 
 Encodes the corpus' `synth_mic.raw` (110 frames of speech-like archetypes,

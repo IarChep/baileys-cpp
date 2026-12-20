@@ -12,6 +12,7 @@
 #include <zlib.h>
 #include "fake_wa_server.h"
 #include "net_test_util.h"
+#include "test_timing.h"
 
 #include <algorithm>
 #include <atomic>
@@ -95,7 +96,7 @@ TEST(E2E, PairThenReloginFromDisk) {
     // "open" is emitted after pre-keys, passive/active and digest are done.
     // The first login writes 812 pre-key files, each synced to disk, which a
     // busy disk (a parallel ctest right after a build) can stretch past 10 s.
-    EXPECT_TRUE(up.waitFor([&] { return up.open; }, 60s)) << "relogin never reached open";
+    EXPECT_TRUE(up.waitFor([&] { return up.open; }, wa::test::scaled(60s))) << "relogin never reached open";
     EXPECT_TRUE(up.qrs.empty());  // no QR on relogin
     EXPECT_EQ(sock.creds().me->lid, std::optional<std::string>("123456789@lid"));
   }
@@ -1927,7 +1928,7 @@ TEST(E2E, PairsWithPairingCode) {
         const BinaryNode* reg = binary::getChild(n, "link_code_companion_reg");
         return reg && binary::attrOr(*reg, "stage") == "companion_finish";
       },
-      120s));  // three PBKDF2 runs (2^17 rounds): slow under sanitizers
+      wa::test::scaled(60s)));  // three PBKDF2 runs (2^17 rounds): ~1 s plain, ~20 s under ASan
   {
     std::lock_guard<std::mutex> lk(reqMtx);
     EXPECT_EQ(requested, std::optional<std::string>(code));

@@ -1,88 +1,35 @@
 cmake_minimum_required(VERSION 3.20)
 project(baileys-cpp VERSION 0.1.0 LANGUAGES C CXX)
-set(CMAKE_CXX_STANDARD 23)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_EXPORT_COMPILE_COMMANDS ON)  # for editor/clangd IntelliSense
-
-# Tests default ON only when this is the top-level project (not a subdirectory).
-if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
-  set(_baileys_top ON)
-else()
-  set(_baileys_top OFF)
-endif()
-option(BAILEYS_BUILD_TESTS "Build the unit/integration tests" ${_baileys_top})
-option(BAILEYS_BUILD_EXAMPLES "Build the example programs (examples/)" ${_baileys_top})
-option(BAILEYS_WITH_OPUS "Decode Ogg/Opus voice notes for their waveform (third_party/opus)" ON)
-option(BAILEYS_WITH_GSTREAMER "Video thumbnails through GStreamer (utils::makeGStreamerVideoThumbnailer)" OFF)
-option(BAILEYS_WITH_SODIUM "Curve25519 math (X25519, XEdDSA) through the system libsodium instead of Monocypher" OFF)
-option(BAILEYS_SHARED "Build libbaileys-cpp as a shared library" OFF)
-option(BAILEYS_WARNINGS "Compiler warnings for the library, tests and examples" ${_baileys_top})
-option(BAILEYS_WERROR "Treat those warnings as errors (CI)" OFF)
-option(BAILEYS_BUILD_BENCH "Build the networking benchmarks against IXWebSocket (bench/)" OFF)
-option(BAILEYS_INSTALL "Generate install rules for the library and its headers" ${_baileys_top})
-# The socket backend (src/net/sockets.h): posix, win32, symbian, or the path of
-# your own implementation of that header (relative to the top-level source
-# dir). Empty: by platform.
-set(BAILEYS_NET_BACKEND "" CACHE STRING
-  "Socket backend: posix, win32, symbian or a path to a .cpp implementing net/sockets.h")
-if(BAILEYS_NET_BACKEND STREQUAL "")
-  if(WIN32)
-    set(BAILEYS_NET_BACKEND win32)
-  elseif(SYMBIAN_TARGET_ARCH OR CMAKE_SYSTEM_NAME STREQUAL "Symbian")  # symbian-platform's toolchain sets the former
-    set(BAILEYS_NET_BACKEND symbian)
-  else()
-    set(BAILEYS_NET_BACKEND posix)
-  endif()
-endif()
-if(BAILEYS_NET_BACKEND MATCHES "^(posix|win32|symbian)$")
-  set(_baileys_net_backend_src src/net/sockets_${BAILEYS_NET_BACKEND}.cpp)
-else()
-  get_filename_component(_baileys_net_backend_src "${BAILEYS_NET_BACKEND}" ABSOLUTE BASE_DIR "${CMAKE_SOURCE_DIR}")
-  if(NOT EXISTS "${_baileys_net_backend_src}")
-    message(FATAL_ERROR "BAILEYS_NET_BACKEND: no such file: ${BAILEYS_NET_BACKEND}")
-  endif()
-endif()
-message(STATUS "baileys-cpp socket backend: ${BAILEYS_NET_BACKEND}")
+list(APPEND CMAKE_MODULE_PATH ${CMAKE_CURRENT_SOURCE_DIR}/cmake)
+# Options, their checks, tags, instrumentation and the target helpers: cmake/BaileysProject.cmake.
+# The usual configurations are presets (CMakePresets.json): `cmake --preset dev`, `cmake --list-presets`.
+include(BaileysProject)
 if(BAILEYS_SHARED)
   # the bundled third-party archives end up inside the shared library
   set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 endif()
 
-find_package(Protobuf REQUIRED)
-find_package(ZLIB REQUIRED)  # WABinary: compressed stanzas
+# Protobuf and zlib come from the system - for a cross build, from the toolchain's sysroot
+# (cmake/toolchains/, BAILEYS_SYSROOT), never from this machine's /usr.
+find_package(Protobuf)
+find_package(ZLIB)  # WABinary: compressed stanzas
+if(NOT Protobuf_FOUND OR NOT ZLIB_FOUND)
+  if(CMAKE_CROSSCOMPILING)
+    set(_hint "install the target's libprotobuf and zlib into the sysroot (${CMAKE_SYSROOT}${CMAKE_FIND_ROOT_PATH}) "
+              "or point BAILEYS_SYSROOT at one that has them")
+  else()
+    set(_hint "install libprotobuf-dev, protobuf-compiler and zlib (README, Building)")
+  endif()
+  message(FATAL_ERROR "baileys-cpp: protobuf found: ${Protobuf_FOUND}, zlib found: ${ZLIB_FOUND}; ${_hint}")
+endif()
 # protobuf >= 22 needs abseil symbols at link time; older system protobuf
 # (e.g. Ubuntu 24.04's 3.21) has no abseil dependency.
 find_package(absl QUIET)
 
-# mbedtls, yyjson, monocypher, stb, opus, qrcodegen (examples), IXWebSocket +
-# googletest (tests): submodules
-# Warnings for our own targets (not third_party): baileys_set_warnings(target)
-function(baileys_set_warnings target)
-  if(NOT BAILEYS_WARNINGS)
-    return()
-  endif()
-  if(MSVC)
-    target_compile_options(${target} PRIVATE /W4 /permissive-)
-    if(BAILEYS_WERROR)
-      target_compile_options(${target} PRIVATE /WX)
-    endif()
-  else()
-    target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wshadow -Wnon-virtual-dtor
-      -Wold-style-cast -Woverloaded-virtual -Wimplicit-fallthrough
-      -Wno-missing-field-initializers)  # designated initializers leave the rest defaulted on purpose
-    if(BAILEYS_WERROR)
-      target_compile_options(${target} PRIVATE -Werror)
-    endif()
-  endif()
-endfunction()
-
 # mbedTLS configuration additions (threading): must be the same in every
 # translation unit that sees mbedTLS structs, so it is set for all targets.
 add_compile_definitions(MBEDTLS_USER_CONFIG_FILE="${CMAKE_CURRENT_SOURCE_DIR}/third_party/mbedtls_user_config.h")
-# Sanitizer / fuzzing modes (tools/check.sh): set before third_party so the
-# in-tree dependencies are instrumented too.
-include(cmake/Sanitizers.cmake)
-include(cmake/Fuzzing.cmake)
+# Sanitizers (cmake/BaileysInstrument.cmake) are already on: third_party/ is instrumented too.
 add_subdirectory(third_party)
 
 # ------------------------------------------------------------------ library
@@ -109,7 +56,7 @@ add_library(baileys_sctp STATIC ${_baileys_sctp_src})
 target_include_directories(baileys_sctp PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>)
 set_target_properties(baileys_sctp PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(baileys_sctp PRIVATE mbedcrypto)  # cookie HMAC, CSPRNG
-baileys_set_warnings(baileys_sctp)
+baileys_target(baileys_sctp FUZZ_COVERAGE)
 baileys_integer_sanitize_sources(${_baileys_sctp_src})
 add_subdirectory(src/voip/mlow)
 
@@ -122,7 +69,7 @@ set(BAILEYS_SOURCES
   # Noise XX handshake + transport framing
   src/noise/noise_handler.cpp
   # networking: TCP, proxies (agent/fetchAgent), TLS (mbedTLS)
-  src/net/net.cpp ${_baileys_net_backend_src} src/net/tls.cpp
+  src/net/net.cpp ${BAILEYS_NET_BACKEND_SOURCE} src/net/tls.cpp
   # auth: creds, key store + auth folder, pre-keys, registration/login/pairing
   src/auth/creds_init.cpp src/auth/creds_store.cpp src/auth/keys.cpp src/auth/auth_state.cpp
   src/auth/prekeys.cpp src/auth/validate_connection.cpp
@@ -159,7 +106,7 @@ else()
   add_library(baileys-cpp STATIC ${BAILEYS_SOURCES} $<TARGET_OBJECTS:wa_proto>)
 endif()
 add_library(baileys::baileys-cpp ALIAS baileys-cpp)
-baileys_set_warnings(baileys-cpp)
+baileys_target(baileys-cpp FUZZ_COVERAGE)
 set_target_properties(baileys-cpp PROPERTIES OUTPUT_NAME baileys-cpp)
 target_include_directories(baileys-cpp PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src>
@@ -248,7 +195,6 @@ endif()
 
 # Reference SCTP stack for src/sctp's interop/differential tests and
 # benchmarks (never linked into the library): usrsctp, fetched at a pinned commit.
-option(BAILEYS_SCTP_REFERENCE_TESTS "Test and benchmark src/sctp against usrsctp (fetches it)" OFF)
 if(BAILEYS_SCTP_REFERENCE_TESTS)
   include(FetchContent)
   set(sctp_build_programs OFF CACHE BOOL "" FORCE)
@@ -268,3 +214,5 @@ if(BAILEYS_BUILD_TESTS)
   enable_testing()
   add_subdirectory(tests)
 endif()
+
+baileys_summary()

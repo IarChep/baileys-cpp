@@ -9,7 +9,7 @@ extern "C" int LLVMFuzzerInitialize(int* argc, char*** argv);  // optional
 
 and registered in [CMakeLists.txt](CMakeLists.txt) with
 `baileys_add_fuzz_target(<name> SOURCES fuzz_<name>.cpp LIBS ...)`
-([cmake/Fuzzing.cmake](../../cmake/Fuzzing.cmake)). Structured inputs use
+([cmake/BaileysTargets.cmake](../../cmake/BaileysTargets.cmake); coverage instrumentation goes on our code only, never `third_party/`). Structured inputs use
 [FuzzedDataProvider](third_party/FuzzedDataProvider.h) (vendored from LLVM).
 
 Each target is built twice:
@@ -31,11 +31,10 @@ Each target is built twice:
 Running one by hand:
 
 ```bash
-CC=clang CXX=clang++ cmake -S . -B build-fuzz -G Ninja -DCMAKE_BUILD_TYPE=Debug \
-  -DBAILEYS_SANITIZE=address,undefined -DBAILEYS_FUZZ=ON
-cmake --build build-fuzz --target fuzz_<name>
+cmake --preset fuzz                       # Clang, ASan + UBSan, BAILEYS_FUZZ=ON, in build/fuzz
+cmake --build build/fuzz --target fuzz_<name>
 mkdir -p /tmp/corpus && cp tests/fuzz/corpus/<name>/* /tmp/corpus/
-build-fuzz/tests/fuzz/fuzz_<name> /tmp/corpus -dict=tests/fuzz/dict/<name>.dict -max_total_time=600
+build/fuzz/tests/fuzz/fuzz_<name> /tmp/corpus -dict=tests/fuzz/dict/<name>.dict -max_total_time=600
 ```
 
 A crash: minimise it (`fuzz_<name> -minimize_crash=1 -runs=20000

@@ -7,8 +7,11 @@
 #   tools/check.sh full    before a phase ends: quick + MSan + valgrind + 30 min per fuzz target
 #                          + corpus coverage + hardened Release with the reference tests
 #
+# Every configuration is a preset of CMakePresets.json (dev, fuzz, tsan, msan, coverage,
+# release-reference): what this script builds is what `cmake --preset <name>` builds.
+#
 # Environment:
-#   BAILEYS_CHECK_DIR        build root (default: build-check)
+#   BAILEYS_CHECK_DIR        build root (default: build/check, so a build/ symlink to a large disk moves it too)
 #   BAILEYS_CHECK_CTEST_ARGS extra ctest arguments, e.g. "-E ^net$"
 #   BAILEYS_CHECK_BASE       ref the branch is compared with for touched targets (default: master)
 #   FUZZ_QUICK_SECONDS       per-target budget in quick (60); FUZZ_FULL_SECONDS in full (1800)
@@ -23,7 +26,7 @@ set -uo pipefail
 mode=${1:-quick}
 [[ $mode == quick || $mode == full ]] || { echo "usage: $0 quick|full" >&2; exit 2; }
 root=$(cd "$(dirname "$0")/.." && pwd)
-out=${BAILEYS_CHECK_DIR:-$root/build-check}
+out=${BAILEYS_CHECK_DIR:-$root/build/check}
 logs=$out/logs
 jobs=${JOBS:-$(nproc)}
 base=${BAILEYS_CHECK_BASE:-master}
@@ -38,12 +41,12 @@ record() {  # record <status> <step> [detail]
   return 0
 }
 
-# build <name> <cc> <cxx> <cmake args...>: configure + build into $out/<name>
+# build <name> <preset> <extra cmake args...>: configure the preset into $out/<name> and build it
 build() {
-  local name=$1 cc=$2 cxx=$3; shift 3
+  local name=$1 preset=$2; shift 2
   local dir=$out/$name log=$logs/$name.build.log
-  echo "== $name: build"
-  if CC=$cc CXX=$cxx cmake -S "$root" -B "$dir" -G Ninja -DBAILEYS_BUILD_TESTS=ON "$@" >"$log" 2>&1 &&
+  echo "== $name: build (preset $preset)"
+  if (cd "$root" && cmake --preset "$preset" -B "$dir" "$@") >"$log" 2>&1 &&
      cmake --build "$dir" -j "$jobs" >>"$log" 2>&1; then
     return 0
   fi
@@ -144,9 +147,7 @@ coverage() {
   done
   if [[ -z $llvmcov ]]; then record skip coverage "no llvm-cov for clang $clang_major"; return; fi
   if (( ${#targets[@]} == 0 )); then record skip coverage "no fuzz targets"; return; fi
-  build clang-cov clang clang++ -DCMAKE_BUILD_TYPE=Debug -DBAILEYS_BUILD_EXAMPLES=OFF \
-    "-DCMAKE_CXX_FLAGS=-fprofile-instr-generate -fcoverage-mapping" \
-    "-DCMAKE_C_FLAGS=-fprofile-instr-generate -fcoverage-mapping" || return
+  build clang-cov coverage || return
   local profdata=${llvmcov/llvm-cov/llvm-profdata} t prof prefixes p f pct srcs
   for t in "${targets[@]}"; do
     prof=$out/clang-cov/$t.profraw
@@ -177,30 +178,26 @@ fi
 
 # ------------------------------------------------------------------ quick
 # -g1 / line tables: enough for file:line in reports, a fraction of full -g on disk.
-if build gcc-debug gcc g++ -DCMAKE_BUILD_TYPE=Debug -DCMAKE_C_FLAGS_DEBUG=-g1 -DCMAKE_CXX_FLAGS_DEBUG=-g1 \
-     -DBAILEYS_BUILD_EXAMPLES=ON -DBAILEYS_WERROR=ON; then
+if build gcc-debug dev -DCMAKE_C_FLAGS_DEBUG=-g1 -DCMAKE_CXX_FLAGS_DEBUG=-g1; then
   run_ctest gcc-debug
   [[ $mode == full ]] && valgrind_tests gcc-debug
 fi
 done_with gcc-debug
 
-if build clang-asan clang clang++ -DCMAKE_BUILD_TYPE=Debug -DBAILEYS_BUILD_EXAMPLES=OFF \
-     -DBAILEYS_SANITIZE=address,undefined -DBAILEYS_FUZZ=ON; then
+if build clang-asan fuzz; then
   run_ctest clang-asan
   if (( ${#targets[@]} )); then fuzz clang-asan "$secs" "${targets[@]}"; else record skip fuzz "no targets touched"; fi
 fi
 done_with clang-asan
 
-if build clang-tsan clang clang++ -DCMAKE_BUILD_TYPE=Debug -DBAILEYS_BUILD_EXAMPLES=OFF -DBAILEYS_SANITIZE=thread; then
+if build clang-tsan tsan; then
   run_ctest clang-tsan
 fi
 done_with clang-tsan
 
 # ------------------------------------------------------------------ full
 if [[ $mode == full ]]; then
-  msan_args=(-DCMAKE_BUILD_TYPE=Debug -DBAILEYS_BUILD_EXAMPLES=OFF -DBAILEYS_SANITIZE=memory)
-  [[ -n ${MSAN_LIBCXX_DIR:-} ]] && msan_args+=(-DMSAN_LIBCXX_DIR="$MSAN_LIBCXX_DIR")
-  if build clang-msan clang clang++ "${msan_args[@]}"; then
+  if build clang-msan msan; then  # the preset reads MSAN_LIBCXX_DIR from the environment
     run_ctest clang-msan
     [[ -z ${MSAN_LIBCXX_DIR:-} ]] && record note clang-msan "MSAN_LIBCXX_DIR unset: canaries only, MSan-safe sets skipped"
   fi
@@ -208,8 +205,7 @@ if [[ $mode == full ]]; then
 
   coverage
 
-  if build gcc-release gcc g++ -DCMAKE_BUILD_TYPE=Release -DBAILEYS_BUILD_EXAMPLES=ON \
-       -DBAILEYS_SCTP_REFERENCE_TESTS=ON -DBAILEYS_MLOW_RUST_REFERENCE=ON; then
+  if build gcc-release release-reference; then
     run_ctest gcc-release
   fi
   done_with gcc-release

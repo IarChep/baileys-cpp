@@ -122,13 +122,46 @@ git clone https://github.com/IarChep/BaileysCPP && cd BaileysCPP
 # --recursive: mbedtls has a nested submodule; --depth 1: ~16 MB instead of ~250 MB
 git submodule update --init --recursive --depth 1
 
-cmake -S . -B build -G Ninja
-cmake --build build
-ctest --test-dir build
+cmake --workflow --preset dev        # configure, build and test in build/dev
 ```
 
 The build produces one library, `libbaileys-cpp` (CMake target
 `baileys::baileys-cpp`), plus the programs in `examples/` and the tests.
+
+**Presets.** The usual configurations are in [`CMakePresets.json`](CMakePresets.json)
+(`cmake --list-presets`); each builds in `build/<preset>`:
+
+| Preset | What |
+|---|---|
+| `dev` | GCC Debug, tests + examples, warnings as errors |
+| `clang` | Clang Debug, tests |
+| `asan`, `tsan`, `msan` | Clang with ASan + UBSan, TSan, MSan (`MSAN_LIBCXX_DIR` in the environment for the full MSan set) |
+| `fuzz` | `asan` + the libFuzzer binaries of `tests/fuzz` |
+| `coverage` | Clang source-based coverage |
+| `release`, `release-reference` | GCC Release (hardened); the second adds the usrsctp and Rust MLow reference tests |
+| `aarch64`, `mingw` | cross builds ([`cmake/toolchains/`](cmake/toolchains)) |
+
+```bash
+cmake --preset asan && cmake --build --preset asan && ctest --preset asan
+cmake --preset dev -B /elsewhere/dev  # another directory for one preset
+```
+
+**Where builds go.** Everything lands under `build/`: the presets in `build/<preset>`,
+[`tools/check.sh`](tools/check.sh) in `build/check`. If the source disk is small, make `build`
+a symlink to a larger one and all of them follow. A sanitizer build is a few GB; the configure
+stops when the build directory has less than `BAILEYS_MIN_FREE_GB` (3) free, instead of the
+build failing halfway in the linker. In-source builds are refused.
+
+**Cross builds** take the target's protobuf and zlib from a sysroot, never from this machine's
+`/usr`: set `BAILEYS_SYSROOT` (environment or cache; default `/usr/<triple>`). `protoc` runs on
+this machine and must match the sysroot's libprotobuf. Tests run under `qemu-aarch64` or `wine`
+when installed; the MLow table generator is then built for this machine on its own.
+
+The configure ends with one line naming what it set up, e.g.
+`baileys-cpp 0.1.0: linux clang net:posix san:address san:undefined fuzz opus tests install; Debug; test timeouts x5`.
+The options, their defaults and how they may combine are in
+[`cmake/BaileysConfig.cmake`](cmake/BaileysConfig.cmake); a combination that cannot work
+stops the configure with the reason.
 
 | Option | Default | Effect |
 |---|---|---|
@@ -143,6 +176,10 @@ The build produces one library, `libbaileys-cpp` (CMake target
 | `BAILEYS_BUILD_BENCH` | OFF | networking benchmarks against IXWebSocket ([bench/README.md](bench/README.md)) |
 | `BAILEYS_WARNINGS` | ON when top-level | `-Wall -Wextra -Wpedantic -Wshadow -Wold-style-cast ...` (`/W4` on MSVC) for our targets |
 | `BAILEYS_WERROR` | OFF | treat those warnings as errors |
+| `BAILEYS_SANITIZE` | empty | `address,undefined`, `thread` or `memory` for the whole build (the presets set it) |
+| `BAILEYS_FUZZ` | OFF | libFuzzer binaries; coverage instrumentation on our code only, never `third_party/` |
+| `BAILEYS_TEST_TIMEOUT_SCALE` | 0 (by build) | multiplier of ctest timeouts and of the long waits in tests (`tests/test_timing.h`): 1, or 5 with sanitizers |
+| `BAILEYS_MIN_FREE_GB` | 3 | free space the build directory needs (0: no check) |
 
 Tests and examples build by default when baileys-cpp is the top-level project. To
 bump a dependency, check out the new tag inside its submodule, then commit the

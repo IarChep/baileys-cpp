@@ -1,0 +1,75 @@
+# The tag set: what this build has, so targets and tests say when they apply.
+#
+#   linux | windows | darwin | android | symbian | ...   the target OS (CMAKE_SYSTEM_NAME, lower case)
+#   cross                                                built for another machine than this one
+#   gcc | clang | msvc                                   the compiler
+#   net:<backend>                                        posix, win32, symbian, custom
+#   san:address  san:undefined  san:thread  san:memory   sanitizers (BAILEYS_SANITIZE)
+#   fuzz                                                 libFuzzer binaries (BAILEYS_FUZZ)
+#   opus  gstreamer  sodium  shared                      optional parts
+#   tests  examples  bench  install                      what else is built
+#
+# baileys_has(<out> <tag>...): TRUE when every tag holds ("!tag": must not hold); no tags = TRUE.
+include_guard(GLOBAL)
+
+string(TOLOWER "${CMAKE_SYSTEM_NAME}" BAILEYS_OS)
+if(BAILEYS_OS STREQUAL "")
+  set(BAILEYS_OS unknown)
+endif()
+set(BAILEYS_TAGS ${BAILEYS_OS})
+if(CMAKE_CROSSCOMPILING)
+  list(APPEND BAILEYS_TAGS cross)
+endif()
+if(MSVC)
+  list(APPEND BAILEYS_TAGS msvc)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+  list(APPEND BAILEYS_TAGS clang)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  list(APPEND BAILEYS_TAGS gcc)
+endif()
+if(BAILEYS_NET_BACKEND MATCHES "^(posix|win32|symbian)$")
+  list(APPEND BAILEYS_TAGS net:${BAILEYS_NET_BACKEND})
+else()
+  list(APPEND BAILEYS_TAGS net:custom)
+endif()
+string(REPLACE "," ";" _sans "${BAILEYS_SANITIZE}")
+foreach(san IN LISTS _sans)
+  list(APPEND BAILEYS_TAGS san:${san})
+endforeach()
+foreach(pair IN ITEMS "FUZZ;fuzz" "WITH_OPUS;opus" "WITH_GSTREAMER;gstreamer" "WITH_SODIUM;sodium" "SHARED;shared"
+                      "BUILD_TESTS;tests" "BUILD_EXAMPLES;examples" "BUILD_BENCH;bench" "INSTALL;install")
+  list(GET pair 0 option)
+  list(GET pair 1 tag)
+  if(BAILEYS_${option})
+    list(APPEND BAILEYS_TAGS ${tag})
+  endif()
+endforeach()
+
+function(baileys_has out)
+  set(ok TRUE)
+  foreach(tag IN LISTS ARGN)
+    if(tag MATCHES "^!(.+)$")
+      if(CMAKE_MATCH_1 IN_LIST BAILEYS_TAGS)
+        set(ok FALSE)
+      endif()
+    elseif(NOT tag IN_LIST BAILEYS_TAGS)
+      set(ok FALSE)
+    endif()
+  endforeach()
+  set(${out} ${ok} PARENT_SCOPE)
+endfunction()
+
+# One line that says what this configure produced and where (printed by the top-level CMakeLists.txt).
+function(baileys_summary)
+  list(JOIN BAILEYS_TAGS " " tags)
+  set(type "${CMAKE_BUILD_TYPE}")
+  if(type STREQUAL "")
+    set(type "no build type")
+  endif()
+  set(where "${CMAKE_BINARY_DIR}")
+  if(DEFINED BAILEYS_FREE_GB)
+    string(APPEND where " (${BAILEYS_FREE_GB} GB free)")
+  endif()
+  message(STATUS "baileys-cpp ${PROJECT_VERSION}: ${tags}; ${type}; test timeouts x${BAILEYS_TIMEOUT_SCALE}")
+  message(STATUS "baileys-cpp build dir: ${where}")
+endfunction()

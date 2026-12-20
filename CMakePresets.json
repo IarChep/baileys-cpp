@@ -1,0 +1,161 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "description": "Every preset builds in build/<preset>: make build/ a symlink to a large disk and they all follow",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "BAILEYS_BUILD_TESTS": "ON"
+      }
+    },
+    {
+      "name": "gcc",
+      "hidden": true,
+      "inherits": "base",
+      "cacheVariables": { "CMAKE_C_COMPILER": "gcc", "CMAKE_CXX_COMPILER": "g++" }
+    },
+    {
+      "name": "clang-base",
+      "hidden": true,
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "BAILEYS_BUILD_EXAMPLES": "OFF"
+      }
+    },
+    {
+      "name": "dev",
+      "displayName": "GCC Debug, tests + examples, warnings as errors (what tools/check.sh builds first)",
+      "inherits": "gcc",
+      "cacheVariables": { "BAILEYS_BUILD_EXAMPLES": "ON", "BAILEYS_WERROR": "ON" }
+    },
+    {
+      "name": "clang",
+      "displayName": "Clang Debug, tests",
+      "inherits": "clang-base"
+    },
+    {
+      "name": "asan",
+      "displayName": "Clang, ASan + UBSan (whole build, third_party/ included)",
+      "inherits": "clang-base",
+      "cacheVariables": { "BAILEYS_SANITIZE": "address,undefined" }
+    },
+    {
+      "name": "fuzz",
+      "displayName": "asan + libFuzzer binaries (coverage on our code only)",
+      "inherits": "asan",
+      "cacheVariables": { "BAILEYS_FUZZ": "ON" }
+    },
+    {
+      "name": "tsan",
+      "displayName": "Clang, TSan",
+      "inherits": "clang-base",
+      "cacheVariables": { "BAILEYS_SANITIZE": "thread" }
+    },
+    {
+      "name": "msan",
+      "displayName": "Clang, MSan (full test set with MSAN_LIBCXX_DIR in the environment, else the canaries)",
+      "inherits": "clang-base",
+      "cacheVariables": { "BAILEYS_SANITIZE": "memory", "MSAN_LIBCXX_DIR": "$env{MSAN_LIBCXX_DIR}" }
+    },
+    {
+      "name": "coverage",
+      "displayName": "Clang, source-based coverage (fuzz corpus coverage in tools/check.sh full)",
+      "inherits": "clang-base",
+      "cacheVariables": {
+        "CMAKE_C_FLAGS": "-fprofile-instr-generate -fcoverage-mapping",
+        "CMAKE_CXX_FLAGS": "-fprofile-instr-generate -fcoverage-mapping"
+      }
+    },
+    {
+      "name": "release",
+      "displayName": "GCC Release (hardened), tests + examples",
+      "inherits": "gcc",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "BAILEYS_BUILD_EXAMPLES": "ON" }
+    },
+    {
+      "name": "release-reference",
+      "displayName": "release + the usrsctp and Rust MLow reference tests (fetch / cargo)",
+      "inherits": "release",
+      "cacheVariables": { "BAILEYS_SCTP_REFERENCE_TESTS": "ON", "BAILEYS_MLOW_RUST_REFERENCE": "ON" }
+    },
+    {
+      "name": "aarch64",
+      "displayName": "Linux aarch64 cross build (BAILEYS_SYSROOT: the target's protobuf and zlib)",
+      "inherits": "base",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/aarch64-linux-gnu.cmake",
+      "cacheVariables": { "BAILEYS_BUILD_EXAMPLES": "ON" }
+    },
+    {
+      "name": "mingw",
+      "displayName": "Windows x86_64 with MinGW-w64 (BAILEYS_SYSROOT: the target's protobuf and zlib)",
+      "inherits": "base",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/mingw-w64.cmake",
+      "cacheVariables": { "BAILEYS_BUILD_EXAMPLES": "ON" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "dev", "configurePreset": "dev" },
+    { "name": "clang", "configurePreset": "clang" },
+    { "name": "asan", "configurePreset": "asan" },
+    { "name": "fuzz", "configurePreset": "fuzz" },
+    { "name": "tsan", "configurePreset": "tsan" },
+    { "name": "msan", "configurePreset": "msan" },
+    { "name": "coverage", "configurePreset": "coverage" },
+    { "name": "release", "configurePreset": "release" },
+    { "name": "release-reference", "configurePreset": "release-reference" },
+    { "name": "aarch64", "configurePreset": "aarch64" },
+    { "name": "mingw", "configurePreset": "mingw" }
+  ],
+  "testPresets": [
+    {
+      "name": "test-base",
+      "hidden": true,
+      "output": { "outputOnFailure": true },
+      "execution": { "noTestsAction": "error" }
+    },
+    { "name": "dev", "inherits": "test-base", "configurePreset": "dev" },
+    { "name": "clang", "inherits": "test-base", "configurePreset": "clang" },
+    { "name": "asan", "inherits": "test-base", "configurePreset": "asan" },
+    { "name": "fuzz", "inherits": "test-base", "configurePreset": "fuzz" },
+    { "name": "tsan", "inherits": "test-base", "configurePreset": "tsan" },
+    { "name": "msan", "inherits": "test-base", "configurePreset": "msan" },
+    { "name": "release", "inherits": "test-base", "configurePreset": "release" },
+    { "name": "release-reference", "inherits": "test-base", "configurePreset": "release-reference" },
+    { "name": "aarch64", "inherits": "test-base", "configurePreset": "aarch64" },
+    { "name": "mingw", "inherits": "test-base", "configurePreset": "mingw" }
+  ],
+  "workflowPresets": [
+    {
+      "name": "dev",
+      "displayName": "configure, build and test the dev preset",
+      "steps": [
+        { "type": "configure", "name": "dev" },
+        { "type": "build", "name": "dev" },
+        { "type": "test", "name": "dev" }
+      ]
+    },
+    {
+      "name": "asan",
+      "steps": [
+        { "type": "configure", "name": "asan" },
+        { "type": "build", "name": "asan" },
+        { "type": "test", "name": "asan" }
+      ]
+    },
+    {
+      "name": "tsan",
+      "steps": [
+        { "type": "configure", "name": "tsan" },
+        { "type": "build", "name": "tsan" },
+        { "type": "test", "name": "tsan" }
+      ]
+    }
+  ]
+}
