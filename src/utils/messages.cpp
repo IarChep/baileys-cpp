@@ -161,8 +161,14 @@ proto::Message prepareWAMessageMedia(const MediaMessageInput& in, const MediaTyp
   if (!field) throw WaError("Invalid media type: " + mediaType, 400);
 
   // media from a URL, or with a caller's cacheKey, is uploaded once per cache lifetime (mediaCache)
-  const std::string cacheSource = !in.cacheKey.empty() ? "key:" + in.cacheKey : in.media.url;
-  const std::string cacheKey = !cacheSource.empty() && opts.mediaCache ? mediaType + ":" + cacheSource : "";
+  // "<type>:<url>" as Baileys keys it; a caller's key is "<type>/key:<key>". Media types have no ':'
+  // or '/', so no URL can name a cacheKey's entry (and be handed someone else's upload).
+  std::string cacheKey;
+  if (opts.mediaCache && !in.cacheKey.empty()) {
+    cacheKey = mediaType + "/key:" + in.cacheKey;
+  } else if (opts.mediaCache && !in.media.url.empty()) {
+    cacheKey = mediaType + ":" + in.media.url;
+  }
   bool cacheHit = false;
   if (!cacheKey.empty()) {
     if (auto cached = opts.mediaCache->get(cacheKey);

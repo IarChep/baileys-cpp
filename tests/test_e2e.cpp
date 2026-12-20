@@ -2414,6 +2414,14 @@ TEST(E2E, MediaCacheUploadsUrlMediaOnce) {
   local.cacheKey = "file:/photos/a.bmp|1024|2000";
   (void)utils::prepareWAMessageMedia(local, "image", opts);
   EXPECT_EQ(uploads, 5);
+  // A URL can never name a cacheKey's entry: a bot sending URLs its users give it must not hand
+  // one of them a local file uploaded for someone else (the URL is fetched, and fails here).
+  utils::MediaMessageInput spoof;
+  spoof.media = utils::MediaInput::fromUrl("key:" + local.cacheKey);
+  EXPECT_ANY_THROW((void)utils::prepareWAMessageMedia(spoof, "image", opts));
+  spoof.media = utils::MediaInput::fromUrl("/key:" + local.cacheKey);
+  EXPECT_ANY_THROW((void)utils::prepareWAMessageMedia(spoof, "image", opts));
+  EXPECT_EQ(uploads, 5);
 }
 
 // Config::agent (WebSocket proxy), fetchAgent (HTTP proxy) and

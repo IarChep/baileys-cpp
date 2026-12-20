@@ -125,7 +125,8 @@ using MediaUploadFn =
     std::function<MediaUploadResult(const Bytes& data, const MediaType& type, const std::string& fileEncSha256B64)>;
 
 // SocketConfig.mediaCache (CacheStore): prepared media protos by
-// "<type>:<url>", so media sent from a URL is uploaded once.
+// "<type>:<url>", so media sent from a URL is uploaded once; media with a
+// MediaMessageInput::cacheKey by "<type>/key:<cacheKey>", which no URL can match.
 class MediaCache {
  public:
   virtual ~MediaCache() = default;
