@@ -3,7 +3,7 @@ type: object
 cluster: messages
 universe: live
 status: verified
-verified: 2026-12-20 @ 1bab8f1
+verified: 2026-12-20 @ 2dfc885
 entity: src/utils/tc_token.h
 description: Trusted-contact privacy tokens (tctoken) - storage, expiry, attachment to 1:1 messages
 ---

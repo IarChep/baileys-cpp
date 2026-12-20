@@ -3,7 +3,7 @@ type: object
 cluster: connection
 universe: live
 status: verified
-verified: 2026-12-20 @ 1bab8f1
+verified: 2026-12-20 @ 2dfc885
 entity: src/events.h
 description: sock.ev - typed EventEmitter, listeners on the worker; event structs in types/events.h
 ---

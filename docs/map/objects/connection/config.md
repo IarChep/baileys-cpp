@@ -3,7 +3,7 @@ type: object
 cluster: connection
 universe: live
 status: verified
-verified: 2026-12-20 @ 1bab8f1
+verified: 2026-12-20 @ 2dfc885
 entity: src/config.h
 description: auth::Config (Baileys SocketConfig) - every socket option, grouped as Baileys groups them
 ---

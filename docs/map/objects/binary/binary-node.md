@@ -3,7 +3,7 @@ type: object
 cluster: binary
 universe: live
 status: verified
-verified: 2026-12-20 @ 1bab8f1
+verified: 2026-12-20 @ 2dfc885
 entity: src/binary/node.h
 description: BinaryNode - the stanza tree every layer above Noise speaks
 ---

@@ -3,7 +3,7 @@ type: object
 cluster: net
 universe: live
 status: verified
-verified: 2026-12-20 @ 1bab8f1
+verified: 2026-12-20 @ 2dfc885
 entity: src/net/net.h
 description: net::connect - TCP race (Happy Eyeballs), remembered addresses, ipFamily, proxies, NetError/NetTimeout
 ---

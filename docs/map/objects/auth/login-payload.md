@@ -3,7 +3,7 @@ type: object
 cluster: auth
 universe: live
 status: verified
-verified: 2026-12-20 @ 1bab8f1
+verified: 2026-12-20 @ 2dfc885
 entity: src/auth/validate_connection.h
 description: ClientPayload for registration/login, pairing QR string, pairing code, pair-success handling
 ---

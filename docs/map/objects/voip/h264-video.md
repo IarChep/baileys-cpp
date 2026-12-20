@@ -3,7 +3,7 @@ type: object
 cluster: voip
 universe: live
 status: verified
-verified: 2026-12-20 @ 1bab8f1
+verified: 2026-12-20 @ 2dfc885
 entity: src/voip/h264.h
 description: H.264 for calls - Annex B, RFC 6184 packetization and reassembly; the app encodes/decodes
 ---

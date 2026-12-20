@@ -2,7 +2,7 @@
 type: process
 universe: live
 status: verified
-verified: 2026-12-20 @ 1bab8f1
+verified: 2026-12-20 @ 2dfc885
 description: Build, ctest, check.sh quick, then merge a branch
 consumes:
   - ../objects/build/cmake-options.md
@@ -25,10 +25,10 @@ Sanitizers and fuzzing are the gate because the code parses hostile input; runni
 
 ## Steps
 
-1. Dev build and ctest (`-Werror` via `BAILEYS_WERROR`): `CMakeLists.txt:20`.
-2. `tools/check.sh quick` with `JOBS=4` and `BAILEYS_CHECK_DIR` on a large disk: `tools/check.sh:4`, `tools/check.sh:10`.
+1. Dev build and ctest, the `dev` preset (`-Werror` via `BAILEYS_WERROR`): `cmake/BaileysConfig.cmake:51`.
+2. `tools/check.sh quick` with `JOBS=4` and `BAILEYS_CHECK_DIR` on a large disk: `tools/check.sh:4`, `tools/check.sh:13`.
 3. Touched fuzz targets: `tests/fuzz/targets.txt:1`.
-4. Logs: `$BAILEYS_CHECK_DIR/logs`; exit status non-zero on any finding: `tools/check.sh:20`.
+4. Logs: `$BAILEYS_CHECK_DIR/logs`; exit status non-zero on any finding: `tools/check.sh:23`.
 
 ## If you change this
 

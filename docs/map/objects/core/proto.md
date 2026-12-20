@@ -3,7 +3,7 @@ type: object
 cluster: core
 universe: live
 status: verified
-verified: 2026-12-20 @ 1bab8f1
+verified: 2026-12-20 @ 2dfc885
 entity: proto/WAProto.proto
 description: WAProto - the generated protobuf types (proto::), included only through wa_proto.h
 ---
@@ -22,8 +22,8 @@ which sets those macros aside.
 ## Shape
 
 - Macro guard around `WAProto.pb.h`: `src/wa_proto.h:5`
-- `protobuf_generate` into `wa_proto`, linked into the library: `CMakeLists.txt:94`, `CMakeLists.txt:157`
-- MinGW `WIN32` note: `CMakeLists.txt:191`
+- `protobuf_generate` into `wa_proto`, linked into the library: `CMakeLists.txt:41`, `CMakeLists.txt:104`
+- MinGW `WIN32` note: `CMakeLists.txt:138`
 
 ## Connected to
 

@@ -3,7 +3,7 @@ type: object
 cluster: social
 universe: live
 status: verified
-verified: 2026-12-20 @ 1bab8f1
+verified: 2026-12-20 @ 2dfc885
 entity: src/socket/usync.h
 description: USync queries - devices, contacts, LIDs, status, disappearing mode; onWhatsApp
 ---

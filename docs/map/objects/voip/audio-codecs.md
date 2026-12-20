@@ -3,7 +3,7 @@ type: object
 cluster: voip
 universe: live
 status: verified
-verified: 2026-12-20 @ 1bab8f1
+verified: 2026-12-20 @ 2dfc885
 entity: src/voip/codec.h
 description: Call audio - own MLow encoder/decoder and Opus, 60 ms frames, negotiation
 ---
@@ -24,7 +24,7 @@ sanitizers (`src/voip/mlow/FLOAT_AUDIT.md`).
 - Policy and negotiation: `src/voip/codec.h:20`, `src/voip/codec.h:23`, `src/voip/codec.h:25`
 - `AudioEncoder`, `AudioDecoder`: `src/voip/codec.h:27`, `src/voip/codec.h:35`
 - MLow `Encoder` / `Decoder`: `src/voip/mlow/encoder.h:29`, `src/voip/mlow/decoder.h:27`
-- Build: `CMakeLists.txt:114`; tests `tests/voip/mlow/CMakeLists.txt:17`
+- Build: `CMakeLists.txt:61`; tests `tests/voip/mlow/CMakeLists.txt:17`
 
 ## Connected to
 

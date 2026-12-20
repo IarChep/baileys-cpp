@@ -2,7 +2,7 @@
 type: process
 universe: live
 status: verified
-verified: 2026-12-20 @ 1bab8f1
+verified: 2026-12-20 @ 2dfc885
 description: Stanza to decrypt to processMessage to events, receipts and retries
 consumes:
   - ../objects/signal/signal-repository.md

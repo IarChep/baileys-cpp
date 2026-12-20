@@ -25,7 +25,7 @@ library, `libbaileys-cpp`, with its tests and example programs.
 | understand a part of the library | [docs/map/AGENTS.md](docs/map/AGENTS.md) |
 | know what a change will hit | [docs/map/effects/CONTEXT.md](docs/map/effects/CONTEXT.md) |
 | follow a flow (login, send, receive, call, ...) | [docs/map/processes/CONTEXT.md](docs/map/processes/CONTEXT.md) |
-| build, run tests, add a CMake option | [README.md](README.md) (Building, Tests) |
+| build, run tests, add a CMake option | `cmake --workflow --preset dev`; [README.md](README.md) (Building, Tests), options in `cmake/BaileysConfig.cmake` |
 | name, format or lint code | [README.md](README.md) (Code style) |
 | port a change from Baileys | [port-from-baileys](docs/map/processes/port-from-baileys.md) |
 | learn why a past decision was made | `docs/superpowers/specs/`, then `docs/superpowers/plans/` |

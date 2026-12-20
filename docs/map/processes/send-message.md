@@ -2,7 +2,7 @@
 type: process
 universe: live
 status: verified
-verified: 2026-12-20 @ 1bab8f1
+verified: 2026-12-20 @ 2dfc885
 description: Content to proto, devices and sessions, encrypt per device, relay, ack
 consumes:
   - ../objects/messages/message-generation.md

@@ -3,7 +3,7 @@ type: object
 cluster: net
 universe: live
 status: verified
-verified: 2026-12-20 @ 1bab8f1
+verified: 2026-12-20 @ 2dfc885
 entity: src/net/sockets.h
 description: The OS socket seam - resolve, TCP, UDP, poll, wake pair; posix, win32, symbian backends
 ---
@@ -22,7 +22,7 @@ Sockets are plain `int` fds so the rest of the library and its users stay platfo
 ## Shape
 
 - The contract (non-blocking, no SIGPIPE, error codes opaque): `src/net/sockets.h:2`
-- Backend selection: `src/net/sockets.h:6`, `CMakeLists.txt:26`
+- Backend selection: `src/net/sockets.h:6`, `cmake/BaileysConfig.cmake:29`
 - `resolve` / `parseIp` / `Address`: `src/net/sockets.h:52`, `src/net/sockets.h:62`
 - TCP `open`/`connect`/`recv`/`send`/`socketError`: `src/net/sockets.h:69`
 - UDP `openUdp`/`sendTo`/`recvFrom` (calls): `src/net/sockets.h:84`

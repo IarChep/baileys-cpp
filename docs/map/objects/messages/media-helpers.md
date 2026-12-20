@@ -3,7 +3,7 @@ type: object
 cluster: messages
 universe: live
 status: verified
-verified: 2026-12-20 @ 1bab8f1
+verified: 2026-12-20 @ 2dfc885
 entity: src/utils/link_preview.h
 description: Link previews, image/video thumbnails, profile pictures, audio duration and waveform
 ---
@@ -27,7 +27,7 @@ Link previews refuse private hosts unless allowed (SSRF).
 - Image thumbs and profile pictures: `src/utils/image.h:17`, `src/utils/image.h:27`
 - Audio duration and waveform: `src/utils/audio.h:11`, `src/utils/audio.h:16`
 - `VideoThumbnailer` and the default chain: `src/utils/video_thumbnail.h:34`, `src/utils/video_thumbnail.h:71`
-- Build switches: `CMakeLists.txt:15`, `CMakeLists.txt:16`
+- Build switches: `cmake/BaileysConfig.cmake:23`, `cmake/BaileysConfig.cmake:24`
 
 ## Connected to
 

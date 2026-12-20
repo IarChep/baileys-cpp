@@ -2,7 +2,7 @@
 type: process
 universe: live
 status: verified
-verified: 2026-12-20 @ 1bab8f1
+verified: 2026-12-20 @ 2dfc885
 description: First login: QR or pairing code, pair-success, creds saved, restart (515)
 consumes:
   - ../objects/auth/auth-state.md
